@@ -1,0 +1,86 @@
+package observability
+
+import "github.com/prometheus/client_golang/prometheus"
+
+type RelayMetrics struct {
+	LatestLedger        prometheus.Gauge
+	CursorLedger        prometheus.Gauge
+	ReplayLag           prometheus.Gauge
+	MainnetLatestLedger prometheus.Gauge
+	MainnetLagLedgers   prometheus.Gauge
+	SpanGapLedgers      prometheus.Gauge
+	RawGapLedgers       prometheus.Gauge
+	ProcessedLedgers    prometheus.Counter
+	BatchesProcessed    prometheus.Counter
+	AdapterFailures     *prometheus.CounterVec
+	QuarantineEvents    *prometheus.CounterVec
+	QueueConsumeError   prometheus.Counter
+}
+
+func NewRelayMetrics(reg prometheus.Registerer) *RelayMetrics {
+	m := &RelayMetrics{
+		LatestLedger: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "lightgate_relay_latest_processed_ledger",
+			Help: "Latest ledger processed by relay",
+		}),
+		CursorLedger: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "lightgate_relay_cursor_ledger",
+			Help: "Current persisted relay cursor ledger",
+		}),
+		ReplayLag: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "lightgate_relay_replay_lag_ledgers",
+			Help: "Replay lag in ledgers when running bounded replay",
+		}),
+		MainnetLatestLedger: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "lightgate_relay_mainnet_latest_ledger",
+			Help: "Latest mainnet ledger observed by relay",
+		}),
+		MainnetLagLedgers: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "lightgate_relay_mainnet_lag_ledgers",
+			Help: "How many ledgers relay is behind mainnet",
+		}),
+		SpanGapLedgers: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "lightgate_relay_span_gap_ledgers",
+			Help: "Missing ledgers in the relay span from start to latest processed",
+		}),
+		RawGapLedgers: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "lightgate_relay_raw_gap_ledgers",
+			Help: "Missing ledgers in raw_ledgers up to the latest processed relay ledger",
+		}),
+		ProcessedLedgers: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "lightgate_relay_processed_ledgers_total",
+			Help: "Total processed ledgers by relay",
+		}),
+		BatchesProcessed: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "lightgate_relay_processed_batches_total",
+			Help: "Total processed relay batches",
+		}),
+		AdapterFailures: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "lightgate_relay_adapter_failures_total",
+			Help: "Total adapter transform failures in relay",
+		}, []string{"adapter_id"}),
+		QuarantineEvents: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "lightgate_relay_quarantine_events_total",
+			Help: "Total quarantined events written by relay",
+		}, []string{"adapter_id"}),
+		QueueConsumeError: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "lightgate_relay_queue_consume_errors_total",
+			Help: "Total queue consume errors in relay live mode",
+		}),
+	}
+	reg.MustRegister(
+		m.LatestLedger,
+		m.CursorLedger,
+		m.ReplayLag,
+		m.MainnetLatestLedger,
+		m.MainnetLagLedgers,
+		m.SpanGapLedgers,
+		m.RawGapLedgers,
+		m.ProcessedLedgers,
+		m.BatchesProcessed,
+		m.AdapterFailures,
+		m.QuarantineEvents,
+		m.QueueConsumeError,
+	)
+	return m
+}

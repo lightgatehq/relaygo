@@ -1,0 +1,32 @@
+pipeline: lightgate-blend-state-sync
+
+network:
+  passphrase: "${LIGHTGATE_NETWORK_PASSPHRASE}"
+
+range:
+  start_ledger: ${LIGHTGATE_START_LEDGER}
+  end_ledger: ${LIGHTGATE_END_LEDGER}
+
+sync:
+  batch_size: 250
+  poll_interval: 2s
+  snapshot_interval_ledgers: 100
+  forward_only: false
+
+storage:
+  postgres:
+    connection_string: "${LIGHTGATE_POSTGRES_DSN}"
+    max_conns: 20
+    min_conns: 2
+
+discovery:
+  contract_ids: []
+  v2_wasm_hashes: []
+  factory_contracts: []
+  backstop_contracts: []
+  emitter_contracts: []
+  pool_contracts: []
+
+observability:
+  metrics_port: 9093
+  health_port: 8083

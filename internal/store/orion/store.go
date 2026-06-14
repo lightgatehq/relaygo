@@ -1,0 +1,649 @@
+package orion
+
+import (
+	"context"
+	"encoding/json"
+	"strconv"
+	"strings"
+	"time"
+
+	contractsv1 "github.com/daccred/lidapters/contracts/v1"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type Store struct {
+	pool *pgxpool.Pool
+}
+
+type AdapterLedgerWrite struct {
+	AdapterID               string
+	Protocol                string
+	ProtocolDisplayName     string
+	ProtocolIndexingMode    string
+	ProtocolHasActivityFeed bool
+	ProtocolStatus          string
+	SupportedPositionTypes  []string
+	ContractsTracked        int
+	Version                 string
+	Output                  *contractsv1.TransformOutput
+	InputEventCount         int
+	StatePoolCount          int
+	StateUserCount          int
+	StateBackstopCount      int
+}
+
+func New(pool *pgxpool.Pool) *Store {
+	return &Store{pool: pool}
+}
+
+func (s *Store) PersistLedger(
+	ctx context.Context,
+	cursorName string,
+	cursorKind string,
+	ledgerSeq int64,
+	closeTime time.Time,
+	writes []AdapterLedgerWrite,
+	routingQuarantine []contractsv1.QuarantineEvent,
+) error {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	for _, write := range writes {
+		if write.Output == nil {
+			continue
+		}
+		if err := upsertProtocol(ctx, tx, write); err != nil {
+			return err
+		}
+		if err := upsertContracts(ctx, tx, write.Output.Contracts); err != nil {
+			return err
+		}
+		if err := upsertReservesAndAssets(ctx, tx, write.Protocol, write.Output.Reserves); err != nil {
+			return err
+		}
+		if err := insertActivities(ctx, tx, write.Protocol, write.Output.Activities); err != nil {
+			return err
+		}
+		if err := upsertPositions(ctx, tx, closeTime, write.Protocol, write.Output.Positions); err != nil {
+			return err
+		}
+		if err := insertPositionSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.Positions); err != nil {
+			return err
+		}
+		if err := upsertSummaries(ctx, tx, closeTime, write.Output.Summaries); err != nil {
+			return err
+		}
+		if err := insertQuarantine(ctx, tx, write.Output.Quarantine); err != nil {
+			return err
+		}
+		status, errText := adapterHealthForWrite(write)
+		if err := upsertAdapterHealth(ctx, tx, write.AdapterID, status, write.ContractsTracked, write.Version, ledgerSeq, errText); err != nil {
+			return err
+		}
+	}
+
+	if err := insertQuarantine(ctx, tx, routingQuarantine); err != nil {
+		return err
+	}
+	if err := upsertCursor(ctx, tx, cursorName, cursorKind, ledgerSeq); err != nil {
+		return err
+	}
+
+	return tx.Commit(ctx)
+}
+
+func adapterHealthForWrite(write AdapterLedgerWrite) (string, string) {
+	if write.Output == nil {
+		return "degraded", "adapter output missing"
+	}
+	normalized := len(write.Output.Contracts) + len(write.Output.Reserves) + len(write.Output.Positions) + len(write.Output.Summaries) + len(write.Output.Activities)
+	stateInputs := write.StatePoolCount + write.StateUserCount + write.StateBackstopCount
+	if stateInputs > 0 && normalized == 0 {
+		return "degraded", "non-empty state produced no normalized output"
+	}
+	if write.StatePoolCount > 0 && len(write.Output.Reserves) == 0 && len(write.Output.Positions) == 0 {
+		return "degraded", "state pools produced no reserves or positions"
+	}
+	if len(write.Output.Quarantine) >= 10 && len(write.Output.Quarantine) > normalized {
+		return "degraded", "quarantine volume exceeded normalized output"
+	}
+	if write.InputEventCount > 0 && len(write.Output.Activities) == 0 && len(write.Output.Quarantine) >= write.InputEventCount {
+		return "degraded", "all routed events quarantined"
+	}
+	return "healthy", ""
+}
+
+func (s *Store) MarkAdapterFailure(ctx context.Context, adapterID, version string, contractsTracked int, ledgerSeq int64, runErr error) error {
+	errText := ""
+	if runErr != nil {
+		errText = runErr.Error()
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO adapter_health (
+			adapter_id, status, contracts_tracked, last_sync_ledger, last_sync_at, version, error, error_count_1h, updated_at
+		) VALUES ($1, 'degraded', $2, $3, now(), $4, NULLIF($5,''), 1, now())
+		ON CONFLICT (adapter_id) DO UPDATE SET
+			status = EXCLUDED.status,
+			contracts_tracked = EXCLUDED.contracts_tracked,
+			last_sync_ledger = EXCLUDED.last_sync_ledger,
+			last_sync_at = EXCLUDED.last_sync_at,
+			version = EXCLUDED.version,
+			error = EXCLUDED.error,
+			error_count_1h = adapter_health.error_count_1h + 1,
+			updated_at = now()
+	`, adapterID, contractsTracked, ledgerSeq, version, errText)
+	return err
+}
+
+func upsertProtocol(ctx context.Context, tx pgx.Tx, write AdapterLedgerWrite) error {
+	display := write.ProtocolDisplayName
+	if strings.TrimSpace(display) == "" {
+		display = write.Protocol
+	}
+	indexingMode := normalizeIndexingMode(write.ProtocolIndexingMode)
+	status := normalizeProtocolStatus(write.ProtocolStatus)
+	supportedPositionTypes := normalizeSupportedPositionTypes(write.SupportedPositionTypes)
+	_, err := tx.Exec(ctx, `
+		INSERT INTO protocols (
+			id, display_name, indexing_mode, has_activity_feed, adapter_id, supported_position_types, status, metadata, created_at
+		) VALUES ($1, $2, $3::indexing_mode, $4, $5, $6::position_type[], $7::protocol_status, '{}'::jsonb, now())
+		ON CONFLICT (id) DO UPDATE SET
+			display_name = EXCLUDED.display_name,
+			adapter_id = EXCLUDED.adapter_id,
+			indexing_mode = EXCLUDED.indexing_mode,
+			has_activity_feed = EXCLUDED.has_activity_feed,
+			supported_position_types = EXCLUDED.supported_position_types,
+			status = EXCLUDED.status
+	`, write.Protocol, display, indexingMode, write.ProtocolHasActivityFeed, write.AdapterID, supportedPositionTypes, status)
+	return err
+}
+
+func upsertContracts(ctx context.Context, tx pgx.Tx, contracts []contractsv1.Contract) error {
+	for _, c := range contracts {
+		name := c.Address
+		version := c.Metadata["scalar_version"]
+		if version == "" {
+			version = "v2"
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO contracts (
+				address, protocol, contract_type, name, version, wasm_hash, status,
+				status_updated_at, position_types, discovered_at_ledger, metadata, created_at
+			) VALUES (
+				$1, $2, $3::contract_type, $4, $5, NULLIF($6,''), $7::contract_status,
+				now(), ARRAY['supply','collateral','liability','backstop']::position_type[], $8, $9, now()
+			)
+			ON CONFLICT (address) DO UPDATE SET
+				protocol = EXCLUDED.protocol,
+				contract_type = EXCLUDED.contract_type,
+				name = EXCLUDED.name,
+				version = EXCLUDED.version,
+				wasm_hash = EXCLUDED.wasm_hash,
+				status = EXCLUDED.status,
+				status_updated_at = EXCLUDED.status_updated_at,
+				position_types = EXCLUDED.position_types,
+				discovered_at_ledger = COALESCE(contracts.discovered_at_ledger, EXCLUDED.discovered_at_ledger),
+				metadata = EXCLUDED.metadata
+		`, c.Address, c.Protocol, normalizeContractType(c.ContractType), name, version, c.WasmHash, normalizeContractStatus(c.Status), c.FirstSeenLedger, mapJSON(c.Metadata))
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func upsertReservesAndAssets(ctx context.Context, tx pgx.Tx, protocol string, reserves []contractsv1.Reserve) error {
+	for _, r := range reserves {
+		decimals := int16(7)
+		if v := r.Metadata["asset_decimals"]; v != "" {
+			if parsed, err := strconv.ParseInt(v, 10, 16); err == nil {
+				decimals = int16(parsed)
+			}
+		}
+
+		price := firstNonEmpty(r.Metadata["oracle_price_usd"], r.Metadata["oracle_price"])
+		symbol := firstNonEmpty(r.Metadata["asset_symbol"], r.AssetID)
+		name := firstNonEmpty(r.Metadata["asset_name"], symbol)
+		priceSource := firstNonEmpty(r.Metadata["price_source"], "pool_oracle")
+		assetTags := parseTags(r.Metadata["asset_tags"])
+		reserveConfig := map[string]string{}
+		for _, key := range []string{"util_target", "max_util", "r_base", "r_one", "r_two", "r_three", "rate_modifier"} {
+			if value := r.Metadata[key]; value != "" {
+				reserveConfig[key] = value
+			}
+		}
+
+		_, err := tx.Exec(ctx, `
+			INSERT INTO assets (
+				contract_id, symbol, name, decimals, asset_type, issuer, tags,
+				price_usd, price_source, price_updated_at, price_ledger, metadata
+			) VALUES (
+				$1, $2, $3, $4, 'soroban', NULL, $5,
+				NULLIF($6,'')::numeric, CASE WHEN NULLIF($6,'') IS NULL THEN NULL ELSE $7::price_source END,
+				now(), $8, $9
+			)
+			ON CONFLICT (contract_id) DO UPDATE SET
+				symbol = EXCLUDED.symbol,
+				name = EXCLUDED.name,
+				decimals = EXCLUDED.decimals,
+				tags = EXCLUDED.tags,
+				price_usd = EXCLUDED.price_usd,
+				price_source = EXCLUDED.price_source,
+				price_updated_at = EXCLUDED.price_updated_at,
+				price_ledger = EXCLUDED.price_ledger,
+				metadata = EXCLUDED.metadata
+		`, r.AssetID, symbol, name, decimals, assetTags, price, priceSource, r.LedgerSeq, mapJSON(r.Metadata))
+		if err != nil {
+			return err
+		}
+
+		_, err = tx.Exec(ctx, `
+			INSERT INTO reserves (
+				protocol, contract, asset_id, total_supplied, total_borrowed,
+				utilization, supply_apy, borrow_apy, supply_cap, borrow_cap,
+				c_factor, l_factor, oracle_contract, reserve_config, metadata, ledger, updated_at
+			) VALUES (
+				$1, $2, $3, NULLIF($4,'')::numeric, NULLIF($5,'')::numeric,
+				NULLIF($6,'')::numeric, NULLIF($7,'')::numeric, NULLIF($8,'')::numeric,
+				NULLIF($9,'')::numeric, NULLIF($10,'')::numeric,
+				NULLIF($11,'')::numeric, NULLIF($12,'')::numeric, NULLIF($13,''),
+				$14, $15, $16, now()
+			)
+			ON CONFLICT (protocol, contract, asset_id) DO UPDATE SET
+				total_supplied = EXCLUDED.total_supplied,
+				total_borrowed = EXCLUDED.total_borrowed,
+				utilization = EXCLUDED.utilization,
+				supply_apy = EXCLUDED.supply_apy,
+				borrow_apy = EXCLUDED.borrow_apy,
+				supply_cap = EXCLUDED.supply_cap,
+				borrow_cap = EXCLUDED.borrow_cap,
+				c_factor = EXCLUDED.c_factor,
+				l_factor = EXCLUDED.l_factor,
+				oracle_contract = EXCLUDED.oracle_contract,
+				reserve_config = EXCLUDED.reserve_config,
+				metadata = EXCLUDED.metadata,
+				ledger = EXCLUDED.ledger,
+				updated_at = now()
+		`, protocol, r.ContractID, r.AssetID, r.TotalSupplied, r.TotalBorrowed, r.Utilization, r.SupplyAPY, r.BorrowAPY, r.SupplyCap, r.BorrowCap, r.CFactor, r.LFactor, r.OracleContract, mapJSON(reserveConfig), mapJSON(r.Metadata), r.LedgerSeq)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func insertActivities(ctx context.Context, tx pgx.Tx, protocol string, activities []contractsv1.Activity) error {
+	for _, a := range activities {
+		meta := cloneMap(a.Metadata)
+		if a.Direction != "" {
+			meta["direction"] = a.Direction
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO activities (
+				address, protocol, activity_type, contract, asset_id, asset_symbol,
+				amount, usd_value, share_amount, share_type, counterparty,
+				metadata, tx_hash, ledger, event_index, timestamp
+			) VALUES (
+				$1, $2, $3::activity_type, $4, NULLIF($5,''), NULLIF($6,''),
+				NULLIF($7,'')::numeric, NULLIF($8,'')::numeric, NULLIF($9,'')::numeric, NULLIF($10,''), NULLIF($11,''),
+				$12, $13, $14, $15, $16
+			)
+			ON CONFLICT (tx_hash, event_index) DO UPDATE SET
+				address = EXCLUDED.address,
+				protocol = EXCLUDED.protocol,
+				activity_type = EXCLUDED.activity_type,
+				contract = EXCLUDED.contract,
+				asset_id = EXCLUDED.asset_id,
+				asset_symbol = EXCLUDED.asset_symbol,
+				amount = EXCLUDED.amount,
+				usd_value = EXCLUDED.usd_value,
+				share_amount = EXCLUDED.share_amount,
+				share_type = EXCLUDED.share_type,
+				counterparty = EXCLUDED.counterparty,
+				metadata = EXCLUDED.metadata,
+				ledger = EXCLUDED.ledger,
+				timestamp = EXCLUDED.timestamp
+		`, a.Address, protocol, normalizeActivityType(string(a.ActivityType)), a.ContractID, a.AssetID, a.AssetSymbol, a.AmountRaw, a.USDValue, a.ShareAmount, a.ShareType, a.Counterparty, mapJSON(meta), a.TxHash, a.LedgerSeq, a.EventIndex, a.Timestamp.UTC())
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func upsertPositions(ctx context.Context, tx pgx.Tx, closeTime time.Time, protocol string, positions []contractsv1.Position) error {
+	for _, p := range positions {
+		meta := map[string]any{}
+		for k, v := range p.Metadata {
+			meta[k] = v
+		}
+		if len(p.Q4WEntries) > 0 {
+			entries := make([]map[string]any, 0, len(p.Q4WEntries))
+			for _, entry := range p.Q4WEntries {
+				entries = append(entries, map[string]any{
+					"amount":    entry.Amount,
+					"unlock_at": entry.UnlockAt.UTC().Format(time.RFC3339),
+				})
+			}
+			meta["q4w_entries"] = entries
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO positions (
+				address, protocol, contract, asset_id, position_type, share_amount,
+				asset_amount, usd_value, apy, metadata, ledger, updated_at
+			) VALUES (
+				$1, $2, $3, $4, $5::position_type, COALESCE(NULLIF($6,''), '0')::numeric,
+				COALESCE(NULLIF($7,''), '0')::numeric, NULLIF($8,'')::numeric, NULLIF($9,'')::numeric, $10, $11, now()
+			)
+			ON CONFLICT (address, protocol, contract, asset_id, position_type) DO UPDATE SET
+				share_amount = EXCLUDED.share_amount,
+				asset_amount = EXCLUDED.asset_amount,
+				usd_value = EXCLUDED.usd_value,
+				apy = EXCLUDED.apy,
+				metadata = EXCLUDED.metadata,
+				ledger = EXCLUDED.ledger,
+				updated_at = EXCLUDED.updated_at
+		`, p.Address, protocol, p.ContractID, p.AssetID, normalizePositionType(string(p.PositionType)), p.ShareAmount, p.AssetAmount, p.USDValue, p.APY, mapJSONAny(meta), p.LedgerSeq)
+		if err != nil {
+			return err
+		}
+		_ = closeTime
+	}
+	return nil
+}
+
+func insertPositionSnapshots(ctx context.Context, tx pgx.Tx, closeTime time.Time, protocol string, positions []contractsv1.Position) error {
+	for _, p := range positions {
+		meta := map[string]any{}
+		for k, v := range p.Metadata {
+			meta[k] = v
+		}
+		if len(p.Q4WEntries) > 0 {
+			entries := make([]map[string]any, 0, len(p.Q4WEntries))
+			for _, entry := range p.Q4WEntries {
+				entries = append(entries, map[string]any{
+					"amount":    entry.Amount,
+					"unlock_at": entry.UnlockAt.UTC().Format(time.RFC3339),
+				})
+			}
+			meta["q4w_entries"] = entries
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO position_snapshots (
+				time, address, protocol, contract, asset_id, position_type,
+				share_amount, asset_amount, usd_value, apy, ledger, metadata
+			) VALUES (
+				$1, $2, $3, $4, $5, $6::position_type,
+				NULLIF($7,'')::numeric, NULLIF($8,'')::numeric, NULLIF($9,'')::numeric, NULLIF($10,'')::numeric, $11, $12
+			)
+			ON CONFLICT (time, ledger, address, protocol, contract, asset_id, position_type) DO UPDATE SET
+				share_amount = EXCLUDED.share_amount,
+				asset_amount = EXCLUDED.asset_amount,
+				usd_value = EXCLUDED.usd_value,
+				apy = EXCLUDED.apy,
+				metadata = EXCLUDED.metadata
+		`, closeTime.UTC(), p.Address, protocol, p.ContractID, p.AssetID, normalizePositionType(string(p.PositionType)), p.ShareAmount, p.AssetAmount, p.USDValue, p.APY, p.LedgerSeq, mapJSONAny(meta))
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func upsertSummaries(ctx context.Context, tx pgx.Tx, closeTime time.Time, summaries []contractsv1.PositionSummary) error {
+	for _, s := range summaries {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO position_summaries (
+				address, protocol, health_factor, net_apy, borrow_limit_pct, borrow_cap_usd,
+				deposited_usd, borrowed_usd, effective_collateral_usd, effective_liability_usd,
+				net_apy_weight_usd, liquidation_price, metadata, ledger, updated_at
+			) VALUES (
+				$1, $2, NULLIF($3,'')::numeric, COALESCE(NULLIF($4,''), '0')::numeric, NULLIF($5,'')::numeric, NULLIF($6,'')::numeric,
+				COALESCE(NULLIF($7,''), '0')::numeric, COALESCE(NULLIF($8,''), '0')::numeric, COALESCE(NULLIF($9,''), '0')::numeric, COALESCE(NULLIF($10,''), '0')::numeric,
+				COALESCE(NULLIF($11,''), '0')::numeric, NULLIF($12,'')::numeric, $13, $14, now()
+			)
+			ON CONFLICT (address, protocol) DO UPDATE SET
+				health_factor = EXCLUDED.health_factor,
+				net_apy = EXCLUDED.net_apy,
+				borrow_limit_pct = EXCLUDED.borrow_limit_pct,
+				borrow_cap_usd = EXCLUDED.borrow_cap_usd,
+				deposited_usd = EXCLUDED.deposited_usd,
+				borrowed_usd = EXCLUDED.borrowed_usd,
+				effective_collateral_usd = EXCLUDED.effective_collateral_usd,
+				effective_liability_usd = EXCLUDED.effective_liability_usd,
+				net_apy_weight_usd = EXCLUDED.net_apy_weight_usd,
+				liquidation_price = EXCLUDED.liquidation_price,
+				metadata = EXCLUDED.metadata,
+				ledger = EXCLUDED.ledger,
+				updated_at = EXCLUDED.updated_at
+		`, s.Address, s.Protocol, s.HealthFactor, s.NetAPY, s.BorrowLimitPct, s.BorrowCapUSD, s.DepositedUSD, s.BorrowedUSD, s.EffectiveCollateralUSD, s.EffectiveLiabilityUSD, s.NetAPYWeightUSD, s.LiquidationPrice, mapJSONAny(summaryMetadataMap(s.Metadata, s.StructuredMetadata)), s.LedgerSeq)
+		if err != nil {
+			return err
+		}
+		_ = closeTime
+	}
+	return nil
+}
+
+func insertQuarantine(ctx context.Context, tx pgx.Tx, quarantined []contractsv1.QuarantineEvent) error {
+	for _, q := range quarantined {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO adapter_quarantine_events (
+				id, adapter_id, ledger_seq, tx_hash, event_index, contract_id, reason, raw_event, metadata, created_at
+			) VALUES (
+				$1, $2, $3, $4, $5, NULLIF($6,''), $7, $8, $9, now()
+			)
+			ON CONFLICT (id) DO UPDATE SET
+				adapter_id = EXCLUDED.adapter_id,
+				reason = EXCLUDED.reason,
+				raw_event = EXCLUDED.raw_event,
+				metadata = EXCLUDED.metadata
+		`, q.ID, q.AdapterID, q.LedgerSeq, q.TxHash, q.EventIndex, q.ContractID, q.Reason, q.RawEvent, mapJSON(q.Metadata))
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func upsertAdapterHealth(ctx context.Context, tx pgx.Tx, adapterID, status string, contractsTracked int, version string, ledgerSeq int64, errText string) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO adapter_health (
+			adapter_id, status, contracts_tracked, last_sync_ledger, last_sync_at, version, error, error_count_1h, updated_at
+		) VALUES (
+			$1, $2::adapter_status, $3, $4, now(), $5, NULLIF($6,''), 0, now()
+		)
+		ON CONFLICT (adapter_id) DO UPDATE SET
+			status = EXCLUDED.status,
+			contracts_tracked = EXCLUDED.contracts_tracked,
+			last_sync_ledger = EXCLUDED.last_sync_ledger,
+			last_sync_at = EXCLUDED.last_sync_at,
+			version = EXCLUDED.version,
+			error = EXCLUDED.error,
+			updated_at = EXCLUDED.updated_at
+	`, adapterID, status, contractsTracked, ledgerSeq, version, errText)
+	return err
+}
+
+func upsertCursor(ctx context.Context, tx pgx.Tx, cursorName, cursorKind string, ledgerSeq int64) error {
+	_, err := tx.Exec(ctx, `
+			INSERT INTO cursors (name, kind, ledger, event_index, paging_token, polled_at, updated_at)
+			VALUES ($1, $2::cursor_kind, $3, 0, NULL, NULL, now())
+			ON CONFLICT (name) DO UPDATE SET
+				kind = EXCLUDED.kind,
+				ledger = GREATEST(cursors.ledger, EXCLUDED.ledger),
+				event_index = EXCLUDED.event_index,
+				paging_token = EXCLUDED.paging_token,
+				polled_at = EXCLUDED.polled_at,
+				updated_at = EXCLUDED.updated_at
+		`, cursorName, cursorKind, ledgerSeq)
+	return err
+}
+
+func summaryMetadataMap(m map[string]string, structured map[string]any) map[string]any {
+	out := map[string]any{}
+	for k, v := range m {
+		switch strings.ToLower(v) {
+		case "true":
+			out[k] = true
+			continue
+		case "false":
+			out[k] = false
+			continue
+		}
+		if k == "pool_breakdown" {
+			var payload map[string]any
+			if err := json.Unmarshal([]byte(v), &payload); err == nil {
+				out[k] = payload
+				continue
+			}
+		}
+		out[k] = v
+	}
+	for k, v := range structured {
+		out[k] = v
+	}
+	return out
+}
+
+func mapJSON(m map[string]string) []byte {
+	if len(m) == 0 {
+		return []byte(`{}`)
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return []byte(`{}`)
+	}
+	return b
+}
+
+func mapJSONAny(m map[string]any) []byte {
+	if len(m) == 0 {
+		return []byte(`{}`)
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return []byte(`{}`)
+	}
+	return b
+}
+
+func cloneMap(m map[string]string) map[string]string {
+	if len(m) == 0 {
+		return map[string]string{}
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+func normalizePositionType(v string) string {
+	switch strings.ToLower(v) {
+	case "supply", "collateral", "liability", "backstop", "lp", "vault":
+		return strings.ToLower(v)
+	default:
+		return "supply"
+	}
+}
+
+func normalizeActivityType(v string) string {
+	switch strings.ToLower(v) {
+	case "deposit", "withdraw", "borrow", "repay", "liquidation", "claim_rewards", "flash_loan", "bad_debt", "swap", "add_liquidity", "remove_liquidity", "mint", "burn", "contract_status_change":
+		return strings.ToLower(v)
+	default:
+		return "contract_status_change"
+	}
+}
+
+func normalizeContractType(v string) string {
+	switch strings.ToLower(v) {
+	case "pool", "backstop", "factory", "oracle", "pair", "vault":
+		return strings.ToLower(v)
+	default:
+		return "pool"
+	}
+}
+
+func normalizeContractStatus(v string) string {
+	switch strings.ToLower(v) {
+	case "active", "frozen", "admin_frozen", "on_ice", "deprecated":
+		return strings.ToLower(v)
+	default:
+		return "active"
+	}
+}
+
+func normalizeIndexingMode(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "event_driven", "storage_poll":
+		return strings.ToLower(strings.TrimSpace(v))
+	default:
+		return "event_driven"
+	}
+}
+
+func normalizeProtocolStatus(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "supported", "beta", "experimental", "degraded":
+		return strings.ToLower(strings.TrimSpace(v))
+	default:
+		return "supported"
+	}
+}
+
+func normalizeSupportedPositionTypes(values []string) []string {
+	if len(values) == 0 {
+		return []string{"supply", "collateral", "liability", "backstop"}
+	}
+	out := make([]string, 0, len(values))
+	seen := map[string]struct{}{}
+	for _, value := range values {
+		normalized := normalizePositionType(value)
+		if _, ok := seen[normalized]; ok {
+			continue
+		}
+		seen[normalized] = struct{}{}
+		out = append(out, normalized)
+	}
+	if len(out) == 0 {
+		return []string{"supply", "collateral", "liability", "backstop"}
+	}
+	return out
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		trimmed := strings.TrimSpace(value)
+		if trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func parseTags(csv string) []string {
+	if strings.TrimSpace(csv) == "" {
+		return []string{}
+	}
+	parts := strings.Split(csv, ",")
+	out := make([]string, 0, len(parts))
+	seen := map[string]struct{}{}
+	for _, part := range parts {
+		tag := strings.ToLower(strings.TrimSpace(part))
+		if tag == "" {
+			continue
+		}
+		if _, ok := seen[tag]; ok {
+			continue
+		}
+		seen[tag] = struct{}{}
+		out = append(out, tag)
+	}
+	return out
+}

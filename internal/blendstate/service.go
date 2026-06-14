@@ -1,0 +1,182 @@
+package blendstate
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"time"
+
+	contractsv1 "github.com/daccred/lidapters/contracts/v1"
+	"github.com/orion/lightgate-relay/internal/config"
+	"github.com/orion/lightgate-relay/internal/observability"
+)
+
+type Service struct {
+	Config  *config.BlendStateSyncConfig
+	Repo    *Repository
+	Metrics *observability.BlendStateSyncMetrics
+	Health  *observability.HealthState
+	Logger  *slog.Logger
+}
+
+func (s *Service) Run(ctx context.Context) error {
+	if err := s.Repo.ValidateSchema(ctx); err != nil {
+		return err
+	}
+
+	current, mirror, lastSnapshotLedger, discovered, err := s.startState(ctx)
+	if err != nil {
+		return err
+	}
+
+	endLedger := s.Config.Range.EndLedger
+	for {
+		if endLedger > 0 && current > endLedger {
+			s.Logger.Info("blend state sync range complete", "end_ledger", endLedger)
+			return nil
+		}
+
+		ledgers, err := s.Repo.ListRawLedgerMeta(ctx, current, endLedger, s.Config.Sync.BatchSize)
+		if err != nil {
+			return err
+		}
+		if len(ledgers) == 0 {
+			latest, found, err := s.Repo.LatestRawLedger(ctx)
+			if err != nil {
+				return err
+			}
+			if found {
+				s.Metrics.RawLedgersPending.Set(float64(latest - current + 1))
+				if endLedger > 0 && latest >= current {
+					s.Logger.Warn("state-sync waiting for raw ledger coverage", "expected_ledger", current, "latest_raw_ledger", latest)
+				}
+			}
+			if err := sleepContext(ctx, s.Config.Sync.PollInterval); err != nil {
+				return nil
+			}
+			continue
+		}
+
+		for _, ledger := range ledgers {
+			if ledger.LedgerSeq != current {
+				s.Logger.Warn("state-sync waiting for raw ledger gap to fill", "expected_ledger", current, "next_raw_ledger", ledger.LedgerSeq)
+				if err := sleepContext(ctx, s.Config.Sync.PollInterval); err != nil {
+					return nil
+				}
+				break
+			}
+			nextMirror, nextDiscovered, snapshotLedger, err := s.processLedger(ctx, mirror, discovered, ledger, lastSnapshotLedger)
+			if err != nil {
+				s.Metrics.Failures.Inc()
+				s.Repo.RecordFailure(ctx, s.Config.Pipeline, ledger.LedgerSeq, err)
+				return err
+			}
+			mirror = nextMirror
+			discovered = nextDiscovered
+			if snapshotLedger > 0 {
+				lastSnapshotLedger = snapshotLedger
+				s.Metrics.SnapshotsWritten.Inc()
+			}
+			current = ledger.LedgerSeq + 1
+		}
+	}
+}
+
+func (s *Service) Validate(ctx context.Context) error {
+	return s.Repo.ValidateSchema(ctx)
+}
+
+func (s *Service) startState(ctx context.Context) (int64, *Mirror, int64, map[string]DiscoveredContract, error) {
+	startLedger := s.Config.Range.StartLedger
+	lastSnapshotLedger := int64(0)
+	if cp, found, err := s.Repo.GetCheckpoint(ctx, s.Config.Pipeline); err != nil {
+		return 0, nil, 0, nil, err
+	} else if found {
+		if cp.LastLedger+1 > startLedger {
+			startLedger = cp.LastLedger + 1
+		}
+		lastSnapshotLedger = cp.LastSnapshotLedger
+	}
+
+	if startLedger <= 0 && s.Config.Sync.ForwardOnly {
+		latest, found, err := s.Repo.LatestRawLedger(ctx)
+		if err != nil {
+			return 0, nil, 0, nil, err
+		}
+		if found {
+			startLedger = latest + 1
+		} else {
+			startLedger = 1
+		}
+	}
+	if startLedger <= 0 {
+		return 0, nil, 0, nil, fmt.Errorf("state-sync start ledger is not configured")
+	}
+
+	entries, err := s.Repo.LoadLiveContractData(ctx)
+	if err != nil {
+		return 0, nil, 0, nil, err
+	}
+	mirror := LoadMirror(entries)
+	discovered := make(map[string]DiscoveredContract)
+	initialDiscovered := DiscoverContractsFromMirror(mirror, s.Config.Discovery, startLedger)
+	MergeDiscoveredContracts(discovered, initialDiscovered)
+	if err := s.Repo.UpsertDiscoveredContracts(ctx, initialDiscovered); err != nil {
+		return 0, nil, 0, nil, err
+	}
+	s.Metrics.ContractDataLive.Set(float64(mirror.LiveCount()))
+	s.Logger.Info("blend state sync starting",
+		"pipeline", s.Config.Pipeline,
+		"start_ledger", startLedger,
+		"end_ledger", s.Config.Range.EndLedger,
+		"live_contract_data_entries", mirror.LiveCount(),
+		"last_snapshot_ledger", lastSnapshotLedger,
+	)
+	return startLedger, mirror, lastSnapshotLedger, discovered, nil
+}
+
+func (s *Service) processLedger(ctx context.Context, mirror *Mirror, discovered map[string]DiscoveredContract, ledger RawLedgerMeta, lastSnapshotLedger int64) (*Mirror, map[string]DiscoveredContract, int64, error) {
+	if len(ledger.RawMeta) == 0 {
+		return nil, nil, 0, fmt.Errorf("raw ledger %d has empty raw_meta", ledger.LedgerSeq)
+	}
+
+	changes, err := ExtractContractDataChanges(s.Config.Network.Passphrase, ledger.RawMeta)
+	if err != nil {
+		return nil, nil, 0, fmt.Errorf("extract contract-data changes from ledger %d: %w", ledger.LedgerSeq, err)
+	}
+
+	nextMirror := mirror.Clone()
+	nextMirror.Apply(changes)
+	discoveredUpdates := DiscoverContractsFromChanges(changes, s.Config.Discovery, ledger.LedgerSeq)
+	changedDiscovered := MergeDiscoveredContracts(discovered, discoveredUpdates)
+
+	hasBlendActivity, err := s.Repo.LedgerHasBlendActivity(ctx, ledger.LedgerSeq, DiscoveredContractIDs(discovered))
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	periodicSnapshot := s.Config.Sync.SnapshotIntervalLedgers > 0 &&
+		(lastSnapshotLedger == 0 || ledger.LedgerSeq-lastSnapshotLedger >= s.Config.Sync.SnapshotIntervalLedgers)
+
+	var snapshotLedger int64
+	var snapshotStatePtr *contractsv1.LedgerState
+	if hasBlendActivity || periodicSnapshot {
+		state := nextMirror.BuildLedgerState()
+		EnrichLedgerStatePoolWasmHashes(&state, s.Config.Discovery.V2WasmHashes)
+		snapshotStatePtr = &state
+		snapshotLedger = ledger.LedgerSeq
+	}
+
+	if err := s.Repo.PersistLedger(ctx, s.Config.Pipeline, ledger, changes, changedDiscovered, snapshotStatePtr); err != nil {
+		return nil, nil, 0, err
+	}
+
+	s.Metrics.LatestLedger.Set(float64(ledger.LedgerSeq))
+	s.Metrics.ProcessedLedgers.Inc()
+	s.Metrics.ContractDataChanges.Add(float64(len(changes)))
+	s.Metrics.ContractDataLive.Set(float64(nextMirror.LiveCount()))
+	s.Health.Update(func(h *observability.HealthState) {
+		h.LatestLedger = ledger.LedgerSeq
+		h.LastUpdatedAt = time.Now().UTC()
+	})
+	return nextMirror, discovered, snapshotLedger, nil
+}

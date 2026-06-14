@@ -1,0 +1,5 @@
+.git
+bin/
+.docker-build/
+.idea
+.vscode

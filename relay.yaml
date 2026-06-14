@@ -1,0 +1,46 @@
+mode: replay
+pipeline: lightgate-relay
+
+replay:
+  start_ledger: 100000
+  end_ledger: 100500
+  batch_size: 250
+
+storage:
+  postgres:
+    connection_string: ${LIGHTGATE_POSTGRES_DSN}
+    max_conns: 20
+    min_conns: 2
+
+queue:
+  enabled: true
+  nats:
+    url: ${LIGHTGATE_NATS_URL}
+    stream: ${LIGHTGATE_NATS_STREAM}
+  durable_prefix: lightgate-relay
+  queue_group_prefix: lightgate-relay
+  ack_wait: 30s
+  close_timeout: 30s
+  subscribers: 1
+
+cursor:
+  name: relay_blend
+  kind: event_backfill
+
+registry:
+  blend:
+    enabled: true
+    adapter_id: blend
+    protocol_id: blend
+    state_source: fixture_db
+    state_cache_ttl: 60s
+    allow_unknown_v2: false
+    v2_wasm_hashes:
+      - wasm-v2-demo
+    contract_ids:
+      - CDEMOPOOL00000000000000000000000000000000000000000000
+      - CDEMOBACKSTOP0000000000000000000000000000000000000000
+
+observability:
+  metrics_port: 9092
+  health_port: 8082

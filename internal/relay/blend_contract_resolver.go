@@ -1,0 +1,108 @@
+package relay
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type BlendContractResolver struct {
+	pool            *pgxpool.Pool
+	refreshInterval time.Duration
+	staticIDs       map[string]struct{}
+
+	mu         sync.RWMutex
+	discovered map[string]struct{}
+	loadedAt   time.Time
+}
+
+func NewBlendContractResolver(pool *pgxpool.Pool, staticIDs map[string]struct{}, refreshInterval time.Duration) *BlendContractResolver {
+	clonedStatic := make(map[string]struct{}, len(staticIDs))
+	for contractID := range staticIDs {
+		clonedStatic[contractID] = struct{}{}
+	}
+	return &BlendContractResolver{
+		pool:            pool,
+		refreshInterval: refreshInterval,
+		staticIDs:       clonedStatic,
+		discovered:      map[string]struct{}{},
+	}
+}
+
+func (r *BlendContractResolver) Has(contractID string) bool {
+	if contractID == "" {
+		return false
+	}
+	if _, ok := r.staticIDs[contractID]; ok {
+		return true
+	}
+	r.refreshIfNeeded()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, ok := r.discovered[contractID]
+	return ok
+}
+
+func (r *BlendContractResolver) Count() int {
+	r.refreshIfNeeded()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	seen := make(map[string]struct{}, len(r.staticIDs)+len(r.discovered))
+	for contractID := range r.staticIDs {
+		seen[contractID] = struct{}{}
+	}
+	for contractID := range r.discovered {
+		seen[contractID] = struct{}{}
+	}
+	return len(seen)
+}
+
+func (r *BlendContractResolver) refreshIfNeeded() {
+	if r.pool == nil {
+		return
+	}
+	r.mu.RLock()
+	loadedAt := r.loadedAt
+	r.mu.RUnlock()
+	if !loadedAt.IsZero() && time.Since(loadedAt) < r.refreshInterval {
+		return
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.loadedAt.IsZero() && time.Since(r.loadedAt) < r.refreshInterval {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	rows, err := r.pool.Query(ctx, `
+		SELECT contract_id
+		FROM relay_blend_discovered_contracts
+		WHERE live = true
+	`)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+
+	next := make(map[string]struct{})
+	for rows.Next() {
+		var contractID string
+		if err := rows.Scan(&contractID); err != nil {
+			return
+		}
+		if contractID != "" {
+			next[contractID] = struct{}{}
+		}
+	}
+	if rows.Err() != nil {
+		return
+	}
+
+	r.discovered = next
+	r.loadedAt = time.Now().UTC()
+}
