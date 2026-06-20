@@ -32,6 +32,9 @@ type BlendStateSyncRuntimeConfig struct {
 	BatchSize               int           `yaml:"batch_size"`
 	PollInterval            time.Duration `yaml:"poll_interval"`
 	SnapshotIntervalLedgers int64         `yaml:"snapshot_interval_ledgers"`
+	SkipActivitySnapshots   bool          `yaml:"skip_activity_snapshots"`
+	SnapshotEndLedger       bool          `yaml:"snapshot_end_ledger"`
+	MutateMirrorInPlace     bool          `yaml:"mutate_mirror_in_place"`
 	ForwardOnly             bool          `yaml:"forward_only"`
 }
 

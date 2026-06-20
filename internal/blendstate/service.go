@@ -145,21 +145,30 @@ func (s *Service) processLedger(ctx context.Context, mirror *Mirror, discovered 
 		return nil, nil, 0, fmt.Errorf("extract contract-data changes from ledger %d: %w", ledger.LedgerSeq, err)
 	}
 
-	nextMirror := mirror.Clone()
+	nextMirror := mirror
+	if !s.Config.Sync.MutateMirrorInPlace {
+		nextMirror = mirror.Clone()
+	}
 	nextMirror.Apply(changes)
 	discoveredUpdates := DiscoverContractsFromChanges(changes, s.Config.Discovery, ledger.LedgerSeq)
 	changedDiscovered := MergeDiscoveredContracts(discovered, discoveredUpdates)
 
-	hasBlendActivity, err := s.Repo.LedgerHasBlendActivity(ctx, ledger.LedgerSeq, DiscoveredContractIDs(discovered))
-	if err != nil {
-		return nil, nil, 0, err
-	}
 	periodicSnapshot := s.Config.Sync.SnapshotIntervalLedgers > 0 &&
 		(lastSnapshotLedger == 0 || ledger.LedgerSeq-lastSnapshotLedger >= s.Config.Sync.SnapshotIntervalLedgers)
+	endLedgerSnapshot := s.Config.Sync.SnapshotEndLedger &&
+		s.Config.Range.EndLedger > 0 && ledger.LedgerSeq == s.Config.Range.EndLedger
+	hasBlendActivity := false
+	if !periodicSnapshot && !endLedgerSnapshot && !s.Config.Sync.SkipActivitySnapshots {
+		var err error
+		hasBlendActivity, err = s.Repo.LedgerHasBlendActivity(ctx, ledger.LedgerSeq, DiscoveredContractIDs(discovered))
+		if err != nil {
+			return nil, nil, 0, err
+		}
+	}
 
 	var snapshotLedger int64
 	var snapshotStatePtr *contractsv1.LedgerState
-	if hasBlendActivity || periodicSnapshot {
+	if hasBlendActivity || periodicSnapshot || endLedgerSnapshot {
 		state := nextMirror.BuildLedgerState()
 		EnrichLedgerStatePoolWasmHashes(&state, s.Config.Discovery.V2WasmHashes)
 		snapshotStatePtr = &state

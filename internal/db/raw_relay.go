@@ -19,8 +19,16 @@ type RawLedgerBundle struct {
 	ContractEvents []models.RawContractEvent
 }
 
+type RawLedgerBundleOptions struct {
+	IncludeTransactions bool
+	IncludeOperations   bool
+}
+
 func (r *Repository) GetRawLedgerBundle(ctx context.Context, ledgerSeq int64) (*RawLedgerBundle, error) {
-	bundles, err := r.ListRawLedgerBundles(ctx, ledgerSeq, ledgerSeq, 1)
+	bundles, err := r.ListRawLedgerBundlesWithOptions(ctx, ledgerSeq, ledgerSeq, 1, RawLedgerBundleOptions{
+		IncludeTransactions: true,
+		IncludeOperations:   true,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -31,6 +39,13 @@ func (r *Repository) GetRawLedgerBundle(ctx context.Context, ledgerSeq int64) (*
 }
 
 func (r *Repository) ListRawLedgerBundles(ctx context.Context, fromLedger, toLedger int64, limit int) ([]*RawLedgerBundle, error) {
+	return r.ListRawLedgerBundlesWithOptions(ctx, fromLedger, toLedger, limit, RawLedgerBundleOptions{
+		IncludeTransactions: true,
+		IncludeOperations:   true,
+	})
+}
+
+func (r *Repository) ListRawLedgerBundlesWithOptions(ctx context.Context, fromLedger, toLedger int64, limit int, opts RawLedgerBundleOptions) ([]*RawLedgerBundle, error) {
 	if fromLedger <= 0 {
 		return nil, fmt.Errorf("from ledger must be > 0")
 	}
@@ -83,52 +98,56 @@ func (r *Repository) ListRawLedgerBundles(ctx context.Context, fromLedger, toLed
 	start := out[0].LedgerSeq
 	end := out[len(out)-1].LedgerSeq
 
-	txRows, err := r.pool.Query(ctx, `
-		SELECT ledger_seq, tx_hash, tx_index, succeeded, raw_tx
-		FROM raw_transactions
-		WHERE ledger_seq >= $1 AND ledger_seq <= $2
-		ORDER BY ledger_seq ASC, tx_index ASC, tx_hash ASC
-	`, start, end)
-	if err != nil {
-		return nil, err
-	}
-	defer txRows.Close()
-	for txRows.Next() {
-		var ledgerSeq int64
-		var t models.RawTransaction
-		if err := txRows.Scan(&ledgerSeq, &t.Hash, &t.Index, &t.Succeeded, &t.Raw); err != nil {
+	if opts.IncludeTransactions {
+		txRows, err := r.pool.Query(ctx, `
+			SELECT ledger_seq, tx_hash, tx_index, succeeded, raw_tx
+			FROM raw_transactions
+			WHERE ledger_seq >= $1 AND ledger_seq <= $2
+			ORDER BY ledger_seq ASC, tx_index ASC, tx_hash ASC
+		`, start, end)
+		if err != nil {
 			return nil, err
 		}
-		if b, ok := byLedger[ledgerSeq]; ok {
-			b.Transactions = append(b.Transactions, t)
+		defer txRows.Close()
+		for txRows.Next() {
+			var ledgerSeq int64
+			var t models.RawTransaction
+			if err := txRows.Scan(&ledgerSeq, &t.Hash, &t.Index, &t.Succeeded, &t.Raw); err != nil {
+				return nil, err
+			}
+			if b, ok := byLedger[ledgerSeq]; ok {
+				b.Transactions = append(b.Transactions, t)
+			}
 		}
-	}
-	if err := txRows.Err(); err != nil {
-		return nil, err
+		if err := txRows.Err(); err != nil {
+			return nil, err
+		}
 	}
 
-	opRows, err := r.pool.Query(ctx, `
-		SELECT ledger_seq, tx_hash, op_index, op_type, source_account, raw_op
-		FROM raw_operations
-		WHERE ledger_seq >= $1 AND ledger_seq <= $2
-		ORDER BY ledger_seq ASC, tx_hash ASC, op_index ASC
-	`, start, end)
-	if err != nil {
-		return nil, err
-	}
-	defer opRows.Close()
-	for opRows.Next() {
-		var ledgerSeq int64
-		var op models.RawOperation
-		if err := opRows.Scan(&ledgerSeq, &op.TransactionHash, &op.OperationIndex, &op.Type, &op.SourceAccount, &op.Raw); err != nil {
+	if opts.IncludeOperations {
+		opRows, err := r.pool.Query(ctx, `
+			SELECT ledger_seq, tx_hash, op_index, op_type, source_account, raw_op
+			FROM raw_operations
+			WHERE ledger_seq >= $1 AND ledger_seq <= $2
+			ORDER BY ledger_seq ASC, tx_hash ASC, op_index ASC
+		`, start, end)
+		if err != nil {
 			return nil, err
 		}
-		if b, ok := byLedger[ledgerSeq]; ok {
-			b.Operations = append(b.Operations, op)
+		defer opRows.Close()
+		for opRows.Next() {
+			var ledgerSeq int64
+			var op models.RawOperation
+			if err := opRows.Scan(&ledgerSeq, &op.TransactionHash, &op.OperationIndex, &op.Type, &op.SourceAccount, &op.Raw); err != nil {
+				return nil, err
+			}
+			if b, ok := byLedger[ledgerSeq]; ok {
+				b.Operations = append(b.Operations, op)
+			}
 		}
-	}
-	if err := opRows.Err(); err != nil {
-		return nil, err
+		if err := opRows.Err(); err != nil {
+			return nil, err
+		}
 	}
 
 	evtRows, err := r.pool.Query(ctx, `

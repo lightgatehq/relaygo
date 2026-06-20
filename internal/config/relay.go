@@ -21,9 +21,11 @@ type RelayConfig struct {
 }
 
 type RelayReplayConfig struct {
-	StartLedger int64 `yaml:"start_ledger"`
-	EndLedger   int64 `yaml:"end_ledger"`
-	BatchSize   int   `yaml:"batch_size"`
+	StartLedger         int64 `yaml:"start_ledger"`
+	EndLedger           int64 `yaml:"end_ledger"`
+	BatchSize           int   `yaml:"batch_size"`
+	IncludeTransactions bool  `yaml:"include_transactions"`
+	IncludeOperations   bool  `yaml:"include_operations"`
 }
 
 type RelayQueueConfig struct {

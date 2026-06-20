@@ -83,7 +83,10 @@ func (s *Service) runReplay(ctx context.Context) error {
 	go s.watchCoverage(ctx, startLedger)
 	s.Logger.Info("starting replay", "start_ledger", startLedger, "end_ledger", endLedger, "batch_size", s.Config.Replay.BatchSize)
 	for current <= endLedger {
-		bundles, err := s.Repo.ListRawLedgerBundles(ctx, current, endLedger, s.Config.Replay.BatchSize)
+		bundles, err := s.Repo.ListRawLedgerBundlesWithOptions(ctx, current, endLedger, s.Config.Replay.BatchSize, db.RawLedgerBundleOptions{
+			IncludeTransactions: s.Config.Replay.IncludeTransactions,
+			IncludeOperations:   s.Config.Replay.IncludeOperations,
+		})
 		if err != nil {
 			return err
 		}
