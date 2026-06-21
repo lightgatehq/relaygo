@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/ThreeDotsLabs/watermill"
@@ -72,6 +73,22 @@ func (s *Service) runReplay(ctx context.Context) error {
 	if endLedger < startLedger {
 		s.Logger.Info("replay range already complete", "start", startLedger, "end", endLedger)
 		return nil
+	}
+	effectiveEndLedger, ready, checkpoint, err := s.capReplayEndLedgerToBlendState(ctx, startLedger, endLedger)
+	if err != nil {
+		return err
+	}
+	if !ready {
+		s.Logger.Warn("replay waiting for blend state coverage", "start_ledger", startLedger, "end_ledger", endLedger, "state_checkpoint", checkpoint)
+		s.Health.Update(func(h *observability.HealthState) {
+			h.SourcePhase = "waiting_for_blend_state_coverage"
+			h.LastUpdatedAt = time.Now().UTC()
+		})
+		return nil
+	}
+	if effectiveEndLedger < endLedger {
+		s.Logger.Warn("capping replay to blend state coverage", "requested_end_ledger", endLedger, "effective_end_ledger", effectiveEndLedger, "state_checkpoint", checkpoint)
+		endLedger = effectiveEndLedger
 	}
 
 	current := startLedger
@@ -175,10 +192,17 @@ func (s *Service) runLive(ctx context.Context) error {
 				continue
 			}
 			if err := s.processBundle(ctx, bundle); err != nil {
-				s.Metrics.QueueConsumeError.Inc()
 				if state.IsCoverageUnavailable(err) {
 					s.Logger.Warn("blend state coverage not ready for live bundle", "ledger", env.LedgerSeq, "error", err)
+					s.Health.Update(func(h *observability.HealthState) {
+						h.SourcePhase = "waiting_for_blend_state_coverage"
+						h.LastUpdatedAt = time.Now().UTC()
+					})
+					if !sleepOrDone(ctx, liveCoverageRetryDelay(s.Config.Queue.AckWait)) {
+						return nil
+					}
 				} else {
+					s.Metrics.QueueConsumeError.Inc()
 					s.Logger.Error("process live bundle", "ledger", env.LedgerSeq, "error", err)
 				}
 				msg.Nack()
@@ -194,6 +218,9 @@ func (s *Service) runLive(ctx context.Context) error {
 func (s *Service) processBundle(ctx context.Context, bundle *db.RawLedgerBundle) error {
 	routed := s.Router.RouteRawContractEvents(bundle)
 	writes := make([]orion.AdapterLedgerWrite, 0, len(routed.ByAdapter))
+	if err := s.requireBlendStateCoverage(ctx, bundle.LedgerSeq, routed); err != nil {
+		return err
+	}
 
 	for adapterID, events := range routed.ByAdapter {
 		reg, ok := s.Registry.Get(adapterID)
@@ -330,4 +357,93 @@ func (s *Service) cursorStart(ctx context.Context) (int64, bool, error) {
 		return 0, false, nil
 	}
 	return *ledger, true, nil
+}
+
+func (s *Service) blendStateCoverageGateEnabled() bool {
+	if s == nil || s.Config == nil {
+		return false
+	}
+	blend := s.Config.Registry.Blend
+	return blend.Enabled && blend.StateSource == "db" && strings.TrimSpace(blend.StateSyncPipeline) != ""
+}
+
+func (s *Service) blendStateCheckpoint(ctx context.Context) (int64, error) {
+	var checkpoint int64
+	err := s.Repo.Pool().QueryRow(ctx, `
+		SELECT COALESCE((SELECT last_ledger
+		FROM relay_blend_state_sync_checkpoints
+		WHERE pipeline = $1), 0)
+	`, s.Config.Registry.Blend.StateSyncPipeline).Scan(&checkpoint)
+	if err != nil {
+		return 0, fmt.Errorf("read blend state checkpoint %s: %w", s.Config.Registry.Blend.StateSyncPipeline, err)
+	}
+	return checkpoint, nil
+}
+
+func (s *Service) requireBlendStateCoverage(ctx context.Context, ledgerSeq int64, routed *RoutedLedger) error {
+	if !s.blendStateCoverageGateEnabled() {
+		return nil
+	}
+	adapterID := s.Config.Registry.Blend.AdapterID
+	if adapterID == "" {
+		adapterID = "blend"
+	}
+	if len(routed.ByAdapter[adapterID]) == 0 {
+		return nil
+	}
+	checkpoint, err := s.blendStateCheckpoint(ctx)
+	if err != nil {
+		return err
+	}
+	if checkpoint < ledgerSeq {
+		return &state.CoverageUnavailableError{
+			Table:     "relay_blend_state_sync_checkpoints",
+			LedgerSeq: ledgerSeq,
+		}
+	}
+	return nil
+}
+
+func (s *Service) capReplayEndLedgerToBlendState(ctx context.Context, startLedger, endLedger int64) (int64, bool, int64, error) {
+	if !s.blendStateCoverageGateEnabled() {
+		return endLedger, true, 0, nil
+	}
+	checkpoint, err := s.blendStateCheckpoint(ctx)
+	if err != nil {
+		return endLedger, false, 0, err
+	}
+	effectiveEnd, ready := capReplayEndLedgerForCoverage(startLedger, endLedger, checkpoint)
+	return effectiveEnd, ready, checkpoint, nil
+}
+
+func capReplayEndLedgerForCoverage(startLedger, endLedger, checkpoint int64) (int64, bool) {
+	if checkpoint < startLedger {
+		return endLedger, false
+	}
+	if checkpoint < endLedger {
+		return checkpoint, true
+	}
+	return endLedger, true
+}
+
+func liveCoverageRetryDelay(ackWait time.Duration) time.Duration {
+	delay := 2 * time.Second
+	if ackWait > 0 && ackWait/2 < delay {
+		delay = ackWait / 2
+	}
+	if delay <= 0 {
+		return time.Second
+	}
+	return delay
+}
+
+func sleepOrDone(ctx context.Context, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }
