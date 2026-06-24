@@ -84,3 +84,49 @@ func TestAdapterHealthForWriteHealthyWithNormalizedOutput(t *testing.T) {
 		t.Fatalf("expected healthy without reason, got %s %q", status, errText)
 	}
 }
+
+func TestReserveAssetDecimalsRejectsBlendZeroSentinel(t *testing.T) {
+	t.Parallel()
+
+	if _, ok := reserveAssetDecimals("blend", "0"); ok {
+		t.Fatal("expected zero decimals to be treated as unavailable for blend")
+	}
+
+	decimals, ok := reserveAssetDecimals("blend", "7")
+	if !ok || decimals != 7 {
+		t.Fatalf("expected decimals=7, ok=true, got %d %t", decimals, ok)
+	}
+}
+
+func TestReserveOraclePriceTreatsBlendZeroAsUnavailable(t *testing.T) {
+	t.Parallel()
+
+	meta := map[string]any{"oracle_price_usd": "0"}
+	if price := reserveOraclePrice("blend", meta, "0"); price != "" {
+		t.Fatalf("expected empty price, got %q", price)
+	}
+	if v, ok := meta["oracle_price_unavailable"].(bool); !ok || !v {
+		t.Fatalf("expected oracle_price_unavailable=true, got %#v", meta["oracle_price_unavailable"])
+	}
+	if meta["oracle_price_usd"] != nil {
+		t.Fatalf("expected oracle_price_usd=null, got %#v", meta["oracle_price_usd"])
+	}
+}
+
+func TestSanitizeBlendPositionMetadataNullsZeroSentinels(t *testing.T) {
+	t.Parallel()
+
+	meta := map[string]any{
+		"oracle_price_usd": "0",
+		"oracle_price":     "0.0000",
+		"c_factor":         "0",
+		"l_factor":         "0",
+	}
+	sanitizeBlendPositionMetadata("blend", meta)
+
+	for _, key := range []string{"oracle_price_usd", "oracle_price", "c_factor", "l_factor"} {
+		if meta[key] != nil {
+			t.Fatalf("expected %s to be null, got %#v", key, meta[key])
+		}
+	}
+}

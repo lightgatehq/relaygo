@@ -341,6 +341,7 @@ func applyReserveData(reserve *reserveBuilder, value xdr.ScVal) {
 }
 
 func finalizePoolReserves(pool *poolBuilder) {
+	pool.reserveByIndex = map[int32]string{}
 	for assetID, reserve := range pool.reserves {
 		if reserve.state.AssetID == "" {
 			reserve.state.AssetID = assetID

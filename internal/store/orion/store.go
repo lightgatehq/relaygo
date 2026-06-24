@@ -3,7 +3,6 @@ package orion
 import (
 	"context"
 	"encoding/json"
-	"strconv"
 	"strings"
 	"time"
 
@@ -35,6 +34,18 @@ type AdapterLedgerWrite struct {
 
 func New(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
+}
+
+func (s *Store) UpsertProtocolRegistration(ctx context.Context, write AdapterLedgerWrite) error {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := upsertProtocol(ctx, tx, write); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *Store) PersistLedger(
@@ -198,14 +209,19 @@ func upsertContracts(ctx context.Context, tx pgx.Tx, contracts []contractsv1.Con
 
 func upsertReservesAndAssets(ctx context.Context, tx pgx.Tx, protocol string, reserves []contractsv1.Reserve) error {
 	for _, r := range reserves {
-		decimals := int16(7)
-		if v := r.Metadata["asset_decimals"]; v != "" {
-			if parsed, err := strconv.ParseInt(v, 10, 16); err == nil {
-				decimals = int16(parsed)
-			}
+		reserveMetadata := map[string]any{}
+		for k, v := range r.Metadata {
+			reserveMetadata[k] = v
 		}
-
-		price := firstNonEmpty(r.Metadata["oracle_price_usd"], r.Metadata["oracle_price"])
+		decimals, decimalsKnown := reserveAssetDecimals(protocol, r.Metadata["asset_decimals"])
+		if protocol == "blend" && !decimalsKnown {
+			reserveMetadata["asset_decimals"] = nil
+			reserveMetadata["asset_decimals_unavailable"] = true
+		}
+		price := reserveOraclePrice(protocol, reserveMetadata, firstNonEmpty(r.Metadata["oracle_price_usd"], r.Metadata["oracle_price"]))
+		cFactor := reserveFactor(protocol, reserveMetadata, "c_factor", r.CFactor)
+		lFactor := reserveFactor(protocol, reserveMetadata, "l_factor", r.LFactor)
+		oracleContract := reserveOracleContract(protocol, reserveMetadata, r.OracleContract)
 		symbol := firstNonEmpty(r.Metadata["asset_symbol"], r.AssetID)
 		name := firstNonEmpty(r.Metadata["asset_name"], symbol)
 		priceSource := firstNonEmpty(r.Metadata["price_source"], "pool_oracle")
@@ -217,31 +233,33 @@ func upsertReservesAndAssets(ctx context.Context, tx pgx.Tx, protocol string, re
 			}
 		}
 
-		_, err := tx.Exec(ctx, `
-			INSERT INTO assets (
-				contract_id, symbol, name, decimals, asset_type, issuer, tags,
-				price_usd, price_source, price_updated_at, price_ledger, metadata
-			) VALUES (
-				$1, $2, $3, $4, 'soroban', NULL, $5,
-				NULLIF($6,'')::numeric, CASE WHEN NULLIF($6,'') IS NULL THEN NULL ELSE $7::price_source END,
-				now(), $8, $9
-			)
-			ON CONFLICT (contract_id) DO UPDATE SET
-				symbol = EXCLUDED.symbol,
-				name = EXCLUDED.name,
-				decimals = EXCLUDED.decimals,
-				tags = EXCLUDED.tags,
-				price_usd = EXCLUDED.price_usd,
-				price_source = EXCLUDED.price_source,
-				price_updated_at = EXCLUDED.price_updated_at,
-				price_ledger = EXCLUDED.price_ledger,
-				metadata = EXCLUDED.metadata
-		`, r.AssetID, symbol, name, decimals, assetTags, price, priceSource, r.LedgerSeq, mapJSON(r.Metadata))
-		if err != nil {
-			return err
+		if decimalsKnown {
+			_, err := tx.Exec(ctx, `
+				INSERT INTO assets (
+					contract_id, symbol, name, decimals, asset_type, issuer, tags,
+					price_usd, price_source, price_updated_at, price_ledger, metadata
+				) VALUES (
+					$1, $2, $3, $4, 'soroban', NULL, $5,
+					NULLIF($6,'')::numeric, CASE WHEN NULLIF($6,'') IS NULL THEN NULL ELSE $7::price_source END,
+					now(), $8, $9
+				)
+				ON CONFLICT (contract_id) DO UPDATE SET
+					symbol = EXCLUDED.symbol,
+					name = EXCLUDED.name,
+					decimals = EXCLUDED.decimals,
+					tags = EXCLUDED.tags,
+					price_usd = EXCLUDED.price_usd,
+					price_source = EXCLUDED.price_source,
+					price_updated_at = EXCLUDED.price_updated_at,
+					price_ledger = EXCLUDED.price_ledger,
+					metadata = EXCLUDED.metadata
+			`, r.AssetID, symbol, name, decimals, assetTags, price, priceSource, r.LedgerSeq, mapJSONAny(reserveMetadata))
+			if err != nil {
+				return err
+			}
 		}
 
-		_, err = tx.Exec(ctx, `
+		_, err := tx.Exec(ctx, `
 			INSERT INTO reserves (
 				protocol, contract, asset_id, total_supplied, total_borrowed,
 				utilization, supply_apy, borrow_apy, supply_cap, borrow_cap,
@@ -268,7 +286,7 @@ func upsertReservesAndAssets(ctx context.Context, tx pgx.Tx, protocol string, re
 				metadata = EXCLUDED.metadata,
 				ledger = EXCLUDED.ledger,
 				updated_at = now()
-		`, protocol, r.ContractID, r.AssetID, r.TotalSupplied, r.TotalBorrowed, r.Utilization, r.SupplyAPY, r.BorrowAPY, r.SupplyCap, r.BorrowCap, r.CFactor, r.LFactor, r.OracleContract, mapJSON(reserveConfig), mapJSON(r.Metadata), r.LedgerSeq)
+		`, protocol, r.ContractID, r.AssetID, r.TotalSupplied, r.TotalBorrowed, r.Utilization, r.SupplyAPY, r.BorrowAPY, r.SupplyCap, r.BorrowCap, cFactor, lFactor, oracleContract, mapJSON(reserveConfig), mapJSONAny(reserveMetadata), r.LedgerSeq)
 		if err != nil {
 			return err
 		}
@@ -331,6 +349,7 @@ func upsertPositions(ctx context.Context, tx pgx.Tx, closeTime time.Time, protoc
 			}
 			meta["q4w_entries"] = entries
 		}
+		sanitizeBlendPositionMetadata(protocol, meta)
 		_, err := tx.Exec(ctx, `
 			INSERT INTO positions (
 				address, protocol, contract, asset_id, position_type, share_amount,
@@ -625,6 +644,95 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func reserveAssetDecimals(protocol, raw string) (int16, bool) {
+	if protocol != "blend" {
+		return 7, true
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "0" {
+		return 0, false
+	}
+	var parsed int
+	for _, ch := range trimmed {
+		if ch < '0' || ch > '9' {
+			return 0, false
+		}
+		parsed = (parsed * 10) + int(ch-'0')
+		if parsed > 32767 {
+			return 0, false
+		}
+	}
+	if parsed <= 0 {
+		return 0, false
+	}
+	return int16(parsed), true
+}
+
+func reserveOraclePrice(protocol string, meta map[string]any, raw string) string {
+	if protocol != "blend" {
+		return strings.TrimSpace(raw)
+	}
+	if isZeroLike(raw) {
+		meta["oracle_price_usd"] = nil
+		meta["oracle_price"] = nil
+		meta["oracle_price_unavailable"] = true
+		return ""
+	}
+	return strings.TrimSpace(raw)
+}
+
+func reserveFactor(protocol string, meta map[string]any, key, raw string) string {
+	if protocol != "blend" {
+		return strings.TrimSpace(raw)
+	}
+	if isZeroLike(raw) {
+		meta[key] = nil
+		meta[key+"_unavailable"] = true
+		return ""
+	}
+	return strings.TrimSpace(raw)
+}
+
+func reserveOracleContract(protocol string, meta map[string]any, raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if protocol == "blend" && trimmed == "" {
+		meta["oracle_contract_unavailable"] = true
+	}
+	return trimmed
+}
+
+func sanitizeBlendPositionMetadata(protocol string, meta map[string]any) {
+	if protocol != "blend" {
+		return
+	}
+	for _, key := range []string{"oracle_price_usd", "oracle_price", "c_factor", "l_factor"} {
+		raw, ok := meta[key].(string)
+		if !ok || !isZeroLike(raw) {
+			continue
+		}
+		meta[key] = nil
+	}
+}
+
+func isZeroLike(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	allZero := true
+	for _, ch := range trimmed {
+		switch {
+		case ch >= '1' && ch <= '9':
+			allZero = false
+			return false
+		case ch == '0' || ch == '.' || ch == '+' || ch == '-':
+		default:
+			return false
+		}
+	}
+	return allZero
 }
 
 func parseTags(csv string) []string {

@@ -21,6 +21,7 @@ type BlendStateSyncConfig struct {
 
 type BlendStateSyncNetworkConfig struct {
 	Passphrase string `yaml:"passphrase"`
+	RPCURL     string `yaml:"rpc_url"`
 }
 
 type BlendStateSyncRangeConfig struct {
@@ -34,6 +35,7 @@ type BlendStateSyncRuntimeConfig struct {
 	SnapshotIntervalLedgers int64         `yaml:"snapshot_interval_ledgers"`
 	SkipActivitySnapshots   bool          `yaml:"skip_activity_snapshots"`
 	SnapshotEndLedger       bool          `yaml:"snapshot_end_ledger"`
+	WriteDenseSnapshots     bool          `yaml:"write_dense_snapshots"`
 	MutateMirrorInPlace     bool          `yaml:"mutate_mirror_in_place"`
 	ForwardOnly             bool          `yaml:"forward_only"`
 }

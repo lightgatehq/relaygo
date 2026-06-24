@@ -10,6 +10,9 @@ type BlendStateSyncMetrics struct {
 	RawLedgersPending   prometheus.Gauge
 	ProcessedLedgers    prometheus.Counter
 	ContractDataChanges prometheus.Counter
+	RelevantChanges     prometheus.Counter
+	DroppedChanges      prometheus.Counter
+	StageDuration       *prometheus.HistogramVec
 }
 
 func NewBlendStateSyncMetrics(reg prometheus.Registerer) *BlendStateSyncMetrics {
@@ -42,6 +45,19 @@ func NewBlendStateSyncMetrics(reg prometheus.Registerer) *BlendStateSyncMetrics 
 			Name: "lightgate_blend_state_sync_contract_data_changes_total",
 			Help: "Total Soroban contract-data create, update, restore, and remove changes applied",
 		}),
+		RelevantChanges: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "lightgate_blend_state_sync_relevant_contract_data_changes_total",
+			Help: "Total contract-data changes retained after Blend relevance filtering",
+		}),
+		DroppedChanges: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "lightgate_blend_state_sync_dropped_contract_data_changes_total",
+			Help: "Total contract-data changes dropped after Blend relevance filtering",
+		}),
+		StageDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "lightgate_blend_state_sync_stage_duration_seconds",
+			Help:    "Blend state-sync processing duration by stage",
+			Buckets: prometheus.DefBuckets,
+		}, []string{"stage"}),
 	}
 	reg.MustRegister(
 		m.LatestLedger,
@@ -51,6 +67,9 @@ func NewBlendStateSyncMetrics(reg prometheus.Registerer) *BlendStateSyncMetrics 
 		m.RawLedgersPending,
 		m.ProcessedLedgers,
 		m.ContractDataChanges,
+		m.RelevantChanges,
+		m.DroppedChanges,
+		m.StageDuration,
 	)
 	return m
 }

@@ -35,6 +35,9 @@ type Service struct {
 }
 
 func (s *Service) Run(ctx context.Context) error {
+	if err := s.syncProtocolRegistrations(ctx); err != nil {
+		return err
+	}
 	switch s.Config.Mode {
 	case "live":
 		return s.runLive(ctx)
@@ -43,6 +46,26 @@ func (s *Service) Run(ctx context.Context) error {
 	default:
 		return fmt.Errorf("unsupported relay mode: %s", s.Config.Mode)
 	}
+}
+
+func (s *Service) syncProtocolRegistrations(ctx context.Context) error {
+	if s.Store == nil || s.Registry == nil {
+		return nil
+	}
+	for _, reg := range s.Registry.All() {
+		if err := s.Store.UpsertProtocolRegistration(ctx, orion.AdapterLedgerWrite{
+			AdapterID:               reg.AdapterID,
+			Protocol:                reg.ProtocolID,
+			ProtocolDisplayName:     reg.ProtocolDisplayName,
+			ProtocolIndexingMode:    reg.ProtocolIndexingMode,
+			ProtocolHasActivityFeed: reg.ProtocolHasActivityFeed,
+			ProtocolStatus:          reg.ProtocolStatus,
+			SupportedPositionTypes:  reg.SupportedPositionTypes,
+		}); err != nil {
+			return fmt.Errorf("sync protocol registration %s: %w", reg.ProtocolID, err)
+		}
+	}
+	return nil
 }
 
 func (s *Service) runReplay(ctx context.Context) error {
@@ -230,7 +253,7 @@ func (s *Service) processBundle(ctx context.Context, bundle *db.RawLedgerBundle)
 		var stateSnapshot *contractsv1.LedgerState
 		if reg.BlendState != nil {
 			var stateErr error
-			stateSnapshot, stateErr = reg.BlendState.ReadLedgerState(ctx, bundle.LedgerSeq)
+			stateSnapshot, stateErr = reg.BlendState.ReadLedgerStateForEvents(ctx, bundle.LedgerSeq, events)
 			if stateErr != nil {
 				s.Metrics.AdapterFailures.WithLabelValues(adapterID).Inc()
 				_ = s.Store.MarkAdapterFailure(ctx, adapterID, "v1", reg.ContractsTracked(), bundle.LedgerSeq, fmt.Errorf("read ledger state: %w", stateErr))

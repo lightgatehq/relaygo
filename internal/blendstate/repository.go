@@ -22,13 +22,19 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 
 func (r *Repository) ValidateSchema(ctx context.Context) error {
 	required := map[string][]string{
-		"raw_ledgers":                        {"ledger_seq", "close_time", "raw_meta", "contract_event_count"},
-		"raw_contract_events":                {"ledger_seq", "contract_id", "topic"},
-		"relay_blend_state_snapshots":        {"ledger_seq", "state_json"},
-		"relay_blend_state_sync_checkpoints": {"pipeline", "last_ledger", "last_snapshot_ledger"},
-		"relay_blend_contract_data_entries":  {"contract_id", "key_hash", "key_xdr", "durability", "value_xdr", "live"},
-		"relay_blend_discovered_contracts":   {"contract_id", "kind", "first_seen_ledger", "last_seen_ledger", "live"},
-		"relay_blend_state_sync_failures":    {"pipeline", "ledger_seq", "error_text"},
+		"raw_ledgers":                          {"ledger_seq", "close_time", "raw_meta", "contract_event_count"},
+		"raw_contract_events":                  {"ledger_seq", "contract_id", "topic"},
+		"relay_blend_state_snapshots":          {"ledger_seq", "state_json"},
+		"relay_blend_state_sync_checkpoints":   {"pipeline", "last_ledger", "last_snapshot_ledger"},
+		"relay_blend_contract_data_entries":    {"contract_id", "key_hash", "key_xdr", "durability", "value_xdr", "live"},
+		"relay_blend_discovered_contracts":     {"contract_id", "kind", "first_seen_ledger", "last_seen_ledger", "live"},
+		"relay_blend_state_sync_failures":      {"pipeline", "ledger_seq", "error_text"},
+		"relay_blend_typed_pools":              {"contract_id", "state_json", "last_ledger_seq"},
+		"relay_blend_typed_reserves":           {"pool_contract_id", "asset_id", "state_json", "last_ledger_seq"},
+		"relay_blend_typed_user_positions":     {"address", "pool_contract_id", "asset_id", "position_type", "state_json", "last_ledger_seq"},
+		"relay_blend_typed_backstop_pools":     {"pool_contract_id", "state_json", "last_ledger_seq"},
+		"relay_blend_typed_backstop_positions": {"address", "pool_contract_id", "state_json", "last_ledger_seq"},
+		"relay_blend_typed_deltas":             {"ledger_seq", "entity_type", "entity_key", "live", "state_json"},
 	}
 	missing := make([]string, 0)
 	for table, columns := range required {
@@ -167,6 +173,68 @@ func (r *Repository) LoadLiveContractData(ctx context.Context) ([]ContractDataCh
 	return out, rows.Err()
 }
 
+func (r *Repository) LoadRelevantLiveContractData(ctx context.Context, contractIDs []string) ([]ContractDataChange, error) {
+	if len(contractIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT contract_id, key_hash, key_xdr, key_json, durability, value_xdr, value_json, last_change_type, live
+		FROM relay_blend_contract_data_entries
+		WHERE live = true
+		  AND contract_id = ANY($1::text[])
+		ORDER BY contract_id ASC, durability ASC, key_hash ASC
+	`, contractIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]ContractDataChange, 0, 1024)
+	for rows.Next() {
+		var change ContractDataChange
+		if err := rows.Scan(
+			&change.ContractID,
+			&change.KeyHash,
+			&change.KeyXDR,
+			&change.KeyJSON,
+			&change.Durability,
+			&change.ValueXDR,
+			&change.ValueJSON,
+			&change.ChangeType,
+			&change.Live,
+		); err != nil {
+			return nil, err
+		}
+		if isTypedBlendContractData(change) {
+			out = append(out, change)
+		}
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) LoadDiscoveredContracts(ctx context.Context) ([]DiscoveredContract, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT contract_id, kind, first_seen_ledger, last_seen_ledger, metadata
+		FROM relay_blend_discovered_contracts
+		WHERE live = true
+		ORDER BY kind ASC, contract_id ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]DiscoveredContract, 0, 32)
+	for rows.Next() {
+		var item DiscoveredContract
+		if err := rows.Scan(&item.ContractID, &item.Kind, &item.FirstSeenLedger, &item.LastSeenLedger, &item.Metadata); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
 func (r *Repository) LedgerHasBlendActivity(ctx context.Context, ledgerSeq int64, contractIDs []string) (bool, error) {
 	topicPredicate := `
 		lower(coalesce(topic,'')) LIKE '%blend%'
@@ -202,55 +270,22 @@ func (r *Repository) LedgerHasBlendActivity(ctx context.Context, ledgerSeq int64
 	return found, err
 }
 
-func (r *Repository) PersistLedger(ctx context.Context, pipeline string, ledger RawLedgerMeta, changes []ContractDataChange, discovered []DiscoveredContract, snapshot *contractsv1.LedgerState) error {
+func (r *Repository) PersistLedger(ctx context.Context, pipeline string, ledger RawLedgerMeta, changes []ContractDataChange, discovered []DiscoveredContract, typed TypedLedgerStateChanges, snapshot *contractsv1.LedgerState) error {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
 
-	for _, change := range changes {
-		if change.Live {
-			_, err = tx.Exec(ctx, `
-				INSERT INTO relay_blend_contract_data_entries (
-					contract_id, key_hash, key_xdr, key_json, durability,
-					value_xdr, value_json, last_ledger_seq, last_change_type,
-					live, updated_at
-				)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,true,now())
-				ON CONFLICT (contract_id, key_hash, durability) DO UPDATE SET
-					key_xdr = EXCLUDED.key_xdr,
-					key_json = EXCLUDED.key_json,
-					value_xdr = EXCLUDED.value_xdr,
-					value_json = EXCLUDED.value_json,
-					last_ledger_seq = EXCLUDED.last_ledger_seq,
-					last_change_type = EXCLUDED.last_change_type,
-					live = true,
-					updated_at = now()
-			`, change.ContractID, change.KeyHash, change.KeyXDR, change.KeyJSON, change.Durability, change.ValueXDR, change.ValueJSON, ledger.LedgerSeq, change.ChangeType)
-		} else {
-			_, err = tx.Exec(ctx, `
-				INSERT INTO relay_blend_contract_data_entries (
-					contract_id, key_hash, key_xdr, key_json, durability,
-					value_xdr, value_json, last_ledger_seq, last_change_type,
-					live, updated_at
-				)
-				VALUES ($1,$2,$3,$4,$5,NULL,'null'::jsonb,$6,$7,false,now())
-				ON CONFLICT (contract_id, key_hash, durability) DO UPDATE SET
-					last_ledger_seq = EXCLUDED.last_ledger_seq,
-					last_change_type = EXCLUDED.last_change_type,
-					value_xdr = NULL,
-					value_json = 'null'::jsonb,
-					live = false,
-					updated_at = now()
-			`, change.ContractID, change.KeyHash, change.KeyXDR, change.KeyJSON, change.Durability, ledger.LedgerSeq, change.ChangeType)
-		}
-		if err != nil {
-			return fmt.Errorf("upsert contract-data entry: %w", err)
-		}
+	if err := r.upsertContractDataEntriesTx(ctx, tx, changes, ledger.LedgerSeq); err != nil {
+		return err
 	}
 
 	if err := r.upsertDiscoveredContractsTx(ctx, tx, discovered); err != nil {
+		return err
+	}
+
+	if err := r.persistTypedStateTx(ctx, tx, ledger.LedgerSeq, typed); err != nil {
 		return err
 	}
 
@@ -299,6 +334,76 @@ func (r *Repository) PersistLedger(ctx context.Context, pipeline string, ledger 
 	return tx.Commit(ctx)
 }
 
+func (r *Repository) UpsertContractDataEntries(ctx context.Context, changes []ContractDataChange, fallbackLedgerSeq int64) error {
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := r.upsertContractDataEntriesTx(ctx, tx, changes, fallbackLedgerSeq); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (r *Repository) UpsertTypedState(ctx context.Context, ledgerSeq int64, typed TypedLedgerStateChanges) error {
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := r.persistTypedStateTx(ctx, tx, ledgerSeq, typed); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (r *Repository) upsertContractDataEntriesTx(ctx context.Context, tx pgx.Tx, changes []ContractDataChange, fallbackLedgerSeq int64) error {
+	batch := &pgx.Batch{}
+	for _, change := range changes {
+		ledgerSeq := fallbackLedgerSeq
+		if change.LastModifiedLedger > 0 {
+			ledgerSeq = int64(change.LastModifiedLedger)
+		}
+		if change.Live {
+			batch.Queue(`
+				INSERT INTO relay_blend_contract_data_entries (
+					contract_id, key_hash, key_xdr, key_json, durability,
+					value_xdr, value_json, last_ledger_seq, last_change_type,
+					live, updated_at
+				)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,true,now())
+				ON CONFLICT (contract_id, key_hash, durability) DO UPDATE SET
+					key_xdr = EXCLUDED.key_xdr,
+					key_json = EXCLUDED.key_json,
+					value_xdr = EXCLUDED.value_xdr,
+					value_json = EXCLUDED.value_json,
+					last_ledger_seq = EXCLUDED.last_ledger_seq,
+					last_change_type = EXCLUDED.last_change_type,
+					live = true,
+					updated_at = now()
+			`, change.ContractID, change.KeyHash, change.KeyXDR, change.KeyJSON, change.Durability, change.ValueXDR, change.ValueJSON, ledgerSeq, change.ChangeType)
+			continue
+		}
+		batch.Queue(`
+			INSERT INTO relay_blend_contract_data_entries (
+				contract_id, key_hash, key_xdr, key_json, durability,
+				value_xdr, value_json, last_ledger_seq, last_change_type,
+				live, updated_at
+			)
+			VALUES ($1,$2,$3,$4,$5,NULL,'null'::jsonb,$6,$7,false,now())
+			ON CONFLICT (contract_id, key_hash, durability) DO UPDATE SET
+				last_ledger_seq = EXCLUDED.last_ledger_seq,
+				last_change_type = EXCLUDED.last_change_type,
+				value_xdr = NULL,
+				value_json = 'null'::jsonb,
+				live = false,
+				updated_at = now()
+		`, change.ContractID, change.KeyHash, change.KeyXDR, change.KeyJSON, change.Durability, ledgerSeq, change.ChangeType)
+	}
+	return execBatch(ctx, tx, batch, "upsert contract-data entries")
+}
+
 func (r *Repository) UpsertDiscoveredContracts(ctx context.Context, discovered []DiscoveredContract) error {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -312,6 +417,7 @@ func (r *Repository) UpsertDiscoveredContracts(ctx context.Context, discovered [
 }
 
 func (r *Repository) upsertDiscoveredContractsTx(ctx context.Context, tx pgx.Tx, discovered []DiscoveredContract) error {
+	batch := &pgx.Batch{}
 	for _, item := range discovered {
 		if item.ContractID == "" || item.Kind == "" {
 			continue
@@ -320,7 +426,7 @@ func (r *Repository) upsertDiscoveredContractsTx(ctx context.Context, tx pgx.Tx,
 		if len(metadata) == 0 {
 			metadata = json.RawMessage(`{}`)
 		}
-		_, err := tx.Exec(ctx, `
+		batch.Queue(`
 			INSERT INTO relay_blend_discovered_contracts (
 				contract_id, kind, first_seen_ledger, last_seen_ledger, live, metadata, updated_at
 			)
@@ -339,8 +445,121 @@ func (r *Repository) upsertDiscoveredContractsTx(ctx context.Context, tx pgx.Tx,
 				END,
 				updated_at = now()
 		`, item.ContractID, item.Kind, item.FirstSeenLedger, item.LastSeenLedger, metadata)
+	}
+	return execBatch(ctx, tx, batch, "upsert discovered contracts")
+}
+
+func (r *Repository) persistTypedStateTx(ctx context.Context, tx pgx.Tx, ledgerSeq int64, typed TypedLedgerStateChanges) error {
+	batch := &pgx.Batch{}
+	for _, pool := range typed.Pools {
+		raw, err := json.Marshal(pool)
 		if err != nil {
-			return fmt.Errorf("upsert discovered contract %s: %w", item.ContractID, err)
+			return fmt.Errorf("marshal typed pool: %w", err)
+		}
+		batch.Queue(`
+			INSERT INTO relay_blend_typed_pools (contract_id, state_json, last_ledger_seq, updated_at)
+			VALUES ($1,$2,$3,now())
+			ON CONFLICT (contract_id) DO UPDATE SET
+				state_json = EXCLUDED.state_json,
+				last_ledger_seq = EXCLUDED.last_ledger_seq,
+				updated_at = now()
+		`, pool.ContractID, raw, ledgerSeq)
+	}
+	for _, reserve := range typed.Reserves {
+		raw, err := json.Marshal(reserve.Reserve)
+		if err != nil {
+			return fmt.Errorf("marshal typed reserve: %w", err)
+		}
+		batch.Queue(`
+			INSERT INTO relay_blend_typed_reserves (pool_contract_id, asset_id, state_json, last_ledger_seq, updated_at)
+			VALUES ($1,$2,$3,$4,now())
+			ON CONFLICT (pool_contract_id, asset_id) DO UPDATE SET
+				state_json = EXCLUDED.state_json,
+				last_ledger_seq = EXCLUDED.last_ledger_seq,
+				updated_at = now()
+		`, reserve.PoolContractID, reserve.Reserve.AssetID, raw, ledgerSeq)
+	}
+	for _, key := range typed.DeleteReserves {
+		batch.Queue(`DELETE FROM relay_blend_typed_reserves WHERE pool_contract_id = $1 AND asset_id = $2`, key.PoolContractID, key.AssetID)
+	}
+	for _, user := range typed.UserPositions {
+		batch.Queue(`DELETE FROM relay_blend_typed_user_positions WHERE address = $1 AND pool_contract_id = $2`, user.Address, user.PoolContractID)
+		for _, pos := range user.Positions {
+			raw, err := json.Marshal(pos)
+			if err != nil {
+				return fmt.Errorf("marshal typed user position: %w", err)
+			}
+			batch.Queue(`
+				INSERT INTO relay_blend_typed_user_positions (
+					address, pool_contract_id, asset_id, position_type, state_json, last_ledger_seq, updated_at
+				)
+				VALUES ($1,$2,$3,$4,$5,$6,now())
+				ON CONFLICT (address, pool_contract_id, asset_id, position_type) DO UPDATE SET
+					state_json = EXCLUDED.state_json,
+					last_ledger_seq = EXCLUDED.last_ledger_seq,
+					updated_at = now()
+			`, pos.Address, pos.PoolContractID, pos.AssetID, string(pos.PositionType), raw, ledgerSeq)
+		}
+	}
+	for _, key := range typed.DeleteUserPositions {
+		batch.Queue(`DELETE FROM relay_blend_typed_user_positions WHERE address = $1 AND pool_contract_id = $2`, key.Address, key.PoolContractID)
+	}
+	for _, pool := range typed.BackstopPools {
+		raw, err := json.Marshal(pool)
+		if err != nil {
+			return fmt.Errorf("marshal typed backstop pool: %w", err)
+		}
+		batch.Queue(`
+			INSERT INTO relay_blend_typed_backstop_pools (pool_contract_id, state_json, last_ledger_seq, updated_at)
+			VALUES ($1,$2,$3,now())
+			ON CONFLICT (pool_contract_id) DO UPDATE SET
+				state_json = EXCLUDED.state_json,
+				last_ledger_seq = EXCLUDED.last_ledger_seq,
+				updated_at = now()
+		`, pool.PoolContractID, raw, ledgerSeq)
+	}
+	for _, poolID := range typed.DeleteBackstopPools {
+		batch.Queue(`DELETE FROM relay_blend_typed_backstop_pools WHERE pool_contract_id = $1`, poolID)
+	}
+	for _, pos := range typed.BackstopPositions {
+		raw, err := json.Marshal(pos)
+		if err != nil {
+			return fmt.Errorf("marshal typed backstop position: %w", err)
+		}
+		batch.Queue(`
+			INSERT INTO relay_blend_typed_backstop_positions (address, pool_contract_id, state_json, last_ledger_seq, updated_at)
+			VALUES ($1,$2,$3,$4,now())
+			ON CONFLICT (address, pool_contract_id) DO UPDATE SET
+				state_json = EXCLUDED.state_json,
+				last_ledger_seq = EXCLUDED.last_ledger_seq,
+				updated_at = now()
+		`, pos.Address, pos.PoolContractID, raw, ledgerSeq)
+	}
+	for _, key := range typed.DeleteBackstopPosition {
+		batch.Queue(`DELETE FROM relay_blend_typed_backstop_positions WHERE address = $1 AND pool_contract_id = $2`, key.Address, key.PoolContractID)
+	}
+	for _, delta := range typed.Deltas {
+		batch.Queue(`
+			INSERT INTO relay_blend_typed_deltas (ledger_seq, entity_type, entity_key, live, state_json, created_at)
+			VALUES ($1,$2,$3,$4,$5,now())
+			ON CONFLICT (ledger_seq, entity_type, entity_key) DO UPDATE SET
+				live = EXCLUDED.live,
+				state_json = EXCLUDED.state_json,
+				created_at = now()
+		`, ledgerSeq, delta.EntityType, delta.EntityKey, delta.Live, delta.StateJSON)
+	}
+	return execBatch(ctx, tx, batch, "persist typed Blend state")
+}
+
+func execBatch(ctx context.Context, tx pgx.Tx, batch *pgx.Batch, label string) error {
+	if batch.Len() == 0 {
+		return nil
+	}
+	br := tx.SendBatch(ctx, batch)
+	defer br.Close()
+	for i := 0; i < batch.Len(); i++ {
+		if _, err := br.Exec(); err != nil {
+			return fmt.Errorf("%s: %w", label, err)
 		}
 	}
 	return nil

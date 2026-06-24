@@ -13,15 +13,16 @@ type RawLedgerMeta struct {
 }
 
 type ContractDataChange struct {
-	ContractID string
-	KeyHash    string
-	KeyXDR     string
-	KeyJSON    json.RawMessage
-	Durability string
-	ValueXDR   *string
-	ValueJSON  json.RawMessage
-	ChangeType string
-	Live       bool
+	ContractID         string
+	KeyHash            string
+	KeyXDR             string
+	KeyJSON            json.RawMessage
+	Durability         string
+	ValueXDR           *string
+	ValueJSON          json.RawMessage
+	ChangeType         string
+	Live               bool
+	LastModifiedLedger uint32
 }
 
 type SyncCheckpoint struct {

@@ -2,6 +2,7 @@ pipeline: lightgate-blend-state-sync
 
 network:
   passphrase: "${LIGHTGATE_NETWORK_PASSPHRASE}"
+  rpc_url: "${LIGHTGATE_RPC_URL}"
 
 range:
   start_ledger: ${LIGHTGATE_START_LEDGER}
@@ -11,6 +12,8 @@ sync:
   batch_size: 250
   poll_interval: 2s
   snapshot_interval_ledgers: 100
+  write_dense_snapshots: false
+  mutate_mirror_in_place: true
   forward_only: false
 
 storage:
