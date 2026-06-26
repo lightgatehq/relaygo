@@ -1,10 +1,18 @@
 GO ?= go
 
-.PHONY: build test tidy docker-build
+.PHONY: build run lint test tidy docker-build
 
 build:
 	$(GO) build -o bin/lightgate-relay ./cmd/lightgate-relay
 	$(GO) build -o bin/lightgate-blend-state-sync ./cmd/lightgate-blend-state-sync
+
+# Dev run: relay in the mode set by relay.yaml (replay). Source ~/orion/dev.env first.
+run:
+	$(GO) run ./cmd/lightgate-relay run -config relay.yaml
+
+lint:
+	$(GO) vet ./...
+	@if command -v golangci-lint >/dev/null 2>&1; then golangci-lint run; else echo "golangci-lint not installed — ran go vet only"; fi
 
 test:
 	$(GO) test ./...
