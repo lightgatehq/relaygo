@@ -94,10 +94,15 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool) (*Registry,
 			V2WasmHashes:            v2Hashes,
 			Adapter:                 adapter,
 			BlendState:              stateReader,
-			FactoryContract:         map[string]struct{}{
-				// Placeholder for factory-driven discovery flow. Contract IDs can be
-				// injected from relay config until on-chain discovery is enabled.
-			},
+			FactoryContract:         map[string]struct{}{},
+		}
+		// Seed the factory-discovery set from the configured Blend contracts.
+		// Operators feed one-shot EnumeratePools output back in via the Blend
+		// config's pool_contracts / contract_ids (D-07); those flow into
+		// contractIDs above and are mirrored here so ContractsTracked reflects
+		// the discovered pool set.
+		for contractID := range contractIDs {
+			reg.FactoryContract[contractID] = struct{}{}
 		}
 		r.add(reg)
 	}
@@ -131,6 +136,27 @@ func (a *AdapterRegistration) ContractsTracked() int {
 		seen[contractID] = struct{}{}
 	}
 	return len(seen)
+}
+
+// AddPools merges enumerated pool contract IDs (the pool_contracts produced by
+// EnumeratePools / the discover-pools one-shot) into the tracked contract set
+// so MatchesContract returns true for newly discovered pools without a relay
+// restart. It is idempotent and ignores blank IDs.
+func (a *AdapterRegistration) AddPools(poolIDs []string) {
+	for _, poolID := range poolIDs {
+		id := strings.TrimSpace(poolID)
+		if id == "" {
+			continue
+		}
+		if a.ContractIDs == nil {
+			a.ContractIDs = map[string]struct{}{}
+		}
+		a.ContractIDs[id] = struct{}{}
+		if a.FactoryContract == nil {
+			a.FactoryContract = map[string]struct{}{}
+		}
+		a.FactoryContract[id] = struct{}{}
+	}
 }
 
 func (a *AdapterRegistration) MatchesContract(contractID string) bool {

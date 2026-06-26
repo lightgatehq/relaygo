@@ -3,14 +3,17 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"sort"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/orion/lightgate-relay/internal/blendstate"
 	"github.com/orion/lightgate-relay/internal/buildinfo"
 	"github.com/orion/lightgate-relay/internal/config"
 	"github.com/orion/lightgate-relay/internal/db"
@@ -29,6 +32,9 @@ func main() {
 			return
 		case "migrate":
 			runMigrate(args[1:])
+			return
+		case "discover-pools":
+			runDiscoverPools(args[1:])
 			return
 		}
 	}
@@ -94,6 +100,84 @@ func runRelay(args []string) {
 	if err := svc.Run(ctx); err != nil {
 		slog.Error("run relay", "error", err)
 		os.Exit(1)
+	}
+}
+
+// runDiscoverPools is the one-shot PoolFactory enumeration path (D-07): read
+// the configured factory contracts' storage via a ledger-pinned
+// GetLedgerEntries endpoint, list the deployed pool addresses, and print a
+// contract_ids YAML snippet the operator pastes into the relay/state-sync
+// config so the registry tracks the discovered pools. No daily refresh loop is
+// added here — full auto-sync is deferred to daccred/relay.lightgate.xyz#1.
+func runDiscoverPools(args []string) {
+	var configPath string
+	var rpcURL string
+	fs := flag.NewFlagSet("discover-pools", flag.ExitOnError)
+	fs.StringVar(&configPath, "config", "blend-state-sync.yaml", "path to Blend state-sync config (factory contracts + rpc url)")
+	fs.StringVar(&rpcURL, "rpc-url", "", "ledger-pinned GetLedgerEntries endpoint (captive-core, overrides network.rpc_url)")
+	fs.Parse(args)
+
+	cfg, err := config.LoadBlendStateSync(configPath)
+	if err != nil {
+		slog.Error("load Blend state-sync config", "error", err)
+		os.Exit(1)
+	}
+
+	endpoint := strings.TrimSpace(rpcURL)
+	if endpoint == "" {
+		endpoint = strings.TrimSpace(cfg.Network.RPCURL)
+	}
+	if endpoint == "" {
+		slog.Error("discover-pools: no GetLedgerEntries endpoint; set -rpc-url or network.rpc_url (D-06: point at captive-core)")
+		os.Exit(1)
+	}
+
+	factories := cfg.Discovery.FactoryContracts
+	if len(factories) == 0 {
+		slog.Error("discover-pools: no discovery.factory_contracts configured")
+		os.Exit(1)
+	}
+
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+
+	client := blendstate.NewLedgerEntriesClient(endpoint)
+	defer client.Close()
+
+	discovered := map[string]struct{}{}
+	for _, factory := range factories {
+		factory = strings.TrimSpace(factory)
+		if factory == "" {
+			continue
+		}
+		pools, err := relay.EnumeratePools(ctx, client, factory)
+		if err != nil {
+			slog.Error("discover-pools: enumerate factory", "factory", factory, "error", err)
+			continue
+		}
+		slog.Info("discover-pools: factory pools", "factory", factory, "count", len(pools))
+		for _, pool := range pools {
+			discovered[pool] = struct{}{}
+		}
+	}
+
+	if len(discovered) == 0 {
+		slog.Error("discover-pools: no pools discovered for any factory")
+		os.Exit(1)
+	}
+
+	pools := make([]string, 0, len(discovered))
+	for pool := range discovered {
+		pools = append(pools, pool)
+	}
+	sort.Strings(pools)
+
+	// Emit a contract_ids snippet for the operator to paste into the Blend
+	// config; these flow into the registry's tracked contract set on run.
+	fmt.Println("# discover-pools: paste into the Blend config (contract_ids / pool_contracts)")
+	fmt.Println("contract_ids:")
+	for _, pool := range pools {
+		fmt.Printf("  - %s\n", pool)
 	}
 }
 
