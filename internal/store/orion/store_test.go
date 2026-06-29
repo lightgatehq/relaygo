@@ -110,6 +110,100 @@ func TestPersistLedgerAppendsReserveSnapshot(t *testing.T) {
 	}
 }
 
+// TestSweepOrphansReprojectVsConstructive proves D-05/D-07: under
+// reproject-with-sweep, PersistLedger removes per-ledger snapshot rows whose
+// identity the ledger did not produce (both position_snapshots and
+// reserve_snapshots); under the constructive default, the same orphan survives.
+func TestSweepOrphansReprojectVsConstructive(t *testing.T) {
+	pool := newTestPool(t)
+	ctx := context.Background()
+
+	const ledger = int64(62986600)
+	closeTime := time.Unix(1_700_000_500, 0).UTC()
+
+	seedOrphans := func() {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO reserve_snapshots (observed_at, protocol, contract, asset_id, ledger)
+			VALUES ($1, 'blend', 'CORPHAN', 'CASSET', $2)`, closeTime, ledger); err != nil {
+			t.Fatalf("seed reserve orphan: %v", err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO position_snapshots (time, address, protocol, contract, asset_id, position_type, ledger)
+			VALUES ($1, 'GORPHAN', 'blend', 'CORPHAN', 'CASSET', 'supply', $2)`, closeTime, ledger); err != nil {
+			t.Fatalf("seed position orphan: %v", err)
+		}
+	}
+
+	write := AdapterLedgerWrite{
+		AdapterID: "blend",
+		Protocol:  "blend",
+		Output: &contractsv1.TransformOutput{
+			Reserves: []contractsv1.Reserve{{
+				Protocol: "blend", ContractID: "CPOOL", AssetID: "CASSET",
+				TotalSupplied: "1000", TotalBorrowed: "250", LedgerSeq: ledger,
+			}},
+			Positions: []contractsv1.Position{{
+				Address: "GUSER", Protocol: "blend", ContractID: "CPOOL", AssetID: "CASSET",
+				PositionType: "supply", ShareAmount: "10", AssetAmount: "10", LedgerSeq: ledger,
+			}},
+		},
+	}
+
+	orphanCounts := func() (reserve, position int) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM reserve_snapshots WHERE contract='CORPHAN' AND ledger=$1`, ledger).Scan(&reserve); err != nil {
+			t.Fatalf("count reserve orphan: %v", err)
+		}
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM position_snapshots WHERE contract='CORPHAN' AND ledger=$1`, ledger).Scan(&position); err != nil {
+			t.Fatalf("count position orphan: %v", err)
+		}
+		return reserve, position
+	}
+	producedPresent := func() bool {
+		t.Helper()
+		var reserve, position int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM reserve_snapshots WHERE contract='CPOOL' AND ledger=$1`, ledger).Scan(&reserve); err != nil {
+			t.Fatalf("count produced reserve: %v", err)
+		}
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM position_snapshots WHERE contract='CPOOL' AND ledger=$1`, ledger).Scan(&position); err != nil {
+			t.Fatalf("count produced position: %v", err)
+		}
+		return reserve == 1 && position == 1
+	}
+
+	// reproject-with-sweep: the orphan at this ledger is swept, produced rows kept.
+	truncateGold(t, pool)
+	seedOrphans()
+	reproject, err := NewWriter(WriterConfig{Pool: pool, Mode: WriteReprojectWithSweep})
+	if err != nil {
+		t.Fatalf("new reproject writer: %v", err)
+	}
+	if err := reproject.PersistLedger(ctx, "relay_blend", "event_backfill", ledger, closeTime, []AdapterLedgerWrite{write}, nil); err != nil {
+		t.Fatalf("reproject persist: %v", err)
+	}
+	if rc, pc := orphanCounts(); rc != 0 || pc != 0 {
+		t.Fatalf("reproject-with-sweep left orphans: reserve=%d position=%d", rc, pc)
+	}
+	if !producedPresent() {
+		t.Fatal("reproject-with-sweep deleted the produced rows it should keep")
+	}
+
+	// constructive (default): the same orphan survives.
+	truncateGold(t, pool)
+	seedOrphans()
+	constructive, err := NewWriter(WriterConfig{Pool: pool, Mode: WriteConstructive})
+	if err != nil {
+		t.Fatalf("new constructive writer: %v", err)
+	}
+	if err := constructive.PersistLedger(ctx, "relay_blend", "event_backfill", ledger, closeTime, []AdapterLedgerWrite{write}, nil); err != nil {
+		t.Fatalf("constructive persist: %v", err)
+	}
+	if rc, pc := orphanCounts(); rc != 1 || pc != 1 {
+		t.Fatalf("constructive mode swept orphans it should keep: reserve=%d position=%d", rc, pc)
+	}
+}
+
 func TestSummaryMetadataMapParsesPoolBreakdownAndBooleans(t *testing.T) {
 	t.Parallel()
 

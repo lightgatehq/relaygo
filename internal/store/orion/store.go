@@ -3,6 +3,7 @@ package orion
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -11,8 +12,29 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// WriteMode selects how the gold writer reconciles the per-ledger snapshot
+// tables (D-06). It is a flag on the store write, never a branch in the fold.
+type WriteMode string
+
+const (
+	// WriteConstructive is today's always-overwrite behavior: upsert gold, no
+	// orphan-sweep. The zero value, so existing New(pool) callers keep it.
+	WriteConstructive WriteMode = "constructive"
+	// WriteReprojectWithSweep overwrites gold AND fires the D-05 scoped
+	// orphan-sweep, so a corrected reprojection cannot leave a per-ledger
+	// snapshot row the fold would not produce for that ledger.
+	WriteReprojectWithSweep WriteMode = "reproject-with-sweep"
+)
+
 type Store struct {
-	pool *pgxpool.Pool
+	pool      *pgxpool.Pool
+	writeMode WriteMode
+}
+
+// WriterConfig is the composition-root input to NewWriter.
+type WriterConfig struct {
+	Pool *pgxpool.Pool
+	Mode WriteMode
 }
 
 type AdapterLedgerWrite struct {
@@ -34,6 +56,20 @@ type AdapterLedgerWrite struct {
 
 func New(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
+}
+
+// NewWriter builds the gold writer with its write-mode chosen once, here at the
+// composition root (D-07); downstream PersistLedger is mode-agnostic. An empty
+// Mode is treated as constructive, matching New(pool).
+func NewWriter(cfg WriterConfig) (*Store, error) {
+	if cfg.Pool == nil {
+		return nil, errors.New("orion: NewWriter requires a non-nil pool")
+	}
+	mode := cfg.Mode
+	if mode == "" {
+		mode = WriteConstructive
+	}
+	return &Store{pool: cfg.Pool, writeMode: mode}, nil
 }
 
 func (s *Store) UpsertProtocolRegistration(ctx context.Context, write AdapterLedgerWrite) error {
@@ -105,11 +141,72 @@ func (s *Store) PersistLedger(
 	if err := insertQuarantine(ctx, tx, routingQuarantine); err != nil {
 		return err
 	}
+	// D-05: scoped orphan-sweep is a store method run in THIS same tx, before
+	// Commit — a corrected reprojection can never leave an orphan the fold would
+	// not produce. No-op under the constructive default.
+	if s.writeMode == WriteReprojectWithSweep {
+		if err := s.SweepOrphans(ctx, tx, ledgerSeq, writes); err != nil {
+			return err
+		}
+	}
 	if err := upsertCursor(ctx, tx, cursorName, cursorKind, ledgerSeq); err != nil {
 		return err
 	}
 
 	return tx.Commit(ctx)
+}
+
+// SweepOrphans deletes per-ledger snapshot rows at ledgerSeq whose identity was
+// NOT produced by this ledger's writes — the D-05 orphan-sweep. It derives the
+// produced (identity) key set internally from the writes already handed to
+// PersistLedger (no extra plumbing, no signature change) and runs bounded
+// deletes for BOTH per-ledger gold tables (position_snapshots, reserve_snapshots)
+// inside the caller's transaction. An empty produced set means the ledger
+// produced nothing for that table, so every row at the ledger is an orphan.
+func (s *Store) SweepOrphans(ctx context.Context, tx pgx.Tx, ledgerSeq int64, writes []AdapterLedgerWrite) error {
+	positionKeys := make([]string, 0)
+	reserveKeys := make([]string, 0)
+	for _, write := range writes {
+		if write.Output == nil {
+			continue
+		}
+		for _, p := range write.Output.Positions {
+			positionKeys = append(positionKeys, positionSnapshotKey(write.Protocol, p))
+		}
+		for _, r := range write.Output.Reserves {
+			reserveKeys = append(reserveKeys, reserveSnapshotKey(write.Protocol, r))
+		}
+	}
+
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM position_snapshots
+		WHERE ledger BETWEEN $1 AND $1
+		  AND concat_ws(E'\x1f', address, protocol, contract, asset_id, position_type::text) <> ALL($2::text[])
+	`, ledgerSeq, positionKeys); err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM reserve_snapshots
+		WHERE ledger BETWEEN $1 AND $1
+		  AND concat_ws(E'\x1f', protocol, contract, asset_id) <> ALL($2::text[])
+	`, ledgerSeq, reserveKeys); err != nil {
+		return err
+	}
+	return nil
+}
+
+// positionSnapshotKey / reserveSnapshotKey build the produced-identity key with
+// the same separator + column order the SweepOrphans concat_ws uses, so the
+// Go-side produced set and the SQL-side row key compare byte-for-byte.
+func positionSnapshotKey(protocol string, p contractsv1.Position) string {
+	return strings.Join([]string{
+		p.Address, protocol, p.ContractID, p.AssetID, normalizePositionType(string(p.PositionType)),
+	}, "\x1f")
+}
+
+func reserveSnapshotKey(protocol string, r contractsv1.Reserve) string {
+	return strings.Join([]string{protocol, r.ContractID, r.AssetID}, "\x1f")
 }
 
 func adapterHealthForWrite(write AdapterLedgerWrite) (string, string) {
