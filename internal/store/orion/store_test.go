@@ -1,10 +1,114 @@
 package orion
 
 import (
+	"context"
+	"os"
+	"path/filepath"
+	"sort"
 	"testing"
+	"time"
 
 	contractsv1 "github.com/daccred/lidapters/contracts/v1"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// newTestPool opens a pool against RELAY_TEST_DATABASE_URL (a throwaway
+// timescaledb pg17), applies every migration, and truncates the gold tables so
+// each DB-backed test starts clean. Skips when the env var is unset so the
+// default `go test ./...` (no DB) still exits 0; the I4 harness / local verify
+// set the var to run them for real.
+func newTestPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	dsn := os.Getenv("RELAY_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("RELAY_TEST_DATABASE_URL not set; skipping DB-backed store test")
+	}
+	pool, err := pgxpool.New(context.Background(), dsn)
+	if err != nil {
+		t.Fatalf("open test pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	applyTestMigrations(t, pool)
+	truncateGold(t, pool)
+	return pool
+}
+
+func applyTestMigrations(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	matches, err := filepath.Glob(filepath.Join("..", "..", "..", "migrations", "*.sql"))
+	if err != nil {
+		t.Fatalf("glob migrations: %v", err)
+	}
+	sort.Strings(matches)
+	for _, path := range matches {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read migration %s: %v", path, err)
+		}
+		if _, err := pool.Exec(context.Background(), string(b)); err != nil {
+			t.Fatalf("apply migration %s: %v", path, err)
+		}
+	}
+}
+
+func truncateGold(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	_, err := pool.Exec(context.Background(), `
+		TRUNCATE reserve_snapshots, reserves, position_snapshots, positions,
+			position_summaries, activities, adapter_health, protocols,
+			contracts, assets, cursors`)
+	if err != nil {
+		t.Fatalf("truncate gold: %v", err)
+	}
+}
+
+// TestPersistLedgerAppendsReserveSnapshot proves D-19: PersistLedger appends a
+// reserve_snapshots row (keyed protocol/contract/asset_id/ledger, carrying
+// b_rate/d_rate) from the same []Reserve it upserts into current-state reserves.
+func TestPersistLedgerAppendsReserveSnapshot(t *testing.T) {
+	pool := newTestPool(t)
+	store := New(pool)
+	ctx := context.Background()
+
+	const ledger = int64(62986500)
+	closeTime := time.Unix(1_700_000_000, 0).UTC()
+	write := AdapterLedgerWrite{
+		AdapterID: "blend",
+		Protocol:  "blend",
+		Output: &contractsv1.TransformOutput{
+			Reserves: []contractsv1.Reserve{{
+				Protocol:      "blend",
+				ContractID:    "CPOOL",
+				AssetID:       "CASSET",
+				TotalSupplied: "1000",
+				TotalBorrowed: "250",
+				LedgerSeq:     ledger,
+				Metadata:      map[string]string{"b_rate": "1.05", "d_rate": "1.10"},
+			}},
+		},
+	}
+
+	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", ledger, closeTime, []AdapterLedgerWrite{write}, nil); err != nil {
+		t.Fatalf("persist ledger: %v", err)
+	}
+
+	var count int
+	var bRate, dRate string
+	err := pool.QueryRow(ctx, `
+		SELECT count(*), COALESCE(max(b_rate)::text, ''), COALESCE(max(d_rate)::text, '')
+		FROM reserve_snapshots
+		WHERE protocol = 'blend' AND contract = 'CPOOL' AND asset_id = 'CASSET' AND ledger = $1
+	`, ledger).Scan(&count, &bRate, &dRate)
+	if err != nil {
+		t.Fatalf("query reserve_snapshots: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("expected exactly 1 reserve_snapshot row, got %d", count)
+	}
+	if bRate == "" || dRate == "" {
+		t.Fatalf("expected b_rate/d_rate persisted, got b_rate=%q d_rate=%q", bRate, dRate)
+	}
+}
 
 func TestSummaryMetadataMapParsesPoolBreakdownAndBooleans(t *testing.T) {
 	t.Parallel()

@@ -76,6 +76,11 @@ func (s *Store) PersistLedger(
 		if err := upsertReservesAndAssets(ctx, tx, write.Protocol, write.Output.Reserves); err != nil {
 			return err
 		}
+		// D-19: append the per-ledger reserve_snapshots row from the same []Reserve
+		// already upserted into current-state reserves, in this same tx.
+		if err := insertReserveSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.Reserves); err != nil {
+			return err
+		}
 		if err := insertActivities(ctx, tx, write.Protocol, write.Output.Activities); err != nil {
 			return err
 		}
@@ -406,6 +411,67 @@ func insertPositionSnapshots(ctx context.Context, tx pgx.Tx, closeTime time.Time
 				apy = EXCLUDED.apy,
 				metadata = EXCLUDED.metadata
 		`, closeTime.UTC(), p.Address, protocol, p.ContractID, p.AssetID, normalizePositionType(string(p.PositionType)), p.ShareAmount, p.AssetAmount, p.USDValue, p.APY, p.LedgerSeq, mapJSONAny(meta))
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// insertReserveSnapshots is the reserve twin of insertPositionSnapshots: from the
+// same []Reserve already upserted into current-state reserves, it appends one row
+// per reserve to the per-ledger reserve_snapshots table keyed
+// (protocol, contract, asset_id, ledger).
+//
+// D-19: reserve_snapshots is the second per-ledger gold table the D-05 orphan-sweep
+// manages. observed_at is the ledger close time (out of the key) so the append stays
+// deterministic = f(ledger_range, code_version) with no time.Now() dependency.
+// b_rate/d_rate come from reserve metadata (the columns D-10 emits) when present.
+func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, protocol string, reserves []contractsv1.Reserve) error {
+	for _, r := range reserves {
+		meta := map[string]any{}
+		for k, v := range r.Metadata {
+			meta[k] = v
+		}
+		reserveConfig := map[string]string{}
+		for _, key := range []string{"util_target", "max_util", "r_base", "r_one", "r_two", "r_three", "rate_modifier"} {
+			if value := r.Metadata[key]; value != "" {
+				reserveConfig[key] = value
+			}
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO reserve_snapshots (
+				observed_at, protocol, contract, asset_id, total_supplied, total_borrowed,
+				utilization, supply_apy, borrow_apy, supply_cap, borrow_cap,
+				c_factor, l_factor, b_rate, d_rate, oracle_contract, reserve_config, metadata, ledger
+			) VALUES (
+				$1, $2, $3, $4, NULLIF($5,'')::numeric, NULLIF($6,'')::numeric,
+				NULLIF($7,'')::numeric, NULLIF($8,'')::numeric, NULLIF($9,'')::numeric,
+				NULLIF($10,'')::numeric, NULLIF($11,'')::numeric,
+				NULLIF($12,'')::numeric, NULLIF($13,'')::numeric,
+				NULLIF($14,'')::numeric, NULLIF($15,'')::numeric, NULLIF($16,''),
+				$17, $18, $19
+			)
+			ON CONFLICT (protocol, contract, asset_id, ledger) DO UPDATE SET
+				observed_at = EXCLUDED.observed_at,
+				total_supplied = EXCLUDED.total_supplied,
+				total_borrowed = EXCLUDED.total_borrowed,
+				utilization = EXCLUDED.utilization,
+				supply_apy = EXCLUDED.supply_apy,
+				borrow_apy = EXCLUDED.borrow_apy,
+				supply_cap = EXCLUDED.supply_cap,
+				borrow_cap = EXCLUDED.borrow_cap,
+				c_factor = EXCLUDED.c_factor,
+				l_factor = EXCLUDED.l_factor,
+				b_rate = EXCLUDED.b_rate,
+				d_rate = EXCLUDED.d_rate,
+				oracle_contract = EXCLUDED.oracle_contract,
+				reserve_config = EXCLUDED.reserve_config,
+				metadata = EXCLUDED.metadata
+		`, observedAt.UTC(), protocol, r.ContractID, r.AssetID, r.TotalSupplied, r.TotalBorrowed,
+			r.Utilization, r.SupplyAPY, r.BorrowAPY, r.SupplyCap, r.BorrowCap,
+			r.CFactor, r.LFactor, r.Metadata["b_rate"], r.Metadata["d_rate"], r.OracleContract,
+			mapJSON(reserveConfig), mapJSONAny(meta), r.LedgerSeq)
 		if err != nil {
 			return err
 		}
