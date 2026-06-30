@@ -90,6 +90,19 @@ func LoadRelay(path string) (*RelayConfig, error) {
 	return &cfg, nil
 }
 
+// GoldPostgres returns the pool config for the gold database — the served
+// read-model the relay writes. When gold_dsn is set it points at that database;
+// when empty it falls back to the bronze connection_string (single-DB mode), so an
+// unsplit config keeps writing bronze and gold into one database exactly as before.
+// Pool sizing is shared with bronze.
+func (cfg *RelayConfig) GoldPostgres() PostgresConfig {
+	gold := cfg.Storage.Postgres
+	if dsn := strings.TrimSpace(gold.GoldDSN); dsn != "" {
+		gold.ConnectionString = dsn
+	}
+	return gold
+}
+
 func applyRelayDefaults(cfg *RelayConfig) {
 	if cfg.Mode == "" {
 		cfg.Mode = "replay"

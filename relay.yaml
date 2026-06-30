@@ -8,7 +8,11 @@ replay:
 
 storage:
   postgres:
+    # Bronze: the ledger log the relay reads (raw_ledgers, written by ingest).
     connection_string: ${LIGHTGATE_POSTGRES_DSN}
+    # Gold: the served read-model the relay writes (snapshots + cursor). Leave
+    # unset to run single-DB — gold then falls back to the bronze DSN above.
+    gold_dsn: ${LIGHTGATE_GOLD_DSN}
     max_conns: 20
     min_conns: 2
 
