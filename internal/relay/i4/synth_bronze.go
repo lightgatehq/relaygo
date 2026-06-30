@@ -8,8 +8,12 @@ import (
 	"sort"
 	"time"
 
+	blendadapter "github.com/daccred/lidapters/adapters/blend"
+	contractsv1 "github.com/daccred/lidapters/contracts/v1"
 	"github.com/stellar/go-stellar-sdk/strkey"
 	"github.com/stellar/go-stellar-sdk/xdr"
+
+	relaystate "github.com/orion/lightgate-relay/internal/relay/state"
 )
 
 // The synthetic bronze reconstructs one Blend testnet ledger entirely from
@@ -428,6 +432,33 @@ func wrapInCloseMeta(changes xdr.LedgerEntryChanges, ledgerSeq int64, closeUnix 
 			}},
 		},
 	}, nil
+}
+
+// FoldBronzeToSummaries folds the synthetic bronze through the exact relay path —
+// extract contract_data changes, decode to typed Blend state, transform to gold —
+// and returns the resulting position summaries. The pool and oracle are both
+// registered as owned so the oracle's price entries reach the decoder, which is
+// what the live registry does once it discovers the pool's oracle binding.
+func FoldBronzeToSummaries(rawMeta []byte, poolContract, oracleContract string, ledgerSeq int64) ([]contractsv1.PositionSummary, error) {
+	adapter, err := blendadapter.New(blendadapter.Config{AllowUnknownV2: true})
+	if err != nil {
+		return nil, fmt.Errorf("new blend adapter: %w", err)
+	}
+	adapter.RegisterContracts(poolContract, oracleContract)
+
+	projector := relaystate.NewProjector(adapter, networkPassphrase())
+	ledgerState, err := projector.Project(nil, rawMeta, ledgerSeq)
+	if err != nil {
+		return nil, fmt.Errorf("project synthetic bronze: %w", err)
+	}
+	output, err := adapter.Transform(contractsv1.TransformInput{
+		LedgerSeq: ledgerSeq,
+		State:     ledgerState,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("transform folded state: %w", err)
+	}
+	return output.Summaries, nil
 }
 
 // networkPassphrase is the testnet passphrase. The fixture carries no

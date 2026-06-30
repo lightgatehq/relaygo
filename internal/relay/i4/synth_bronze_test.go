@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"testing"
 
+	"github.com/shopspring/decimal"
 	"github.com/stellar/go-stellar-sdk/xdr"
 
 	relaystate "github.com/orion/lightgate-relay/internal/relay/state"
@@ -16,6 +17,10 @@ const (
 	groundTruthPath  = "../../../testdata/testnet_ground_truth.json"
 	syntheticOutPath = "testdata/bronze_synthetic_v2.json"
 )
+
+// jasonAddress is the cross-asset wallet (XLM collateral, USDC borrow) whose
+// folded health factor is the primary gate for this fixture.
+const jasonAddress = "GD45E4REEFNE5IHWQM7ZNQV4DSFYOBWTFKCVXZNEXPXUHV3QLEKMK7RY"
 
 func TestSynthBronzeDeterministic(t *testing.T) {
 	first, err := AssembleSyntheticBronze(oracleLayoutPath, groundTruthPath, "")
@@ -79,6 +84,88 @@ func TestSynthBronzeRoundTrip(t *testing.T) {
 	}
 	t.Logf("extracted changes: %d total, %d oracle price, %d reserve, %d position",
 		len(changes), oracleEntries, reserveEntries, positionEntries)
+}
+
+// TestSynthBronzeFoldReproducesGroundTruth is the gating spike: it folds the
+// synthetic bronze through the relay projector + transform and checks the folded
+// summaries against the frozen ground truth within 0.001 per wallet, with the
+// cross-asset JASON wallet as the primary assertion.
+func TestSynthBronzeFoldReproducesGroundTruth(t *testing.T) {
+	bronze, err := buildSyntheticBronze(oracleLayoutPath, groundTruthPath)
+	if err != nil {
+		t.Fatalf("assemble: %v", err)
+	}
+	gt, err := loadGroundTruthFile(groundTruthPath)
+	if err != nil {
+		t.Fatalf("load ground truth: %v", err)
+	}
+
+	summaries, err := FoldBronzeToSummaries(bronze.RawMeta, bronze.PoolContract, bronze.OracleContract, bronze.LedgerSeq)
+	if err != nil {
+		t.Fatalf("fold synthetic bronze: %v", err)
+	}
+	byAddr := map[string]struct {
+		hf, borrowUSD, borrowLimit string
+	}{}
+	for _, s := range summaries {
+		byAddr[s.Address] = struct{ hf, borrowUSD, borrowLimit string }{s.HealthFactor, s.BorrowedUSD, s.BorrowLimitPct}
+	}
+
+	tol := decimal.RequireFromString("0.001")
+	sawJason := false
+	jasonOK := false
+	t.Logf("%-8s %-22s %-22s %-12s", "wallet", "folded_hf", "expected_hf", "within_tol")
+	for _, w := range gt.Wallets {
+		got, ok := byAddr[w.Address]
+		if !ok {
+			t.Errorf("%s: no folded summary produced", w.Name)
+			continue
+		}
+		within := withinTol(t, w.ExpectedHealthFactor, got.hf, tol)
+		t.Logf("%-8s %-22s %-22s %-12v", w.Name, got.hf, w.ExpectedHealthFactor, within)
+
+		if w.Address == jasonAddress {
+			sawJason = true
+			jasonOK = within
+			if !within {
+				t.Errorf("JASON folded health factor %s diverged from expected %s by more than %s",
+					got.hf, w.ExpectedHealthFactor, tol)
+			}
+			// usd_value and borrow_limit are price-derived; check them too.
+			if !withinTol(t, w.ExpectedBorrowUSD, got.borrowUSD, tol) {
+				t.Errorf("JASON folded borrow usd %s diverged from expected %s", got.borrowUSD, w.ExpectedBorrowUSD)
+			}
+			if !withinTol(t, w.ExpectedBorrowLimit, got.borrowLimit, tol) {
+				t.Errorf("JASON folded borrow limit %s diverged from expected %s", got.borrowLimit, w.ExpectedBorrowLimit)
+			}
+		} else if !within {
+			// Non-JASON wallets are not the primary gate; surface a miss loudly so a
+			// partial result is documented rather than hidden.
+			t.Errorf("%s folded health factor %s diverged from expected %s", w.Name, got.hf, w.ExpectedHealthFactor)
+		}
+	}
+	if !sawJason {
+		t.Fatal("JASON cross-asset wallet absent from ground truth")
+	}
+	if !jasonOK {
+		t.Fatal("JASON cross-asset fold did not reproduce the ground truth health factor")
+	}
+}
+
+func withinTol(t *testing.T, expected, actual string, tol decimal.Decimal) bool {
+	t.Helper()
+	if actual == "" {
+		return false
+	}
+	exp, err := decimal.NewFromString(expected)
+	if err != nil {
+		t.Fatalf("invalid expected decimal %q: %v", expected, err)
+	}
+	got, err := decimal.NewFromString(actual)
+	if err != nil {
+		t.Fatalf("invalid actual decimal %q: %v", actual, err)
+	}
+	return !exp.Sub(got).Abs().GreaterThan(tol)
 }
 
 func decodeKey(keyXDR string) (xdr.ScVal, bool) {
