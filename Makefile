@@ -13,6 +13,11 @@ lint:
 	$(GO) vet ./...
 	@if command -v golangci-lint >/dev/null 2>&1; then golangci-lint run; else echo "golangci-lint not installed — ran go vet only"; fi
 
+# Runs every package test, including the D-19 column-level gold-schema freeze
+# guard (internal/store/orion ValidateGoldSchema). The guard test migrates a
+# throwaway PG and asserts migrated == SSOT; it runs only when
+# RELAY_TEST_DATABASE_URL is set (the I4 / store standup) and skips cleanly
+# otherwise, so pure unit runs stay DB-free. No new CI.
 test:
 	$(GO) test ./...
 
