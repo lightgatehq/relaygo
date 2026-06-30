@@ -129,6 +129,11 @@ func (s *Store) PersistLedger(
 		if err := upsertSummaries(ctx, tx, closeTime, write.Output.Summaries); err != nil {
 			return err
 		}
+		// Append the per-ledger position_summary_snapshots row (change-only) from
+		// the same []PositionSummary just upserted into current-state position_summaries.
+		if err := insertPositionSummarySnapshots(ctx, tx, closeTime, write.Output.Summaries); err != nil {
+			return err
+		}
 		if err := insertQuarantine(ctx, tx, write.Output.Quarantine); err != nil {
 			return err
 		}
@@ -607,6 +612,77 @@ func upsertSummaries(ctx context.Context, tx pgx.Tx, closeTime time.Time, summar
 			return err
 		}
 		_ = closeTime
+	}
+	return nil
+}
+
+// insertPositionSummarySnapshots is the per-account twin of insertReserveSnapshots:
+// from the same []PositionSummary upserted into current-state position_summaries, it
+// appends one row per account to position_summary_snapshots keyed
+// (address, protocol, ledger). observed_at is the ledger close time (out of the key)
+// so the append stays deterministic = f(ledger_range, code_version) with no
+// time.Now() dependency.
+//
+// The writer is change-only: an account gets a new row at this ledger only when its
+// economic state differs from the account's latest snapshot at an EARLIER ledger.
+// The comparison covers the economic columns and excludes observed_at and metadata
+// (close time / audit, not state), so an account whose value has not moved does not
+// accumulate a redundant row every ledger — which keeps the DISTINCT ON current view
+// fast and bounds growth now that retention is relaxed. A same-ledger reprojection
+// overwrites in place via ON CONFLICT; a row a later fold no longer produces for the
+// account is removed by the scoped orphan-sweep.
+func insertPositionSummarySnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, summaries []contractsv1.PositionSummary) error {
+	for _, s := range summaries {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO position_summary_snapshots (
+				observed_at, address, protocol, deposited_usd, borrowed_usd,
+				effective_collateral_usd, effective_liability_usd, net_apy,
+				net_apy_weight_usd, health_factor, borrow_limit_pct, borrow_cap_usd,
+				liquidation_price, metadata, ledger
+			)
+			SELECT
+				$1, $2, $3, COALESCE(NULLIF($4,''), '0')::numeric, COALESCE(NULLIF($5,''), '0')::numeric,
+				COALESCE(NULLIF($6,''), '0')::numeric, COALESCE(NULLIF($7,''), '0')::numeric, COALESCE(NULLIF($8,''), '0')::numeric,
+				COALESCE(NULLIF($9,''), '0')::numeric, NULLIF($10,'')::numeric, NULLIF($11,'')::numeric, NULLIF($12,'')::numeric,
+				NULLIF($13,'')::numeric, $14, $15
+			WHERE NOT EXISTS (
+				SELECT 1 FROM (
+					SELECT * FROM position_summary_snapshots
+					WHERE address = $2 AND protocol = $3 AND ledger < $15
+					ORDER BY ledger DESC
+					LIMIT 1
+				) prev
+				WHERE prev.deposited_usd            = COALESCE(NULLIF($4,''), '0')::numeric
+				  AND prev.borrowed_usd             = COALESCE(NULLIF($5,''), '0')::numeric
+				  AND prev.effective_collateral_usd = COALESCE(NULLIF($6,''), '0')::numeric
+				  AND prev.effective_liability_usd  = COALESCE(NULLIF($7,''), '0')::numeric
+				  AND prev.net_apy                  = COALESCE(NULLIF($8,''), '0')::numeric
+				  AND prev.net_apy_weight_usd       = COALESCE(NULLIF($9,''), '0')::numeric
+				  AND prev.health_factor     IS NOT DISTINCT FROM NULLIF($10,'')::numeric
+				  AND prev.borrow_limit_pct  IS NOT DISTINCT FROM NULLIF($11,'')::numeric
+				  AND prev.borrow_cap_usd    IS NOT DISTINCT FROM NULLIF($12,'')::numeric
+				  AND prev.liquidation_price IS NOT DISTINCT FROM NULLIF($13,'')::numeric
+			)
+			ON CONFLICT (address, protocol, ledger) DO UPDATE SET
+				observed_at = EXCLUDED.observed_at,
+				deposited_usd = EXCLUDED.deposited_usd,
+				borrowed_usd = EXCLUDED.borrowed_usd,
+				effective_collateral_usd = EXCLUDED.effective_collateral_usd,
+				effective_liability_usd = EXCLUDED.effective_liability_usd,
+				net_apy = EXCLUDED.net_apy,
+				net_apy_weight_usd = EXCLUDED.net_apy_weight_usd,
+				health_factor = EXCLUDED.health_factor,
+				borrow_limit_pct = EXCLUDED.borrow_limit_pct,
+				borrow_cap_usd = EXCLUDED.borrow_cap_usd,
+				liquidation_price = EXCLUDED.liquidation_price,
+				metadata = EXCLUDED.metadata
+		`, observedAt.UTC(), s.Address, s.Protocol, s.DepositedUSD, s.BorrowedUSD,
+			s.EffectiveCollateralUSD, s.EffectiveLiabilityUSD, s.NetAPY,
+			s.NetAPYWeightUSD, s.HealthFactor, s.BorrowLimitPct, s.BorrowCapUSD,
+			s.LiquidationPrice, mapJSONAny(summaryMetadataMap(s.Metadata, s.StructuredMetadata)), s.LedgerSeq)
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }

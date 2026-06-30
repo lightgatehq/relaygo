@@ -49,3 +49,29 @@ func TestValidateGoldSchemaCatchesDroppedColumn(t *testing.T) {
 		t.Fatalf("expected the error to name reserve_snapshots.b_rate, got: %v", err)
 	}
 }
+
+// TestGoldSchemaColumnsCoversPositionSummarySnapshots proves the column-level
+// gold guard now includes the new per-account snapshot table, so a migrated DB
+// missing it (or any of its economic columns) is caught as drift. DB-free.
+func TestGoldSchemaColumnsCoversPositionSummarySnapshots(t *testing.T) {
+	t.Parallel()
+
+	columns, ok := goldSchemaColumns["position_summary_snapshots"]
+	if !ok {
+		t.Fatal("expected goldSchemaColumns to list position_summary_snapshots")
+	}
+	have := make(map[string]struct{}, len(columns))
+	for _, c := range columns {
+		have[c] = struct{}{}
+	}
+	for _, required := range []string{
+		"observed_at", "address", "protocol", "deposited_usd", "borrowed_usd",
+		"effective_collateral_usd", "effective_liability_usd", "net_apy",
+		"net_apy_weight_usd", "health_factor", "borrow_limit_pct", "borrow_cap_usd",
+		"liquidation_price", "metadata", "ledger",
+	} {
+		if _, found := have[required]; !found {
+			t.Fatalf("position_summary_snapshots gold guard missing column %q", required)
+		}
+	}
+}

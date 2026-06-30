@@ -77,6 +77,12 @@ var goldSchemaColumns = map[string][]string{
 		"borrow_cap", "c_factor", "l_factor", "b_rate", "d_rate", "oracle_contract",
 		"reserve_config", "metadata", "ledger",
 	},
+	"position_summary_snapshots": {
+		"observed_at", "address", "protocol", "deposited_usd", "borrowed_usd",
+		"effective_collateral_usd", "effective_liability_usd", "net_apy",
+		"net_apy_weight_usd", "health_factor", "borrow_limit_pct", "borrow_cap_usd",
+		"liquidation_price", "metadata", "ledger",
+	},
 	"transaction_decodes": {
 		"tx_hash", "ledger", "close_time", "succeeded", "protocols", "summary",
 		"decoded_at", "metadata",
