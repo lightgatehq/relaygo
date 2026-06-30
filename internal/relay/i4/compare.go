@@ -27,18 +27,36 @@ type goldEntity struct {
 	ledgerScoped bool
 }
 
-// defaultGoldEntities is the set of gold entities the harness diffs:
-// current-state positions/reserves and the per-ledger position_snapshots /
-// reserve_snapshots (the two tables the orphan-sweep manages). reserve_snapshots
-// carries b_rate/d_rate — the per-reserve rate accumulators the oracle checks.
+// defaultGoldEntities is the set of gold entities the harness diffs. Current state
+// is no longer a plain table — it is served by the DISTINCT-ON views over the
+// snapshot history (the plain current-state tables were dropped once the views
+// took over), so the comparator reads the three current views plus the three
+// per-ledger snapshot tables the orphan-sweep manages (scoped to the replay
+// range). reserve_snapshots carries b_rate/d_rate — the per-reserve rate
+// accumulators — and the per-account summary snapshot carries the valuation/health
+// roll-up, so a value drift anywhere in the gold surface is caught.
 func defaultGoldEntities() []goldEntity {
 	return []goldEntity{
+		// Current state = the latest-ledger-per-identity views over the snapshots.
 		{
-			table:     "positions",
+			table:     "position_snapshots_current",
 			groupCols: []string{"protocol", "contract"},
 			orderCols: []string{"address", "asset_id", "position_type"},
 			valueCols: []string{"share_amount", "asset_amount"},
 		},
+		{
+			table:     "reserve_snapshots_current",
+			groupCols: []string{"protocol", "contract"},
+			orderCols: []string{"asset_id"},
+			valueCols: []string{"total_supplied", "total_borrowed"},
+		},
+		{
+			table:     "position_summary_snapshots_current",
+			groupCols: []string{"protocol"},
+			orderCols: []string{"address"},
+			valueCols: []string{"deposited_usd", "borrowed_usd", "health_factor", "borrow_limit_pct"},
+		},
+		// Per-ledger snapshot history, scoped to the replay range.
 		{
 			table:        "position_snapshots",
 			groupCols:    []string{"protocol", "contract"},
@@ -47,16 +65,17 @@ func defaultGoldEntities() []goldEntity {
 			ledgerScoped: true,
 		},
 		{
-			table:     "reserves",
-			groupCols: []string{"protocol", "contract"},
-			orderCols: []string{"asset_id"},
-			valueCols: []string{"total_supplied", "total_borrowed"},
-		},
-		{
 			table:        "reserve_snapshots",
 			groupCols:    []string{"protocol", "contract"},
 			orderCols:    []string{"asset_id", "ledger"},
 			valueCols:    []string{"total_supplied", "total_borrowed", "b_rate", "d_rate"},
+			ledgerScoped: true,
+		},
+		{
+			table:        "position_summary_snapshots",
+			groupCols:    []string{"protocol"},
+			orderCols:    []string{"address", "ledger"},
+			valueCols:    []string{"deposited_usd", "borrowed_usd", "health_factor", "borrow_limit_pct"},
 			ledgerScoped: true,
 		},
 	}
@@ -146,7 +165,10 @@ func captureEntity(ctx context.Context, pool *pgxpool.Pool, e goldEntity, start,
 	rowCols := append(append(append([]string{}, e.groupCols...), e.orderCols...), e.valueCols...)
 	textCols := make([]string, len(rowCols))
 	for i, c := range rowCols {
-		textCols[i] = c + "::text"
+		// COALESCE to '' so a nullable column (e.g. an account with no health_factor)
+		// renders as a stable empty token instead of scanning a SQL NULL into a Go
+		// string. The empty token is deterministic, so the content hash stays exact.
+		textCols[i] = fmt.Sprintf("COALESCE((%s)::text, '')", c)
 	}
 	orderBy := strings.Join(append(append([]string{}, e.groupCols...), e.orderCols...), ", ")
 	hashQuery := fmt.Sprintf(
