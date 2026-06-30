@@ -318,25 +318,35 @@ func (h *Harness) RunReplicas(ctx context.Context) error {
 // here.
 func (h *Harness) runReplay(ctx context.Context, node *pgNode) error {
 	cfg := h.relayConfig(node)
-	repo, err := db.New(ctx, cfg.Storage.Postgres)
+	// Mirror the binary's composition root: a bronze pool for raw_ledgers reads and
+	// a gold pool for the writes/cursor. The harness seeds bronze and migrates gold
+	// into one node, so cfg leaves gold_dsn unset and both pools resolve to the same
+	// node DSN — exercising the single-DB fall-back the I4 determinism legs assert.
+	bronze, err := db.New(ctx, cfg.Storage.Postgres)
 	if err != nil {
-		return fmt.Errorf("open relay repo: %w", err)
+		return fmt.Errorf("open relay bronze repo: %w", err)
 	}
-	defer repo.Close()
+	defer bronze.Close()
 
-	registry, err := relay.NewRegistry(cfg.Registry, repo.Pool(), cfg.NetworkPassphrase)
+	gold, err := db.New(ctx, cfg.GoldPostgres())
+	if err != nil {
+		return fmt.Errorf("open relay gold repo: %w", err)
+	}
+	defer gold.Close()
+
+	registry, err := relay.NewRegistry(cfg.Registry, gold.Pool(), cfg.NetworkPassphrase)
 	if err != nil {
 		return fmt.Errorf("build registry: %w", err)
 	}
 	router := relay.NewRouter(registry)
-	store, err := orion.NewWriter(orion.WriterConfig{Pool: repo.Pool(), Mode: orion.WriteReprojectWithSweep})
+	store, err := orion.NewWriter(orion.WriterConfig{Pool: gold.Pool(), Mode: orion.WriteReprojectWithSweep})
 	if err != nil {
 		return fmt.Errorf("build gold writer: %w", err)
 	}
 
 	svc := &relay.Service{
 		Config:               cfg,
-		Repo:                 repo,
+		Repo:                 bronze,
 		Registry:             registry,
 		Router:               router,
 		Store:                store,
@@ -377,7 +387,7 @@ func (h *Harness) relayConfig(node *pgNode) *config.RelayConfig {
 			AdapterID:                "blend",
 			ProtocolID:               "blend",
 			AllowUnknownV2:           true,
-			ContractIDs:              h.cfg.PoolContractIDs,
+			ContractIDs:              config.ContractRefs(h.cfg.PoolContractIDs...),
 			DiscoveryRefreshInterval: time.Hour,
 		}},
 	}

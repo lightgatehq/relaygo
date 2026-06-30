@@ -14,12 +14,6 @@ require (
 
 require github.com/nats-io/nats.go v1.52.0 // indirect
 
-// D-18/D-04: consume the local lidapters working tree so relay's projector sees
-// plan I's extended ProtocolAdapter (DecodeState/OwnsContract + ContractDataChange
-// with LiveUntilLedgerSeq). The decode half is OSS adapter code; relay keeps the
-// protocol-agnostic extract + state-core harness.
-replace github.com/daccred/lidapters => ../lidapters
-
 require (
 	cloud.google.com/go v0.114.0 // indirect
 	cloud.google.com/go/auth v0.5.1 // indirect
@@ -53,7 +47,7 @@ require (
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/creachadair/jrpc2 v1.2.0 // indirect
 	github.com/creachadair/mds v0.13.4 // indirect
-	github.com/daccred/lidapters v0.1.0
+	github.com/daccred/lidapters v0.1.1
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
 	github.com/djherbis/fscache v0.10.1 // indirect
 	github.com/felixge/httpsnoop v1.0.4 // indirect

@@ -32,9 +32,15 @@ type StorageConfig struct {
 }
 
 type PostgresConfig struct {
+	// ConnectionString is the bronze DSN: the ledger log the relay reads
+	// (raw_ledgers and friends, written by lightgate ingest).
 	ConnectionString string `yaml:"connection_string"`
-	MaxConns         int32  `yaml:"max_conns"`
-	MinConns         int32  `yaml:"min_conns"`
+	// GoldDSN is the served read-model database the relay writes — gold snapshot
+	// rows plus the cursor, committed atomically per ledger. Empty means single-DB
+	// mode: gold falls back to the bronze DSN, preserving the pre-split behavior.
+	GoldDSN  string `yaml:"gold_dsn"`
+	MaxConns int32  `yaml:"max_conns"`
+	MinConns int32  `yaml:"min_conns"`
 }
 
 type CheckpointConfig struct {

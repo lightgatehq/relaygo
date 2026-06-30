@@ -20,7 +20,11 @@ import (
 )
 
 type Service struct {
-	Config               *config.RelayConfig
+	Config *config.RelayConfig
+	// Repo is the bronze pool: it reads raw_ledgers (the ledger log) and the raw
+	// coverage counts. Store is the gold pool: it writes the served read-model
+	// (snapshots + cursor, one atomic tx) and is read for the cursor. In single-DB
+	// mode both pools resolve to the same database.
 	Repo                 *db.Repository
 	Registry             *Registry
 	Router               *Router
@@ -36,6 +40,7 @@ func (s *Service) Run(ctx context.Context) error {
 	if err := s.syncProtocolRegistrations(ctx); err != nil {
 		return err
 	}
+	s.warnIfFlooredAboveDeployPins()
 	switch s.Config.Mode {
 	case "live":
 		return s.runLive(ctx)
@@ -44,6 +49,30 @@ func (s *Service) Run(ctx context.Context) error {
 	default:
 		return fmt.Errorf("unsupported relay mode: %s", s.Config.Mode)
 	}
+}
+
+// warnIfFlooredAboveDeployPins derives the bronze ingest floor from the
+// configured deploy_ledger_pins and, in replay mode, warns when the replay floor
+// starts ABOVE it — the deploy/bootstrap Sets for the pinned contracts (an
+// oracle's initial price map, reserve config) would then never enter the fold, so
+// reserves surface a null price and every health factor / USD value goes null. It
+// never re-floors the run: a pin derives the floor at the ingest layer, not here.
+// In live mode there is no fixed start floor, so it only logs the derived pin.
+func (s *Service) warnIfFlooredAboveDeployPins() {
+	pin := s.Config.Registry.Blend.MinDeployLedgerPin()
+	if pin <= 0 {
+		return
+	}
+	if s.Config.Mode == "replay" {
+		if floor := s.Config.Replay.StartLedger; floor > 0 && floor > pin {
+			s.Logger.Warn("replay floor is above the derived deploy-ledger pin; "+
+				"bootstrap Sets for pinned contracts may be missing and HF/USD may be null",
+				"replay_start_ledger", floor, "min_deploy_ledger_pin", pin)
+			return
+		}
+	}
+	s.Logger.Info("derived deploy-ledger floor from contract pins",
+		"min_deploy_ledger_pin", pin, "mode", s.Config.Mode)
 }
 
 func (s *Service) syncProtocolRegistrations(ctx context.Context) error {
@@ -343,8 +372,12 @@ func (s *Service) refreshCoverage(ctx context.Context, startLedger int64) {
 }
 
 func (s *Service) cursorStart(ctx context.Context) (int64, bool, error) {
+	// The cursor lives in gold — it is written atomically with the gold snapshot
+	// rows in PersistLedger — so it must be read from the gold pool, not the bronze
+	// pool that serves raw_ledgers. In single-DB mode the two pools resolve to the
+	// same database and this is identical to the pre-split read.
 	var ledger *int64
-	err := s.Repo.Pool().QueryRow(ctx, `
+	err := s.Store.Pool().QueryRow(ctx, `
 		SELECT ledger
 		FROM cursors
 		WHERE name = $1
