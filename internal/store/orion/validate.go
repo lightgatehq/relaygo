@@ -9,17 +9,16 @@ import (
 
 // goldSchemaColumns is the column-level gold contract: every gold table Orion
 // reads, listed with the columns its src/repo/*.rs SELECT. It is the 14-table
-// gold read-union (D-12/D-19) — the 9 original read-model tables plus the read
-// model the read-but-undefined freeze added: protocol_tvl_buckets,
-// protocol_cursor_bindings, transaction_decodes (create-empty) and the
-// materialized reserve_snapshots.
+// gold read-union — the 9 original read-model tables plus the read models the
+// freeze added: protocol_tvl_buckets, protocol_cursor_bindings,
+// transaction_decodes (create-empty) and the materialized reserve_snapshots.
 //
 // Column lists are derived from the consumer-owned SSOT
 // (orion.lightgate.xyz/docs/orion_schema.sql) and mirror relay's own migrations.
 // The b_rate / d_rate accumulators live on reserve_snapshots (the materialized
 // per-ledger reserve table, migration 004) — the exact columns Orion's
-// PgProtocolsRepo and D-10 depend on; transaction_decodes carries the
-// ledger / succeeded / close_time the PR #20 PgTransactionsRepo reads.
+// PgProtocolsRepo and the oracle depend on; transaction_decodes carries the
+// ledger / succeeded / close_time Orion's transactions reader reads.
 var goldSchemaColumns = map[string][]string{
 	"positions": {
 		"address", "protocol", "contract", "asset_id", "position_type",
@@ -85,16 +84,16 @@ var goldSchemaColumns = map[string][]string{
 }
 
 // ValidateGoldSchema asserts the live gold schema contains every table + column
-// the gold contract (D-12) requires, at column level.
+// the gold contract requires, at column level.
 //
-// D-19: relay owns the gold DDL and runs the migrate, so it self-checks that its
+// Relay owns the gold DDL and runs the migrate, so it self-checks that its
 // migrated schema == the consumer-owned SSOT (orion.lightgate.xyz's
 // orion_schema.sql). The guard is COLUMN-level, not table-presence: a real
 // b_rate/d_rate drift already exists (Orion's PgProtocolsRepo SELECTs rate
 // accumulators that table-existence alone would miss), so a column-granular
 // check is the only one that catches it. Reuses the to_regclass +
-// information_schema.columns shape; no new CI — it piggybacks the I4 / store
-// throwaway-PG standup and is skipped when no test-PG DSN is set.
+// information_schema.columns shape; no new CI — it piggybacks the conformance /
+// store throwaway-PG standup and is skipped when no test-PG DSN is set.
 func (s *Store) ValidateGoldSchema(ctx context.Context) error {
 	tables := make([]string, 0, len(goldSchemaColumns))
 	for table := range goldSchemaColumns {

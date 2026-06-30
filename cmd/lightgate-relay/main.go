@@ -70,10 +70,11 @@ func runRelay(args []string) {
 	}
 	router := relay.NewRouter(registry)
 
-	// D-06/D-07: select the gold write-mode once, here at the composition root.
-	// Replay reprojects a bronze range, so it overwrites gold AND fires the D-05
-	// scoped orphan-sweep (reproject-with-sweep); live tails forward and keeps the
-	// constructive ledger-seq guard. Downstream PersistLedger is mode-agnostic.
+	// Choose the gold write-mode once, here where everything is wired together.
+	// Replay reprojects a whole bronze range, so it overwrites gold and sweeps out
+	// any snapshot rows the corrected projection no longer produces; live only tails
+	// forward and keeps the guard that skips already-stored ledgers. Everything
+	// downstream of here is mode-agnostic.
 	writeMode := orion.WriteConstructive
 	if cfg.Mode == "replay" {
 		writeMode = orion.WriteReprojectWithSweep
@@ -115,12 +116,12 @@ func runRelay(args []string) {
 	}
 }
 
-// runDiscoverPools is the one-shot PoolFactory enumeration path (D-07): read
-// the configured factory contracts' storage via a ledger-pinned
-// GetLedgerEntries endpoint, list the deployed pool addresses, and print a
-// contract_ids YAML snippet the operator pastes into the relay/state-sync
-// config so the registry tracks the discovered pools. No daily refresh loop is
-// added here — full auto-sync is deferred to daccred/relay.lightgate.xyz#1.
+// runDiscoverPools is the one-shot PoolFactory enumeration path: read the
+// configured factory contracts' storage via a ledger-pinned GetLedgerEntries
+// endpoint, list the deployed pool addresses, and print a contract_ids YAML
+// snippet the operator pastes into the relay config so the registry tracks the
+// discovered pools. No daily refresh loop here — full auto-sync is left to a
+// later change.
 func runDiscoverPools(args []string) {
 	var configPath string
 	var rpcURL string

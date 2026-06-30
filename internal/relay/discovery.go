@@ -9,14 +9,14 @@ import (
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
 
-// EnumeratePools performs the one-shot PoolFactory enumeration (D-07): it reads
-// the factory contract's instance storage via GetLedgerEntries and returns the
+// EnumeratePools performs the one-shot PoolFactory enumeration: it reads the
+// factory contract's instance storage via GetLedgerEntries and returns the
 // addresses of every pool the factory has deployed.
 //
-// The read is ledger-pinned to whatever window the supplied client points at
-// (D-06: pass a captive-core-served GetLedgerEntries endpoint so the
-// enumeration reflects the backfill window start, not current Soroban-RPC
-// state). The factory records each deployed pool in its instance storage; the
+// The read is ledger-pinned to whatever window the supplied client points at —
+// pass a captive-core-served GetLedgerEntries endpoint so the enumeration
+// reflects the backfill window start, not current Soroban-RPC state. The
+// factory records each deployed pool in its instance storage; the
 // Blend PoolFactory keeps this either as a vec of deployed-pool addresses or as
 // a map keyed by pool address (with a truthy value). Both layouts are decoded
 // here. A missing or empty factory entry yields an empty slice plus a wrapped

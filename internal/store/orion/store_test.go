@@ -62,7 +62,7 @@ func truncateGold(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// TestPersistLedgerAppendsReserveSnapshot proves D-19: PersistLedger appends a
+// TestPersistLedgerAppendsReserveSnapshot proves PersistLedger appends a
 // reserve_snapshots row (keyed protocol/contract/asset_id/ledger, carrying
 // b_rate/d_rate) from the same []Reserve it upserts into current-state reserves.
 func TestPersistLedgerAppendsReserveSnapshot(t *testing.T) {
@@ -110,10 +110,10 @@ func TestPersistLedgerAppendsReserveSnapshot(t *testing.T) {
 	}
 }
 
-// TestSweepOrphansReprojectVsConstructive proves D-05/D-07: under
-// reproject-with-sweep, PersistLedger removes per-ledger snapshot rows whose
-// identity the ledger did not produce (both position_snapshots and
-// reserve_snapshots); under the constructive default, the same orphan survives.
+// TestSweepOrphansReprojectVsConstructive proves that under reproject-with-sweep,
+// PersistLedger removes per-ledger snapshot rows whose identity the ledger did not
+// produce (both position_snapshots and reserve_snapshots); under the constructive
+// default, the same orphan survives.
 func TestSweepOrphansReprojectVsConstructive(t *testing.T) {
 	pool := newTestPool(t)
 	ctx := context.Background()

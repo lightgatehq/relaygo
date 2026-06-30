@@ -13,16 +13,16 @@ import (
 )
 
 // WriteMode selects how the gold writer reconciles the per-ledger snapshot
-// tables (D-06). It is a flag on the store write, never a branch in the fold.
+// tables. It is a flag on the store write, never a branch in the fold.
 type WriteMode string
 
 const (
 	// WriteConstructive is today's always-overwrite behavior: upsert gold, no
 	// orphan-sweep. The zero value, so existing New(pool) callers keep it.
 	WriteConstructive WriteMode = "constructive"
-	// WriteReprojectWithSweep overwrites gold AND fires the D-05 scoped
-	// orphan-sweep, so a corrected reprojection cannot leave a per-ledger
-	// snapshot row the fold would not produce for that ledger.
+	// WriteReprojectWithSweep overwrites gold AND fires the scoped orphan-sweep,
+	// so a corrected reprojection cannot leave a per-ledger snapshot row the fold
+	// would not produce for that ledger.
 	WriteReprojectWithSweep WriteMode = "reproject-with-sweep"
 )
 
@@ -58,9 +58,9 @@ func New(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
 }
 
-// NewWriter builds the gold writer with its write-mode chosen once, here at the
-// composition root (D-07); downstream PersistLedger is mode-agnostic. An empty
-// Mode is treated as constructive, matching New(pool).
+// NewWriter builds the gold writer with its write-mode chosen once, here where
+// everything is wired together; downstream PersistLedger is mode-agnostic. An
+// empty Mode is treated as constructive, matching New(pool).
 func NewWriter(cfg WriterConfig) (*Store, error) {
 	if cfg.Pool == nil {
 		return nil, errors.New("orion: NewWriter requires a non-nil pool")
@@ -112,7 +112,7 @@ func (s *Store) PersistLedger(
 		if err := upsertReservesAndAssets(ctx, tx, write.Protocol, write.Output.Reserves); err != nil {
 			return err
 		}
-		// D-19: append the per-ledger reserve_snapshots row from the same []Reserve
+		// Append the per-ledger reserve_snapshots row from the same []Reserve
 		// already upserted into current-state reserves, in this same tx.
 		if err := insertReserveSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.Reserves); err != nil {
 			return err
@@ -141,7 +141,7 @@ func (s *Store) PersistLedger(
 	if err := insertQuarantine(ctx, tx, routingQuarantine); err != nil {
 		return err
 	}
-	// D-05: scoped orphan-sweep is a store method run in THIS same tx, before
+	// The scoped orphan-sweep is a store method run in THIS same tx, before
 	// Commit — a corrected reprojection can never leave an orphan the fold would
 	// not produce. No-op under the constructive default.
 	if s.writeMode == WriteReprojectWithSweep {
@@ -157,7 +157,7 @@ func (s *Store) PersistLedger(
 }
 
 // SweepOrphans deletes per-ledger snapshot rows at ledgerSeq whose identity was
-// NOT produced by this ledger's writes — the D-05 orphan-sweep. It derives the
+// NOT produced by this ledger's writes — the orphan-sweep. It derives the
 // produced (identity) key set internally from the writes already handed to
 // PersistLedger (no extra plumbing, no signature change) and runs bounded
 // deletes for BOTH per-ledger gold tables (position_snapshots, reserve_snapshots)
@@ -520,10 +520,10 @@ func insertPositionSnapshots(ctx context.Context, tx pgx.Tx, closeTime time.Time
 // per reserve to the per-ledger reserve_snapshots table keyed
 // (protocol, contract, asset_id, ledger).
 //
-// D-19: reserve_snapshots is the second per-ledger gold table the D-05 orphan-sweep
-// manages. observed_at is the ledger close time (out of the key) so the append stays
+// reserve_snapshots is the second per-ledger gold table the orphan-sweep manages.
+// observed_at is the ledger close time (out of the key) so the append stays
 // deterministic = f(ledger_range, code_version) with no time.Now() dependency.
-// b_rate/d_rate come from reserve metadata (the columns D-10 emits) when present.
+// b_rate/d_rate come from reserve metadata (the rate-accumulator columns) when present.
 func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, protocol string, reserves []contractsv1.Reserve) error {
 	for _, r := range reserves {
 		meta := map[string]any{}

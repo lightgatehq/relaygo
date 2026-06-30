@@ -65,12 +65,12 @@ func (r *Repository) GetCheckpoint(ctx context.Context, pipeline string) (int64,
 	return ledger, true, nil
 }
 
-// D-04/D-07: the relay never acquires or round-trips ledger state — it reads
-// bronze directly (both modes) and folds it in-process via the projector. The
-// dead bronze writer + its outbox-insert helper lived here with ZERO callers in
-// this repo (lightgate owns bronze ingest, D-15); it was moat residue the
-// schema-freeze could not rely on staying dead, so it is deleted. The
-// captive_core acquisition config it paired with is removed too.
+// The relay never acquires or round-trips ledger state — it reads bronze
+// directly (both modes) and folds it in-process via the projector. The dead
+// bronze writer + its outbox-insert helper lived here with ZERO callers in this
+// repo (lightgate owns bronze ingest); they were leftover code the schema-freeze
+// could not rely on staying dead, so they are deleted. The captive_core
+// acquisition config they paired with is removed too.
 
 func (r *Repository) ClaimPendingOutbox(ctx context.Context, limit int, staleBefore time.Time) ([]outbox.PendingMessage, error) {
 	rows, err := r.pool.Query(ctx, `

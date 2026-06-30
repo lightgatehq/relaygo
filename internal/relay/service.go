@@ -95,8 +95,8 @@ func (s *Service) runReplay(ctx context.Context) error {
 		s.Logger.Info("replay range already complete", "start", startLedger, "end", endLedger)
 		return nil
 	}
-	// D-06: replay's blend-state-coverage cap is gone; one projection path, mode =
-	// parameter. The cross-binary checkpoint race (the old replay coverage cap)
+	// Replay's blend-state-coverage cap is gone; one projection path, mode is a
+	// parameter. The cross-process checkpoint race (the old replay coverage cap)
 	// disappears once state is built in-process from bronze raw_meta — replay just
 	// reads the bronze range and folds it, no waiting on a separate state-sync
 	// pipeline's checkpoint.
@@ -214,12 +214,12 @@ func (s *Service) processBundle(ctx context.Context, bundle *db.RawLedgerBundle)
 	routed := s.Router.RouteRawContractEvents(bundle)
 	writes := make([]orion.AdapterLedgerWrite, 0, len(routed.ByAdapter))
 
-	// D-04: state is now built in-process from bronze raw_meta — no DB round-trip,
-	// no checkpoint gate. Fold THIS ledger into every registered adapter's typed
-	// state, threading the accumulator prior->next (D-20). The fold runs for every
-	// adapter on every ledger (independent of whether the adapter has routed events
-	// this ledger) so the D-09 eviction/TTL liveness fold and cross-ledger state
-	// stay correct; Transform below then reads the freshly-advanced state.
+	// State is now built in-process from bronze raw_meta — no DB round-trip, no
+	// checkpoint gate. Fold THIS ledger into every registered adapter's typed
+	// state, threading the accumulator prior->next. The fold runs for every adapter
+	// on every ledger (independent of whether the adapter has routed events this
+	// ledger) so the eviction/TTL liveness fold and cross-ledger state stay correct;
+	// Transform below then reads the freshly-advanced state.
 	for _, reg := range s.Registry.All() {
 		if reg.Projector == nil || len(bundle.RawMeta) == 0 {
 			continue

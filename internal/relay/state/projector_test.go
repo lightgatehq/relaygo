@@ -108,10 +108,10 @@ func TestProjector_ThreadsPriorIntoNext(t *testing.T) {
 	}
 }
 
-// TestProjector_RunTwiceByteIdentical is the D-03 determinism gate for the full
+// TestProjector_RunTwiceByteIdentical is the determinism gate for the full
 // extract -> OwnsContract filter -> DecodeState path: projecting the same raw meta
 // twice must yield byte-identical serialized state. A pure-reducer projector with no
-// hidden accumulator (D-20) makes this trivially true; the test pins it so a future
+// hidden accumulator makes this trivially true; the test pins it so a future
 // map-order or clock leak anywhere in the path is caught.
 func TestProjector_RunTwiceByteIdentical(t *testing.T) {
 	t.Parallel()

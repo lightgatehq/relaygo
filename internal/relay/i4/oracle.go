@@ -11,13 +11,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// oracleFixture is the frozen testnet ground-truth (plan IV). D-10: every
-// divergence a live eval catches against ground truth becomes a frozen golden
-// fixture — a living regression corpus. The grain is raw state ONLY: per-(pool,
-// address,asset_id,position_type) bToken/dToken + underlying raw amounts and
-// per-reserve b_rate/d_rate. Valuation metrics (the deferred T2-8 read path) are
-// intentionally absent, so I4's correctness leg diffs raw state, not derived
-// portfolio headline numbers.
+// oracleFixture is the frozen testnet ground-truth. Every divergence a live eval
+// catches against ground truth becomes a frozen golden fixture — a living
+// regression corpus. The grain is raw state ONLY: per-(pool,address,asset_id,
+// position_type) bToken/dToken + underlying raw amounts and per-reserve
+// b_rate/d_rate. Valuation metrics (the deferred read path) are intentionally
+// absent, so the correctness leg diffs raw state, not derived portfolio headline
+// numbers.
 //
 //go:embed testdata/oracle_testnet_v2.json
 var oracleFixture []byte
@@ -64,17 +64,16 @@ func LoadOracle() (*Oracle, error) {
 	return &o, nil
 }
 
-// assertOracleMatchesGold is the D-10 correctness gate.
+// assertOracleMatchesGold is the correctness gate.
 //
-// D-10: a divergence the oracle catches against ground truth becomes a frozen
-// fixture — this is the living regression corpus. The grain is raw state, NOT
-// derived valuation parity (that lives in the deferred T2-8 read path): the
-// reference gold built by the folded pipeline must equal the frozen oracle at the
-// pinned ledger on per-reserve b_rate/d_rate and per-position raw share/asset
-// amounts.
+// A divergence the oracle catches against ground truth becomes a frozen fixture —
+// this is the living regression corpus. The grain is raw state, NOT derived
+// valuation parity (that lives in the deferred read path): the reference gold
+// built by the folded pipeline must equal the frozen oracle at the pinned ledger
+// on per-reserve b_rate/d_rate and per-position raw share/asset amounts.
 // It compares numerically (::numeric equality in SQL) so decimal scale formatting
 // never causes a false miss, and stays raw-state only (no derived valuation — that
-// is the deferred T2-8 leg).
+// is deferred).
 //
 // Token-grain mapping (gold positions vs the frozen oracle): the Blend collateral
 // leg's share is the bToken and its asset is the underlying; the liability leg's

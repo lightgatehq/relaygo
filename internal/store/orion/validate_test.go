@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// TestValidateGoldSchemaPassesOnMigratedSchema proves D-19: after relay applies
+// TestValidateGoldSchemaPassesOnMigratedSchema proves that after relay applies
 // its own migrations to a throwaway PG (the same standup the I4 harness uses),
 // the column-level gold guard passes — relay's migrated gold schema satisfies the
 // 14-table consumer contract. Skips DB-free (RELAY_TEST_DATABASE_URL unset) so
@@ -22,9 +22,9 @@ func TestValidateGoldSchemaPassesOnMigratedSchema(t *testing.T) {
 
 // TestValidateGoldSchemaCatchesDroppedColumn proves the guard is COLUMN-level,
 // not table-presence: dropping reserve_snapshots.b_rate (exactly the rate
-// accumulator the live reserves drift is about, D-19) makes the guard fail and
-// name the missing column. The column is restored on cleanup so the throwaway DB
-// stays usable for sibling tests.
+// accumulator the live reserves drift is about) makes the guard fail and name the
+// missing column. The column is restored on cleanup so the throwaway DB stays
+// usable for sibling tests.
 func TestValidateGoldSchemaCatchesDroppedColumn(t *testing.T) {
 	pool := newTestPool(t)
 	store := New(pool)

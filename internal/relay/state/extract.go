@@ -14,14 +14,14 @@ import (
 // protocol-agnostic []contractsv1.ContractDataChange seam that a ProtocolAdapter
 // folds into typed state.
 //
-// D-04: this extract stays protocol-agnostic in relay; it knows nothing about any
+// This extract stays protocol-agnostic in relay; it knows nothing about any
 // particular protocol's contracts or schema. Protocol decode lives in lidapters
 // (ProtocolAdapter.DecodeState); the relay's projector calls extract, filters by
 // adapter.OwnsContract, then hands the owned changes to DecodeState. Keeping the
 // extract here (not in an adapter) means a new protocol reuses it unchanged.
 //
-// D-09: liveness is computed from THREE sources that the change reader alone does
-// not cover. (a) The LedgerEntryChange stream (Created/Updated/Restored = live,
+// Liveness is computed from THREE sources that the change reader alone does not
+// cover. (a) The LedgerEntryChange stream (Created/Updated/Restored = live,
 // Removed = dead) — what the old code used. (b) EvictedLedgerKeys(): evictions are
 // network-level and are NOT in the change stream (CAP-0062 / Protocol 23), so an
 // evicted entry would otherwise stay Live=true forever — the latent bug this
@@ -34,9 +34,9 @@ func ExtractContractDataChanges(networkPassphrase string, rawMeta []byte) ([]con
 	}
 	ledgerSeq := lcm.LedgerSequence()
 
-	// D-09 (a): read the side-channel of network-level evictions. These keys are
-	// absent from the LedgerEntryChange stream, so the change reader can never
-	// report them dead on its own — the root cause of the latent bug.
+	// (a) Read the side-channel of network-level evictions. These keys are absent
+	// from the LedgerEntryChange stream, so the change reader can never report them
+	// dead on its own — the root cause of the latent bug.
 	evictedKeys, err := lcm.EvictedLedgerKeys()
 	if err != nil {
 		return nil, fmt.Errorf("read evicted ledger keys: %w", err)
@@ -77,8 +77,8 @@ func ExtractContractDataChanges(networkPassphrase string, rawMeta []byte) ([]con
 				dataChanges = append(dataChanges, pc)
 			}
 		case xdr.LedgerEntryTypeTtl:
-			// D-09 (c): fold the TtlEntry into the liveness map. We do NOT emit the
-			// TTL entry itself as a contract_data change; it only annotates the data
+			// (c) Fold the TtlEntry into the liveness map. We do NOT emit the TTL
+			// entry itself as a contract_data change; it only annotates the data
 			// entry it governs (TtlEntry.KeyHash == sha256 of that entry's key).
 			if hash, liveUntil, ok := ttlFromChange(change); ok {
 				ttlByKeyHash[hash] = liveUntil
@@ -91,13 +91,13 @@ func ExtractContractDataChanges(networkPassphrase string, rawMeta []byte) ([]con
 	for _, pc := range dataChanges {
 		seen[pc.keyHash] = struct{}{}
 		cdc := pc.cdc
-		// D-09 (b): a key present in the change stream may ALSO be evicted in the
-		// same ledger — eviction wins over the change-type liveness.
+		// (b) A key present in the change stream may ALSO be evicted in the same
+		// ledger — eviction wins over the change-type liveness.
 		if _, evicted := evictedHashes[pc.keyHash]; evicted {
 			cdc.Live = false
 			cdc.ValueXDR = nil
 		}
-		// D-09 (c): annotate TTL liveness. LiveUntilLedgerSeq < ledgerSeq is dead.
+		// (c) Annotate TTL liveness. LiveUntilLedgerSeq < ledgerSeq is dead.
 		if liveUntil, ok := ttlByKeyHash[pc.keyHash]; ok {
 			lu := uint32(liveUntil)
 			cdc.LiveUntilLedgerSeq = &lu
@@ -108,10 +108,10 @@ func ExtractContractDataChanges(networkPassphrase string, rawMeta []byte) ([]con
 		out = append(out, cdc)
 	}
 
-	// D-09 (b): synthesize a dead change for every evicted contract_data key that
-	// did NOT appear in the change stream. Without this an entry evicted at the
-	// network level is invisible to the fold and lingers as Live=true downstream —
-	// the exact failure mode the eviction golden fixture pins.
+	// (b) Synthesize a dead change for every evicted contract_data key that did NOT
+	// appear in the change stream. Without this an entry evicted at the network
+	// level is invisible to the fold and lingers as Live=true downstream — the exact
+	// failure mode the eviction golden fixture pins.
 	for _, ev := range evictedContractData {
 		if _, ok := seen[ev.keyHash]; ok {
 			continue

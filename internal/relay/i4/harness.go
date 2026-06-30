@@ -1,20 +1,20 @@
-// Package i4 is the I4 determinism/conformance harness (ADR-7, D-08): it stands
-// up N+1 shared-nothing Postgres containers, runs the relay in mode:replay over a
+// Package i4 is the determinism/conformance harness: it stands up N+1
+// shared-nothing Postgres containers, runs the relay in mode:replay over a
 // fixed bronze range, and proves the folded pipeline is deterministic — a
 // reference relay run TWICE into the same gold DB is byte-identical, and the
 // N-way union of independent replicas equals that reference — then diffs the
-// reference gold against the frozen testnet oracle (D-10).
+// reference gold against the frozen testnet oracle.
 //
-// D-08: I4 runs replay because mode = config not a code fork (D-06) — replay is
-// the shipping path, so testing replay tests the live binary. The reference leg
-// runs the range twice and asserts byte-identical, which folds the
-// replay-idempotency / ledger-seq-guard / reproject / orphan-sweep coverage in
-// WITHOUT a standalone single-relay middle tier (no middle tier — two tiers only:
-// pure projection tests + this harness).
+// The harness runs replay because mode is a config value, not a code fork —
+// replay is the shipping path, so testing replay tests the live binary. The
+// reference leg runs the range twice and asserts byte-identical, which folds the
+// replay-idempotency / already-stored-guard / reproject / orphan-sweep coverage in
+// WITHOUT a standalone single-relay middle tier (two tiers only: pure projection
+// tests + this harness).
 //
-// D-02: there is no doomed current-system baseline here. The harness points at
-// the NEW folded in-process pipeline (plan VII); the BRIEF's "baseline against the
-// current system" gate is dropped (speed over safety).
+// There is no current-system baseline here. The harness points at the NEW folded
+// in-process pipeline; the older "baseline against the current system" gate is
+// dropped in favor of getting the new pipeline proven directly.
 package i4
 
 import (
@@ -45,10 +45,10 @@ import (
 // migrates and replays against exactly the shipping engine version.
 const TimescaleImage = "timescale/timescaledb:2.28.1-pg17"
 
-// bronzeDDL is the minimal lightgate-owned bronze schema (D-15: lightgate is the
-// canonical bronze writer, so relay's own migrations do NOT create raw_ledgers).
+// bronzeDDL is the minimal lightgate-owned bronze schema. lightgate is the
+// canonical bronze writer, so relay's own migrations do NOT create raw_ledgers.
 // The harness creates it itself and seeds raw_ledgers with the fixed fixture
-// range; the relay's replay reads raw_meta straight from here (D-11 bronze-direct,
+// range; the relay's replay reads raw_meta straight from here (bronze-direct,
 // no NATS). raw_transactions/operations/contract_events exist (unconditionally
 // queried by the bundle reader) but stay empty for a state-only replay fixture.
 const bronzeDDL = `
@@ -96,7 +96,7 @@ type BronzeLedger struct {
 }
 
 // HarnessConfig is the single config knob for an I4 run — the bronze range stays
-// a config value so it can be re-pinned without a code change (plan VIII risk).
+// a config value so it can be re-pinned without a code change.
 type HarnessConfig struct {
 	Image             string
 	Replicas          int
@@ -117,8 +117,8 @@ type pgNode struct {
 
 // Harness owns the container lifecycle deterministically. Teardown removes every
 // container it created; it is never tied to an external session/tmux/compose
-// project — the SAME "lifecycle is intrinsic" property as D-17, which is exactly
-// why `go test` can invoke this harness directly.
+// project — the same "lifecycle is intrinsic" property the binary has, which is
+// exactly why `go test` can invoke this harness directly.
 type Harness struct {
 	cfg       HarnessConfig
 	reference *pgNode
@@ -293,7 +293,7 @@ func seedBronze(ctx context.Context, pool *pgxpool.Pool, bronze []BronzeLedger) 
 }
 
 // RunReference replays the fixed range into the reference gold DB. Calling it
-// twice is the D-08 idempotency leg: the second pass reprojects-with-sweep over
+// twice is the idempotency leg: the second pass reprojects-with-sweep over
 // the same range and must leave byte-identical gold.
 func (h *Harness) RunReference(ctx context.Context) error {
 	return h.runReplay(ctx, h.reference)
@@ -313,9 +313,9 @@ func (h *Harness) RunReplicas(ctx context.Context) error {
 // runReplay wires and runs the relay Service in mode:replay against one node,
 // in-process. This is the same composition root main.go uses; the harness invokes
 // it directly (no spawned binary, no session) — only possible because lifecycle is
-// intrinsic to the service (D-17). Replay uses reproject-with-sweep so the
+// intrinsic to the service. Replay uses reproject-with-sweep so the
 // idempotency/orphan-sweep coverage the absent middle tier would have given lands
-// here (D-08).
+// here.
 func (h *Harness) runReplay(ctx context.Context, node *pgNode) error {
 	cfg := h.relayConfig(node)
 	repo, err := db.New(ctx, cfg.Storage.Postgres)
@@ -352,8 +352,8 @@ func (h *Harness) runReplay(ctx context.Context, node *pgNode) error {
 	return svc.Run(runCtx)
 }
 
-// relayConfig builds the mode:replay config for one node. D-08: mode is a config
-// value, not a code fork — every node here is a stock relay told to replay a fixed
+// relayConfig builds the mode:replay config for one node. Mode is a config value,
+// not a code fork — every node here is a stock relay told to replay a fixed
 // range from its own bronze into its own gold, each shared-nothing (own DSN +
 // cursor name).
 func (h *Harness) relayConfig(node *pgNode) *config.RelayConfig {

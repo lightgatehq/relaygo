@@ -3,7 +3,7 @@ package i4
 import "testing"
 
 // These tests exercise the I4 comparison engine — the assertions that decide whether the
-// folded pipeline is deterministic and N-way consistent (D-08) — entirely in memory, with no
+// folded pipeline is deterministic and N-way consistent — entirely in memory, with no
 // Postgres or docker. The full TestI4_DeterminismAndConformance harness is operator/docker
 // gated and skips by default, so without these the byte-identical and union-equality criteria
 // have no automatic verification in `go test ./...`. Here we build goldSnapshot fingerprints
@@ -46,7 +46,7 @@ func baseFixtures() map[string]entityFixture {
 	}
 }
 
-// TestByteIdenticalPassesOnIdenticalGold is the reference-run-twice leg (D-08): two runs of the
+// TestByteIdenticalPassesOnIdenticalGold is the reference-run-twice leg: two runs of the
 // same range into the same gold DB must produce a byte-identical fingerprint.
 func TestByteIdenticalPassesOnIdenticalGold(t *testing.T) {
 	a := makeSnapshot(baseFixtures())
@@ -81,7 +81,7 @@ func TestByteIdenticalFailsOnEachKindOfDrift(t *testing.T) {
 	}
 }
 
-// TestUnionEqualsReferencePassesWhenAllReplicasAgree is the N-way leg (D-08): N shared-nothing
+// TestUnionEqualsReferencePassesWhenAllReplicasAgree is the N-way leg: N shared-nothing
 // replicas replaying the same range must each collapse to exactly the reference fingerprint.
 func TestUnionEqualsReferencePassesWhenAllReplicasAgree(t *testing.T) {
 	ref := makeSnapshot(baseFixtures())

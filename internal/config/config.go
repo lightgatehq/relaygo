@@ -104,7 +104,7 @@ type mainnetTOML struct {
 	Database struct {
 		URL string `toml:"url"`
 	} `toml:"database"`
-	// D-07: the captive_core acquisition surface (stellar_core_binary/config,
+	// The captive_core acquisition surface (stellar_core_binary/config,
 	// source_name, storage_path) is gone — the relay never acquires from a source;
 	// it reads bronze in both modes (the bootstrap that consumed it is deleted).
 	Start struct {
@@ -126,7 +126,7 @@ func loadTOML(data []byte, c *Config) error {
 	}
 
 	c.Pipeline = "lightgate-ingest-" + valueOrDefault(tc.Network.Name, "mainnet")
-	// D-07: no captive_core source wiring — the relay does not acquire ledgers.
+	// No captive_core source wiring — the relay does not acquire ledgers.
 	c.Source.Config = map[string]string{
 		"network":              tc.Network.Name,
 		"network_passphrase":   tc.Network.Passphrase,

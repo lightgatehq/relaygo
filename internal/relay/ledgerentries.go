@@ -12,17 +12,17 @@ import (
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
 
-// D-07: the pool-discovery GetLedgerEntries client + scval helpers used by the
-// one-shot PoolFactory enumeration (discovery.go / `discover-pools`). Relocated
-// here from the deleted cross-binary state-sync package: only the *state-fold*
-// decode moved to lidapters; this RPC read seam is pool-discovery, not
-// acquisition, and stays relay-side next to its sole consumer (EnumeratePools).
-// The relay never acquires/round-trips ledger STATE — that is the projector's job.
+// The pool-discovery GetLedgerEntries client + scval helpers used by the one-shot
+// PoolFactory enumeration (discovery.go / `discover-pools`). Relocated here from
+// the deleted cross-process state-sync package: only the *state-fold* decode moved
+// to lidapters; this RPC read seam is pool-discovery, not acquisition, and stays
+// relay-side next to its sole consumer (EnumeratePools). The relay never
+// acquires/round-trips ledger STATE — that is the projector's job.
 
 // LedgerEntriesClient is the read seam used to fetch ledger-pinned contract data.
 // It is satisfied both by the Stellar RPC client and by the captive-core-served
-// GetLedgerEntries endpoint (D-06): callers pass a ledger-pinned endpoint so
-// reads reflect the backfill window, not current network state.
+// GetLedgerEntries endpoint: callers pass a ledger-pinned endpoint so reads
+// reflect the backfill window, not current network state.
 type LedgerEntriesClient interface {
 	GetLedgerEntries(context.Context, protocol.GetLedgerEntriesRequest) (protocol.GetLedgerEntriesResponse, error)
 	Close() error

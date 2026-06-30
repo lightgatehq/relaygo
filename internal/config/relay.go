@@ -13,8 +13,8 @@ type RelayConfig struct {
 	Mode     string `yaml:"mode"`
 	Pipeline string `yaml:"pipeline"`
 	// NetworkPassphrase is the Stellar network passphrase the in-process projector
-	// (D-04) needs to decode bronze raw_meta into contract_data changes. Defaults
-	// to mainnet; set it for testnet runs and the I4 harness.
+	// needs to decode bronze raw_meta into contract_data changes. Defaults to
+	// mainnet; set it for testnet runs and the conformance harness.
 	NetworkPassphrase string              `yaml:"network_passphrase"`
 	Replay            RelayReplayConfig   `yaml:"replay"`
 	Storage           StorageConfig       `yaml:"storage"`

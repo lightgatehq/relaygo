@@ -11,17 +11,18 @@ import (
 	"time"
 )
 
-// TestI4_DeterminismAndConformance is invariant I4 (ADR-7, D-08): over a fixed
-// bronze range it (1) runs a reference relay in mode:replay TWICE into the same
-// gold DB and asserts byte-identical (the idempotency / ledger-seq-guard /
-// orphan-sweep leg folded in, no middle tier), (2) runs N shared-nothing replicas
-// and asserts union(replicas) == reference per entity (counts + decimal sums +
-// content hash), and (3) per D-10 asserts the reference gold equals the frozen
-// oracle on raw state (no derived valuation — deferred T2-8).
+// TestI4_DeterminismAndConformance is the determinism/conformance harness: over a
+// fixed bronze range it (1) runs a reference relay in mode:replay TWICE into the
+// same gold DB and asserts byte-identical (folding in the idempotency /
+// already-stored-guard / orphan-sweep checks, with no separate middle tier),
+// (2) runs N shared-nothing replicas and asserts union(replicas) == reference per
+// entity (counts + decimal sums + content hash), and (3) asserts the reference
+// gold equals the frozen oracle on raw state (no derived valuation — that is
+// deferred).
 //
 // The whole test is gated on docker + a bronze fixture and skips cleanly when
 // absent, so the default `go test ./...` / `make test` stay fast and DB-free; it
-// runs for real only when an operator provisions the env (no new CI — D-02).
+// runs for real only when an operator provisions the env (no new CI).
 func TestI4_DeterminismAndConformance(t *testing.T) {
 	settings := requireI4Harness(t)
 
@@ -51,7 +52,7 @@ func TestI4_DeterminismAndConformance(t *testing.T) {
 	}
 	t.Cleanup(h.Teardown)
 
-	// Leg 1 (D-08): reference run twice into the same gold DB -> byte-identical.
+	// Leg 1: reference run twice into the same gold DB -> byte-identical.
 	if err := h.RunReference(ctx); err != nil {
 		t.Fatalf("reference replay run 1: %v", err)
 	}
@@ -70,7 +71,7 @@ func TestI4_DeterminismAndConformance(t *testing.T) {
 		t.Fatalf("reference run-twice not byte-identical (idempotency/sweep leg): %v", err)
 	}
 
-	// Leg 2 (D-08/D-03): N replicas each replay the same range -> union == reference.
+	// Leg 2: N replicas each replay the same range -> union == reference.
 	if err := h.RunReplicas(ctx); err != nil {
 		t.Fatalf("replica replays: %v", err)
 	}
@@ -87,7 +88,7 @@ func TestI4_DeterminismAndConformance(t *testing.T) {
 		t.Fatalf("N-way union != reference: %v", err)
 	}
 
-	// Leg 3 (D-10): reference gold matches the frozen oracle raw state.
+	// Leg 3: reference gold matches the frozen oracle raw state.
 	if settings.determinismOnly {
 		t.Log("RELAY_I4_DETERMINISM_ONLY set: validated the D-08/D-03 determinism + " +
 			"union legs only; the D-10 oracle correctness leg needs the frozen oracle's " +
@@ -109,9 +110,9 @@ type i4Settings struct {
 
 // requireI4Harness gates the harness: it needs docker AND a bronze fixture. The
 // bronze fixture is operator-provided (a real testnet capture of the frozen
-// oracle's range — plan VIII keeps it a single config knob, RESEARCH tertiary), so
-// without it there is nothing to replay and the test skips cleanly rather than
-// fabricating data.
+// oracle's range, kept a single config knob so it can be re-pinned without a code
+// change), so without it there is nothing to replay and the test skips cleanly
+// rather than fabricating data.
 func requireI4Harness(t *testing.T) i4Settings {
 	t.Helper()
 	if os.Getenv("RELAY_I4_DOCKER") == "" {

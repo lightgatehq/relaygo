@@ -16,11 +16,9 @@ import (
 // ordering, the numeric value columns to sum, and whether the table is per-ledger
 // (so it is scoped to the replay range).
 //
-// This is the reimplementation of plane's captureCounts/equalCounts
-// (runtime/main.go:267,299), NOT an import — plane is being deleted, and its
-// primitive only did COUNT(*) over a single relay. D-08 requires strictly more:
-// equal counts can pass while rows differ, so each entity also carries a summed
-// aggregate (int64/decimal) and a content hash.
+// A plain COUNT(*) over a single relay is not enough: equal row counts can still
+// hide differing rows. So each entity also carries a summed aggregate
+// (int64/decimal) and a content hash, and the comparison runs across replicas.
 type goldEntity struct {
 	table        string
 	groupCols    []string
@@ -29,10 +27,10 @@ type goldEntity struct {
 	ledgerScoped bool
 }
 
-// defaultGoldEntities is the configurable set of gold entities I4 diffs:
+// defaultGoldEntities is the set of gold entities the harness diffs:
 // current-state positions/reserves and the per-ledger position_snapshots /
-// reserve_snapshots (the two tables the D-05 sweep manages). reserve_snapshots
-// carries b_rate/d_rate — exactly the rate accumulators D-10 pins.
+// reserve_snapshots (the two tables the orphan-sweep manages). reserve_snapshots
+// carries b_rate/d_rate — the per-reserve rate accumulators the oracle checks.
 func defaultGoldEntities() []goldEntity {
 	return []goldEntity{
 		{
@@ -99,7 +97,7 @@ func captureEntity(ctx context.Context, pool *pgxpool.Pool, e goldEntity, start,
 	}
 
 	// Leg (a)+(b): per-entity COUNT(*) and SUM() grouped by the entity key. Sums
-	// stay in Postgres numeric and are read as ::text — D-03: FP addition is
+	// stay in Postgres numeric and are read as ::text — floating-point addition is
 	// non-associative, so the aggregate never touches float; it is exact decimal.
 	groupSelect := strings.Join(e.groupCols, ", ")
 	sumSelect := make([]string, 0, len(e.valueCols))
@@ -142,9 +140,9 @@ func captureEntity(ctx context.Context, pool *pgxpool.Pool, e goldEntity, start,
 
 	// Leg (c): per-entity content hash. Select the full canonical row (group +
 	// order + value columns, every value ::text) ordered deterministically, bucket
-	// rows by entity, and hash each bucket. D-03: Go map iteration is randomized
-	// and the byte-identical/hash legs flap unless rows are ordered before
-	// serialization — so the ORDER BY here is load-bearing, not cosmetic.
+	// rows by entity, and hash each bucket. Go map iteration is randomized, so the
+	// byte-identical/hash legs would flap unless rows are ordered before
+	// serialization — the ORDER BY here is load-bearing, not cosmetic.
 	rowCols := append(append(append([]string{}, e.groupCols...), e.orderCols...), e.valueCols...)
 	textCols := make([]string, len(rowCols))
 	for i, c := range rowCols {
@@ -200,8 +198,8 @@ func sha256Hex(s string) string {
 }
 
 // computeDigest folds the three legs into one byte-identical roll-up over the
-// SORTED entity set (D-03: map order is randomized — sort the keys before hashing
-// or the digest is non-deterministic).
+// SORTED entity set: map order is randomized, so the keys must be sorted before
+// hashing or the digest is non-deterministic.
 func (s *goldSnapshot) computeDigest() string {
 	ids := s.entityIDs()
 	var b strings.Builder
@@ -242,10 +240,10 @@ func equalCounts(a, b map[string]int64) bool {
 	return true
 }
 
-// assertByteIdentical is the D-08 reference-twice leg: run R twice into the same
-// gold DB and assert the gold is byte-identical (counts AND summed aggregates AND
-// content hash AND the rolled-up digest all match). A divergence here is an
-// idempotency / ledger-seq-guard / orphan-sweep / determinism bug.
+// assertByteIdentical is the reference-twice leg: run the same range twice into
+// the same gold DB and assert the gold is byte-identical (counts AND summed
+// aggregates AND content hash AND the rolled-up digest all match). A divergence
+// here is an idempotency / already-stored-guard / orphan-sweep / determinism bug.
 func assertByteIdentical(a, b *goldSnapshot) error {
 	if !equalCounts(a.counts, b.counts) {
 		return fmt.Errorf("row counts diverged between runs: %s", firstCountDiff(a.counts, b.counts))
@@ -265,7 +263,7 @@ func assertByteIdentical(a, b *goldSnapshot) error {
 	return nil
 }
 
-// assertUnionEqualsReference is the D-08 N-way leg: union(test DBs) == reference.
+// assertUnionEqualsReference is the N-way leg: union(test DBs) == reference.
 // Each replica replays the same range independently; the SET union of their
 // per-entity signatures (count|sum|hash) must collapse to exactly the reference's
 // signature for every entity. If any replica diverges (or drops/adds an entity),
@@ -275,8 +273,8 @@ func assertUnionEqualsReference(testDBs []*goldSnapshot, ref *goldSnapshot) erro
 	if len(testDBs) == 0 {
 		return fmt.Errorf("no replica snapshots to union")
 	}
-	// D-03: iterate the entity set in sorted order so the first reported
-	// divergence is stable across runs (map order is randomized).
+	// Iterate the entity set in sorted order so the first reported divergence is
+	// stable across runs (map order is randomized).
 	ids := unionEntityIDs(append([]*goldSnapshot{ref}, testDBs...))
 	for _, id := range ids {
 		want := signature(ref, id)

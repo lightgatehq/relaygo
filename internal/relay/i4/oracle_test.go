@@ -5,12 +5,12 @@ import (
 	"testing"
 )
 
-// TestFrozenOracleParsesWithExpectedGrain pins the committed plan-IV ground-truth fixture
+// TestFrozenOracleParsesWithExpectedGrain pins the committed ground-truth fixture
 // (oracle_testnet_v2.json) as a DB-free contract: it must parse, carry the meta replay anchor,
 // and be keyed to relay's TypedUserPositions / Reserve grain (raw per-(pool,address,asset_id,
 // position_type) amounts + per-reserve b_rate/d_rate). The docker-gated I4 harness consumes this
 // fixture but skips by default, so this is the only automatic guard that the frozen oracle stays
-// loadable and correctly shaped for the correctness leg (D-10).
+// loadable and correctly shaped for the correctness leg.
 func TestFrozenOracleParsesWithExpectedGrain(t *testing.T) {
 	o, err := LoadOracle()
 	if err != nil {
@@ -49,11 +49,10 @@ func TestFrozenOracleParsesWithExpectedGrain(t *testing.T) {
 	}
 }
 
-// TestFrozenOracleExcludesDerivedValuation guards the D-10 grain boundary: the oracle's diffable
-// surface is raw state only. Health-factor / USD / borrow-limit are the deferred T2-8 valuation
-// layer that relay's core does not emit this sprint, so they must not leak into the fixture (a
-// re-pin that reintroduced them would make the correctness leg assert numbers the pipeline can't
-// produce). Mirrors the plan-IV Done-when grep.
+// TestFrozenOracleExcludesDerivedValuation guards the grain boundary: the oracle's diffable
+// surface is raw state only. Health-factor / USD / borrow-limit are the deferred valuation
+// layer that relay's core does not emit, so they must not leak into the fixture — a re-pin that
+// reintroduced them would make the correctness leg assert numbers the pipeline can't produce.
 func TestFrozenOracleExcludesDerivedValuation(t *testing.T) {
 	forbidden := regexp.MustCompile(`(?i)health_?factor|usd|borrow_?limit`)
 	if loc := forbidden.FindString(string(oracleFixture)); loc != "" {

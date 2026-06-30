@@ -16,7 +16,7 @@ import (
 // updateFixtures regenerates the committed close-meta golden fixture. Run once with
 // `go test ./internal/relay/state/ -run TestExtract_EvictionTTLRestore -update` to
 // rebuild testdata/eviction_ttl_restore_closemeta.json from the builders below; the
-// committed JSON is the frozen regression artifact (D-10) the normal test reads.
+// committed JSON is the frozen regression artifact the normal test reads.
 var updateFixtures = flag.Bool("update", false, "regenerate the close-meta golden fixture")
 
 const closeMetaFixturePath = "testdata/eviction_ttl_restore_closemeta.json"
@@ -41,7 +41,7 @@ type scenarioExpect struct {
 	LiveUntil  *uint32 `json:"live_until"`
 }
 
-// TestExtract_EvictionTTLRestore is the mandated D-09 gate: synthetic close-meta
+// TestExtract_EvictionTTLRestore is the mandated gate: synthetic close-meta
 // fixtures that explicitly carry an evicted key, a TTL expiry, and a RESTORE,
 // asserting the extracted liveness — zero DB, zero network. The evict case is the
 // regression for the latent bug (without the EvictedLedgerKeys() read the entry
@@ -148,7 +148,7 @@ func writeCloseMetaFixtures(t *testing.T) {
 }
 
 // buildCloseMetaScenarios constructs the three synthetic LedgerCloseMeta fixtures.
-// Expectations are the intended D-09 spec; the read-back test asserts extract
+// Expectations are the intended eviction/TTL spec; the read-back test asserts extract
 // matches them, so a regression in the fold fails here.
 func buildCloseMetaScenarios(t *testing.T) []closeMetaScenario {
 	t.Helper()
