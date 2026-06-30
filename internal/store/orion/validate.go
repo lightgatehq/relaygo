@@ -7,11 +7,16 @@ import (
 	"strings"
 )
 
-// goldSchemaColumns is the column-level gold contract: every gold table Orion
-// reads, listed with the columns its src/repo/*.rs SELECT. It is the 14-table
-// gold read-union — the 9 original read-model tables plus the read models the
-// freeze added: protocol_tvl_buckets, protocol_cursor_bindings,
-// transaction_decodes (create-empty) and the materialized reserve_snapshots.
+// goldSchemaColumns is the column-level gold contract: every gold object Orion
+// reads, listed with the columns its src/repo/*.rs SELECT.
+//
+// Current state for the three valued entities is served by the DISTINCT ON views
+// over the snapshot history — position_snapshots_current, reserve_snapshots_current
+// and position_summary_snapshots_current — not by plain current-state tables (those
+// were dropped once the relay began writing snapshots only). to_regclass and
+// information_schema.columns resolve views as well as tables, so the same
+// column-level check guards the view surface; the underlying *_snapshots tables are
+// also guarded so the views always have a backing.
 //
 // Column lists are derived from the consumer-owned SSOT
 // (orion.lightgate.xyz/docs/orion_schema.sql) and mirror relay's own migrations.
@@ -20,11 +25,11 @@ import (
 // PgProtocolsRepo and the oracle depend on; transaction_decodes carries the
 // ledger / succeeded / close_time Orion's transactions reader reads.
 var goldSchemaColumns = map[string][]string{
-	"positions": {
+	"position_snapshots_current": {
 		"address", "protocol", "contract", "asset_id", "position_type",
 		"share_amount", "asset_amount", "usd_value", "apy", "metadata", "ledger",
 	},
-	"position_summaries": {
+	"position_summary_snapshots_current": {
 		"address", "protocol", "health_factor", "net_apy", "borrow_limit_pct",
 		"borrow_cap_usd", "deposited_usd", "borrowed_usd", "effective_collateral_usd",
 		"effective_liability_usd", "net_apy_weight_usd", "liquidation_price",
@@ -65,7 +70,7 @@ var goldSchemaColumns = map[string][]string{
 		"protocol", "resolution", "bucket_start", "tvl_usd", "ledger", "source",
 		"partial", "metadata",
 	},
-	"reserves": {
+	"reserve_snapshots_current": {
 		"protocol", "contract", "asset_id", "total_supplied", "total_borrowed",
 		"utilization", "supply_apy", "borrow_apy", "supply_cap", "borrow_cap",
 		"c_factor", "l_factor", "oracle_contract", "reserve_config", "metadata",
@@ -76,6 +81,12 @@ var goldSchemaColumns = map[string][]string{
 		"total_borrowed", "utilization", "supply_apy", "borrow_apy", "supply_cap",
 		"borrow_cap", "c_factor", "l_factor", "b_rate", "d_rate", "oracle_contract",
 		"reserve_config", "metadata", "ledger",
+	},
+	"position_summary_snapshots": {
+		"observed_at", "address", "protocol", "deposited_usd", "borrowed_usd",
+		"effective_collateral_usd", "effective_liability_usd", "net_apy",
+		"net_apy_weight_usd", "health_factor", "borrow_limit_pct", "borrow_cap_usd",
+		"liquidation_price", "metadata", "ledger",
 	},
 	"transaction_decodes": {
 		"tx_hash", "ledger", "close_time", "succeeded", "protocols", "summary",

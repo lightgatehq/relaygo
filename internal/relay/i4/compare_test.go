@@ -2,6 +2,48 @@ package i4
 
 import "testing"
 
+// TestDefaultGoldEntitiesCoverPostCollapseSurface pins the comparator surface to the
+// post-collapse schema: current state is the three DISTINCT-ON views and history is
+// the three per-ledger snapshot tables (now including the per-account summary). It
+// also guards that no entity still names a dropped plain current-state table, which
+// would 500 the comparator against a migrated DB.
+func TestDefaultGoldEntitiesCoverPostCollapseSurface(t *testing.T) {
+	present := map[string]bool{}
+	for _, e := range defaultGoldEntities() {
+		present[e.table] = true
+	}
+
+	for _, want := range []string{
+		"position_snapshots_current",
+		"reserve_snapshots_current",
+		"position_summary_snapshots_current",
+		"position_snapshots",
+		"reserve_snapshots",
+		"position_summary_snapshots",
+	} {
+		if !present[want] {
+			t.Errorf("defaultGoldEntities is missing %q", want)
+		}
+	}
+
+	for _, dropped := range []string{"positions", "reserves", "position_summaries"} {
+		if present[dropped] {
+			t.Errorf("defaultGoldEntities still references the dropped plain table %q", dropped)
+		}
+	}
+
+	// The per-account summary is ledger-scoped exactly once (the history table) and
+	// served once as a current view; the view must not be range-filtered.
+	for _, e := range defaultGoldEntities() {
+		if e.table == "position_summary_snapshots_current" && e.ledgerScoped {
+			t.Error("the current summary view must not be ledger-scoped")
+		}
+		if e.table == "position_summary_snapshots" && !e.ledgerScoped {
+			t.Error("the summary snapshot history must be ledger-scoped to the replay range")
+		}
+	}
+}
+
 // These tests exercise the I4 comparison engine — the assertions that decide whether the
 // folded pipeline is deterministic and N-way consistent — entirely in memory, with no
 // Postgres or docker. The full TestI4_DeterminismAndConformance harness is operator/docker
