@@ -54,9 +54,8 @@ func applyTestMigrations(t *testing.T, pool *pgxpool.Pool) {
 func truncateGold(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	_, err := pool.Exec(context.Background(), `
-		TRUNCATE reserve_snapshots, reserves, position_snapshots, positions,
-			position_summary_snapshots, position_summaries, activities,
-			adapter_health, protocols, contracts, assets, cursors`)
+		TRUNCATE reserve_snapshots, position_snapshots, position_summary_snapshots,
+			activities, adapter_health, protocols, contracts, assets, cursors`)
 	if err != nil {
 		t.Fatalf("truncate gold: %v", err)
 	}

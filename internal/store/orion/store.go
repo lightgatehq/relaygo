@@ -110,28 +110,28 @@ func (s *Store) PersistLedger(
 		if err := upsertContracts(ctx, tx, write.Output.Contracts); err != nil {
 			return err
 		}
-		if err := upsertReservesAndAssets(ctx, tx, write.Protocol, write.Output.Reserves); err != nil {
+		// The asset registry is still a plain current-state table (it is not a
+		// valued snapshot entity); keep upserting it from the same []Reserve.
+		if err := upsertAssets(ctx, tx, write.Protocol, write.Output.Reserves); err != nil {
 			return err
 		}
-		// Append the per-ledger reserve_snapshots row from the same []Reserve
-		// already upserted into current-state reserves, in this same tx.
+		// The per-ledger reserve_snapshots row is now the SOLE gold write for
+		// reserves — current state is served by reserve_snapshots_current, so there
+		// is no plain reserves table to keep in sync.
 		if err := insertReserveSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.Reserves); err != nil {
 			return err
 		}
 		if err := insertActivities(ctx, tx, write.Protocol, write.Output.Activities); err != nil {
 			return err
 		}
-		if err := upsertPositions(ctx, tx, closeTime, write.Protocol, write.Output.Positions); err != nil {
-			return err
-		}
+		// position_snapshots is the sole gold write for positions; current state is
+		// the position_snapshots_current view over this history.
 		if err := insertPositionSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.Positions); err != nil {
 			return err
 		}
-		if err := upsertSummaries(ctx, tx, closeTime, write.Output.Summaries); err != nil {
-			return err
-		}
-		// Append the per-ledger position_summary_snapshots row (change-only) from
-		// the same []PositionSummary just upserted into current-state position_summaries.
+		// position_summary_snapshots (change-only) is the sole gold write for the
+		// per-account roll-up; current state is the position_summary_snapshots_current
+		// view over this history.
 		if err := insertPositionSummarySnapshots(ctx, tx, closeTime, write.Output.Summaries); err != nil {
 			return err
 		}
@@ -364,7 +364,11 @@ func upsertContracts(ctx context.Context, tx pgx.Tx, contracts []contractsv1.Con
 	return nil
 }
 
-func upsertReservesAndAssets(ctx context.Context, tx pgx.Tx, protocol string, reserves []contractsv1.Reserve) error {
+// upsertAssets maintains the asset registry (symbol/decimals/price) from the
+// per-ledger []Reserve. The registry is a plain current-state table, not a valued
+// snapshot entity, so it keeps its in-place upsert; the reserve economic state
+// itself is written only to reserve_snapshots (current served by the view).
+func upsertAssets(ctx context.Context, tx pgx.Tx, protocol string, reserves []contractsv1.Reserve) error {
 	for _, r := range reserves {
 		reserveMetadata := map[string]any{}
 		for k, v := range r.Metadata {
@@ -375,75 +379,42 @@ func upsertReservesAndAssets(ctx context.Context, tx pgx.Tx, protocol string, re
 			reserveMetadata["asset_decimals"] = nil
 			reserveMetadata["asset_decimals_unavailable"] = true
 		}
+		if !decimalsKnown {
+			continue
+		}
+		// These sanitize the shared reserve metadata the asset registry records —
+		// zeroed factors / a missing oracle contract become explicit "unavailable"
+		// flags in assets.metadata. Their numeric results fed the retired plain
+		// reserves table; only the metadata side effect is still needed here.
 		price := reserveOraclePrice(protocol, reserveMetadata, firstNonEmpty(r.Metadata["oracle_price_usd"], r.Metadata["oracle_price"]))
-		cFactor := reserveFactor(protocol, reserveMetadata, "c_factor", r.CFactor)
-		lFactor := reserveFactor(protocol, reserveMetadata, "l_factor", r.LFactor)
-		oracleContract := reserveOracleContract(protocol, reserveMetadata, r.OracleContract)
+		reserveFactor(protocol, reserveMetadata, "c_factor", r.CFactor)
+		reserveFactor(protocol, reserveMetadata, "l_factor", r.LFactor)
+		reserveOracleContract(protocol, reserveMetadata, r.OracleContract)
 		symbol := firstNonEmpty(r.Metadata["asset_symbol"], r.AssetID)
 		name := firstNonEmpty(r.Metadata["asset_name"], symbol)
 		priceSource := firstNonEmpty(r.Metadata["price_source"], "pool_oracle")
 		assetTags := parseTags(r.Metadata["asset_tags"])
-		reserveConfig := map[string]string{}
-		for _, key := range []string{"util_target", "max_util", "r_base", "r_one", "r_two", "r_three", "rate_modifier"} {
-			if value := r.Metadata[key]; value != "" {
-				reserveConfig[key] = value
-			}
-		}
-
-		if decimalsKnown {
-			_, err := tx.Exec(ctx, `
-				INSERT INTO assets (
-					contract_id, symbol, name, decimals, asset_type, issuer, tags,
-					price_usd, price_source, price_updated_at, price_ledger, metadata
-				) VALUES (
-					$1, $2, $3, $4, 'soroban', NULL, $5,
-					NULLIF($6,'')::numeric, CASE WHEN NULLIF($6,'') IS NULL THEN NULL ELSE $7::price_source END,
-					now(), $8, $9
-				)
-				ON CONFLICT (contract_id) DO UPDATE SET
-					symbol = EXCLUDED.symbol,
-					name = EXCLUDED.name,
-					decimals = EXCLUDED.decimals,
-					tags = EXCLUDED.tags,
-					price_usd = EXCLUDED.price_usd,
-					price_source = EXCLUDED.price_source,
-					price_updated_at = EXCLUDED.price_updated_at,
-					price_ledger = EXCLUDED.price_ledger,
-					metadata = EXCLUDED.metadata
-			`, r.AssetID, symbol, name, decimals, assetTags, price, priceSource, r.LedgerSeq, mapJSONAny(reserveMetadata))
-			if err != nil {
-				return err
-			}
-		}
 
 		_, err := tx.Exec(ctx, `
-			INSERT INTO reserves (
-				protocol, contract, asset_id, total_supplied, total_borrowed,
-				utilization, supply_apy, borrow_apy, supply_cap, borrow_cap,
-				c_factor, l_factor, oracle_contract, reserve_config, metadata, ledger, updated_at
+			INSERT INTO assets (
+				contract_id, symbol, name, decimals, asset_type, issuer, tags,
+				price_usd, price_source, price_updated_at, price_ledger, metadata
 			) VALUES (
-				$1, $2, $3, NULLIF($4,'')::numeric, NULLIF($5,'')::numeric,
-				NULLIF($6,'')::numeric, NULLIF($7,'')::numeric, NULLIF($8,'')::numeric,
-				NULLIF($9,'')::numeric, NULLIF($10,'')::numeric,
-				NULLIF($11,'')::numeric, NULLIF($12,'')::numeric, NULLIF($13,''),
-				$14, $15, $16, now()
+				$1, $2, $3, $4, 'soroban', NULL, $5,
+				NULLIF($6,'')::numeric, CASE WHEN NULLIF($6,'') IS NULL THEN NULL ELSE $7::price_source END,
+				now(), $8, $9
 			)
-			ON CONFLICT (protocol, contract, asset_id) DO UPDATE SET
-				total_supplied = EXCLUDED.total_supplied,
-				total_borrowed = EXCLUDED.total_borrowed,
-				utilization = EXCLUDED.utilization,
-				supply_apy = EXCLUDED.supply_apy,
-				borrow_apy = EXCLUDED.borrow_apy,
-				supply_cap = EXCLUDED.supply_cap,
-				borrow_cap = EXCLUDED.borrow_cap,
-				c_factor = EXCLUDED.c_factor,
-				l_factor = EXCLUDED.l_factor,
-				oracle_contract = EXCLUDED.oracle_contract,
-				reserve_config = EXCLUDED.reserve_config,
-				metadata = EXCLUDED.metadata,
-				ledger = EXCLUDED.ledger,
-				updated_at = now()
-		`, protocol, r.ContractID, r.AssetID, r.TotalSupplied, r.TotalBorrowed, r.Utilization, r.SupplyAPY, r.BorrowAPY, r.SupplyCap, r.BorrowCap, cFactor, lFactor, oracleContract, mapJSON(reserveConfig), mapJSONAny(reserveMetadata), r.LedgerSeq)
+			ON CONFLICT (contract_id) DO UPDATE SET
+				symbol = EXCLUDED.symbol,
+				name = EXCLUDED.name,
+				decimals = EXCLUDED.decimals,
+				tags = EXCLUDED.tags,
+				price_usd = EXCLUDED.price_usd,
+				price_source = EXCLUDED.price_source,
+				price_updated_at = EXCLUDED.price_updated_at,
+				price_ledger = EXCLUDED.price_ledger,
+				metadata = EXCLUDED.metadata
+		`, r.AssetID, symbol, name, decimals, assetTags, price, priceSource, r.LedgerSeq, mapJSONAny(reserveMetadata))
 		if err != nil {
 			return err
 		}
@@ -486,48 +457,6 @@ func insertActivities(ctx context.Context, tx pgx.Tx, protocol string, activitie
 		if err != nil {
 			return err
 		}
-	}
-	return nil
-}
-
-func upsertPositions(ctx context.Context, tx pgx.Tx, closeTime time.Time, protocol string, positions []contractsv1.Position) error {
-	for _, p := range positions {
-		meta := map[string]any{}
-		for k, v := range p.Metadata {
-			meta[k] = v
-		}
-		if len(p.Q4WEntries) > 0 {
-			entries := make([]map[string]any, 0, len(p.Q4WEntries))
-			for _, entry := range p.Q4WEntries {
-				entries = append(entries, map[string]any{
-					"amount":    entry.Amount,
-					"unlock_at": entry.UnlockAt.UTC().Format(time.RFC3339),
-				})
-			}
-			meta["q4w_entries"] = entries
-		}
-		sanitizeBlendPositionMetadata(protocol, meta)
-		_, err := tx.Exec(ctx, `
-			INSERT INTO positions (
-				address, protocol, contract, asset_id, position_type, share_amount,
-				asset_amount, usd_value, apy, metadata, ledger, updated_at
-			) VALUES (
-				$1, $2, $3, $4, $5::position_type, COALESCE(NULLIF($6,''), '0')::numeric,
-				COALESCE(NULLIF($7,''), '0')::numeric, NULLIF($8,'')::numeric, NULLIF($9,'')::numeric, $10, $11, now()
-			)
-			ON CONFLICT (address, protocol, contract, asset_id, position_type) DO UPDATE SET
-				share_amount = EXCLUDED.share_amount,
-				asset_amount = EXCLUDED.asset_amount,
-				usd_value = EXCLUDED.usd_value,
-				apy = EXCLUDED.apy,
-				metadata = EXCLUDED.metadata,
-				ledger = EXCLUDED.ledger,
-				updated_at = EXCLUDED.updated_at
-		`, p.Address, protocol, p.ContractID, p.AssetID, normalizePositionType(string(p.PositionType)), p.ShareAmount, p.AssetAmount, p.USDValue, p.APY, mapJSONAny(meta), p.LedgerSeq)
-		if err != nil {
-			return err
-		}
-		_ = closeTime
 	}
 	return nil
 }
@@ -627,41 +556,6 @@ func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time
 		if err != nil {
 			return err
 		}
-	}
-	return nil
-}
-
-func upsertSummaries(ctx context.Context, tx pgx.Tx, closeTime time.Time, summaries []contractsv1.PositionSummary) error {
-	for _, s := range summaries {
-		_, err := tx.Exec(ctx, `
-			INSERT INTO position_summaries (
-				address, protocol, health_factor, net_apy, borrow_limit_pct, borrow_cap_usd,
-				deposited_usd, borrowed_usd, effective_collateral_usd, effective_liability_usd,
-				net_apy_weight_usd, liquidation_price, metadata, ledger, updated_at
-			) VALUES (
-				$1, $2, NULLIF($3,'')::numeric, COALESCE(NULLIF($4,''), '0')::numeric, NULLIF($5,'')::numeric, NULLIF($6,'')::numeric,
-				COALESCE(NULLIF($7,''), '0')::numeric, COALESCE(NULLIF($8,''), '0')::numeric, COALESCE(NULLIF($9,''), '0')::numeric, COALESCE(NULLIF($10,''), '0')::numeric,
-				COALESCE(NULLIF($11,''), '0')::numeric, NULLIF($12,'')::numeric, $13, $14, now()
-			)
-			ON CONFLICT (address, protocol) DO UPDATE SET
-				health_factor = EXCLUDED.health_factor,
-				net_apy = EXCLUDED.net_apy,
-				borrow_limit_pct = EXCLUDED.borrow_limit_pct,
-				borrow_cap_usd = EXCLUDED.borrow_cap_usd,
-				deposited_usd = EXCLUDED.deposited_usd,
-				borrowed_usd = EXCLUDED.borrowed_usd,
-				effective_collateral_usd = EXCLUDED.effective_collateral_usd,
-				effective_liability_usd = EXCLUDED.effective_liability_usd,
-				net_apy_weight_usd = EXCLUDED.net_apy_weight_usd,
-				liquidation_price = EXCLUDED.liquidation_price,
-				metadata = EXCLUDED.metadata,
-				ledger = EXCLUDED.ledger,
-				updated_at = EXCLUDED.updated_at
-		`, s.Address, s.Protocol, s.HealthFactor, s.NetAPY, s.BorrowLimitPct, s.BorrowCapUSD, s.DepositedUSD, s.BorrowedUSD, s.EffectiveCollateralUSD, s.EffectiveLiabilityUSD, s.NetAPYWeightUSD, s.LiquidationPrice, mapJSONAny(summaryMetadataMap(s.Metadata, s.StructuredMetadata)), s.LedgerSeq)
-		if err != nil {
-			return err
-		}
-		_ = closeTime
 	}
 	return nil
 }

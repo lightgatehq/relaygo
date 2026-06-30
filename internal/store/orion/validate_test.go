@@ -50,6 +50,28 @@ func TestValidateGoldSchemaCatchesDroppedColumn(t *testing.T) {
 	}
 }
 
+// TestGoldSchemaColumnsServesCurrentAsViews proves the cutover at the guard level:
+// current state for the three valued entities is guarded as the *_current views,
+// and the dropped plain current-state tables are no longer in the contract. DB-free.
+func TestGoldSchemaColumnsServesCurrentAsViews(t *testing.T) {
+	t.Parallel()
+
+	for _, view := range []string{
+		"position_snapshots_current",
+		"reserve_snapshots_current",
+		"position_summary_snapshots_current",
+	} {
+		if _, ok := goldSchemaColumns[view]; !ok {
+			t.Errorf("gold guard must serve current state via the %q view", view)
+		}
+	}
+	for _, dropped := range []string{"positions", "reserves", "position_summaries"} {
+		if _, ok := goldSchemaColumns[dropped]; ok {
+			t.Errorf("gold guard still lists dropped plain current table %q", dropped)
+		}
+	}
+}
+
 // TestGoldSchemaColumnsCoversPositionSummarySnapshots proves the column-level
 // gold guard now includes the new per-account snapshot table, so a migrated DB
 // missing it (or any of its economic columns) is caught as drift. DB-free.
