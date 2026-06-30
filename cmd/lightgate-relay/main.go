@@ -64,13 +64,26 @@ func runRelay(args []string) {
 	}
 	defer repo.Close()
 
-	registry, err := relay.NewRegistry(cfg.Registry, repo.Pool())
+	registry, err := relay.NewRegistry(cfg.Registry, repo.Pool(), cfg.NetworkPassphrase)
 	if err != nil {
 		slog.Error("create relay registry", "error", err)
 		os.Exit(1)
 	}
 	router := relay.NewRouter(registry)
-	store := orion.New(repo.Pool())
+
+	// D-06/D-07: select the gold write-mode once, here at the composition root.
+	// Replay reprojects a bronze range, so it overwrites gold AND fires the D-05
+	// scoped orphan-sweep (reproject-with-sweep); live tails forward and keeps the
+	// constructive ledger-seq guard. Downstream PersistLedger is mode-agnostic.
+	writeMode := orion.WriteConstructive
+	if cfg.Mode == "replay" {
+		writeMode = orion.WriteReprojectWithSweep
+	}
+	store, err := orion.NewWriter(orion.WriterConfig{Pool: repo.Pool(), Mode: writeMode})
+	if err != nil {
+		slog.Error("create gold writer", "error", err)
+		os.Exit(1)
+	}
 
 	promReg := prometheus.NewRegistry()
 	metrics := observability.NewRelayMetrics(promReg)

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/ThreeDotsLabs/watermill"
@@ -17,7 +16,6 @@ import (
 	"github.com/orion/lightgate-relay/internal/db"
 	"github.com/orion/lightgate-relay/internal/observability"
 	"github.com/orion/lightgate-relay/internal/outbox"
-	"github.com/orion/lightgate-relay/internal/relay/state"
 	"github.com/orion/lightgate-relay/internal/store/orion"
 )
 
@@ -97,22 +95,11 @@ func (s *Service) runReplay(ctx context.Context) error {
 		s.Logger.Info("replay range already complete", "start", startLedger, "end", endLedger)
 		return nil
 	}
-	effectiveEndLedger, ready, checkpoint, err := s.capReplayEndLedgerToBlendState(ctx, startLedger, endLedger)
-	if err != nil {
-		return err
-	}
-	if !ready {
-		s.Logger.Warn("replay waiting for blend state coverage", "start_ledger", startLedger, "end_ledger", endLedger, "state_checkpoint", checkpoint)
-		s.Health.Update(func(h *observability.HealthState) {
-			h.SourcePhase = "waiting_for_blend_state_coverage"
-			h.LastUpdatedAt = time.Now().UTC()
-		})
-		return nil
-	}
-	if effectiveEndLedger < endLedger {
-		s.Logger.Warn("capping replay to blend state coverage", "requested_end_ledger", endLedger, "effective_end_ledger", effectiveEndLedger, "state_checkpoint", checkpoint)
-		endLedger = effectiveEndLedger
-	}
+	// D-06: replay's blend-state-coverage cap is gone; one projection path, mode =
+	// parameter. The cross-binary checkpoint race (the old replay coverage cap)
+	// disappears once state is built in-process from bronze raw_meta — replay just
+	// reads the bronze range and folds it, no waiting on a separate state-sync
+	// pipeline's checkpoint.
 
 	current := startLedger
 	s.Health.Update(func(h *observability.HealthState) {
@@ -135,10 +122,6 @@ func (s *Service) runReplay(ctx context.Context) error {
 		}
 		for _, bundle := range bundles {
 			if err := s.processBundle(ctx, bundle); err != nil {
-				if state.IsCoverageUnavailable(err) {
-					s.Logger.Warn("replay waiting for blend state coverage", "ledger", bundle.LedgerSeq, "error", err)
-					return nil
-				}
 				return err
 			}
 			current = bundle.LedgerSeq + 1
@@ -215,19 +198,8 @@ func (s *Service) runLive(ctx context.Context) error {
 				continue
 			}
 			if err := s.processBundle(ctx, bundle); err != nil {
-				if state.IsCoverageUnavailable(err) {
-					s.Logger.Warn("blend state coverage not ready for live bundle", "ledger", env.LedgerSeq, "error", err)
-					s.Health.Update(func(h *observability.HealthState) {
-						h.SourcePhase = "waiting_for_blend_state_coverage"
-						h.LastUpdatedAt = time.Now().UTC()
-					})
-					if !sleepOrDone(ctx, liveCoverageRetryDelay(s.Config.Queue.AckWait)) {
-						return nil
-					}
-				} else {
-					s.Metrics.QueueConsumeError.Inc()
-					s.Logger.Error("process live bundle", "ledger", env.LedgerSeq, "error", err)
-				}
+				s.Metrics.QueueConsumeError.Inc()
+				s.Logger.Error("process live bundle", "ledger", env.LedgerSeq, "error", err)
 				msg.Nack()
 				continue
 			}
@@ -241,8 +213,24 @@ func (s *Service) runLive(ctx context.Context) error {
 func (s *Service) processBundle(ctx context.Context, bundle *db.RawLedgerBundle) error {
 	routed := s.Router.RouteRawContractEvents(bundle)
 	writes := make([]orion.AdapterLedgerWrite, 0, len(routed.ByAdapter))
-	if err := s.requireBlendStateCoverage(ctx, bundle.LedgerSeq, routed); err != nil {
-		return err
+
+	// D-04: state is now built in-process from bronze raw_meta — no DB round-trip,
+	// no checkpoint gate. Fold THIS ledger into every registered adapter's typed
+	// state, threading the accumulator prior->next (D-20). The fold runs for every
+	// adapter on every ledger (independent of whether the adapter has routed events
+	// this ledger) so the D-09 eviction/TTL liveness fold and cross-ledger state
+	// stay correct; Transform below then reads the freshly-advanced state.
+	for _, reg := range s.Registry.All() {
+		if reg.Projector == nil || len(bundle.RawMeta) == 0 {
+			continue
+		}
+		next, projErr := reg.Projector.Project(reg.priorState, bundle.RawMeta, bundle.LedgerSeq)
+		if projErr != nil {
+			s.Metrics.AdapterFailures.WithLabelValues(reg.AdapterID).Inc()
+			_ = s.Store.MarkAdapterFailure(ctx, reg.AdapterID, "v1", reg.ContractsTracked(), bundle.LedgerSeq, fmt.Errorf("project state: %w", projErr))
+			return fmt.Errorf("project state %s ledger %d: %w", reg.AdapterID, bundle.LedgerSeq, projErr)
+		}
+		reg.priorState = next
 	}
 
 	for adapterID, events := range routed.ByAdapter {
@@ -250,16 +238,7 @@ func (s *Service) processBundle(ctx context.Context, bundle *db.RawLedgerBundle)
 		if !ok {
 			continue
 		}
-		var stateSnapshot *contractsv1.LedgerState
-		if reg.BlendState != nil {
-			var stateErr error
-			stateSnapshot, stateErr = reg.BlendState.ReadLedgerStateForEvents(ctx, bundle.LedgerSeq, events)
-			if stateErr != nil {
-				s.Metrics.AdapterFailures.WithLabelValues(adapterID).Inc()
-				_ = s.Store.MarkAdapterFailure(ctx, adapterID, "v1", reg.ContractsTracked(), bundle.LedgerSeq, fmt.Errorf("read ledger state: %w", stateErr))
-				return fmt.Errorf("read state %s ledger %d: %w", adapterID, bundle.LedgerSeq, stateErr)
-			}
-		}
+		stateSnapshot := reg.priorState
 		output, err := reg.Adapter.Transform(contractsv1.TransformInput{
 			LedgerSeq: bundle.LedgerSeq,
 			CloseTime: bundle.CloseTime,
@@ -380,93 +359,4 @@ func (s *Service) cursorStart(ctx context.Context) (int64, bool, error) {
 		return 0, false, nil
 	}
 	return *ledger, true, nil
-}
-
-func (s *Service) blendStateCoverageGateEnabled() bool {
-	if s == nil || s.Config == nil {
-		return false
-	}
-	blend := s.Config.Registry.Blend
-	return blend.Enabled && blend.StateSource == "db" && strings.TrimSpace(blend.StateSyncPipeline) != ""
-}
-
-func (s *Service) blendStateCheckpoint(ctx context.Context) (int64, error) {
-	var checkpoint int64
-	err := s.Repo.Pool().QueryRow(ctx, `
-		SELECT COALESCE((SELECT last_ledger
-		FROM relay_blend_state_sync_checkpoints
-		WHERE pipeline = $1), 0)
-	`, s.Config.Registry.Blend.StateSyncPipeline).Scan(&checkpoint)
-	if err != nil {
-		return 0, fmt.Errorf("read blend state checkpoint %s: %w", s.Config.Registry.Blend.StateSyncPipeline, err)
-	}
-	return checkpoint, nil
-}
-
-func (s *Service) requireBlendStateCoverage(ctx context.Context, ledgerSeq int64, routed *RoutedLedger) error {
-	if !s.blendStateCoverageGateEnabled() {
-		return nil
-	}
-	adapterID := s.Config.Registry.Blend.AdapterID
-	if adapterID == "" {
-		adapterID = "blend"
-	}
-	if len(routed.ByAdapter[adapterID]) == 0 {
-		return nil
-	}
-	checkpoint, err := s.blendStateCheckpoint(ctx)
-	if err != nil {
-		return err
-	}
-	if checkpoint < ledgerSeq {
-		return &state.CoverageUnavailableError{
-			Table:     "relay_blend_state_sync_checkpoints",
-			LedgerSeq: ledgerSeq,
-		}
-	}
-	return nil
-}
-
-func (s *Service) capReplayEndLedgerToBlendState(ctx context.Context, startLedger, endLedger int64) (int64, bool, int64, error) {
-	if !s.blendStateCoverageGateEnabled() {
-		return endLedger, true, 0, nil
-	}
-	checkpoint, err := s.blendStateCheckpoint(ctx)
-	if err != nil {
-		return endLedger, false, 0, err
-	}
-	effectiveEnd, ready := capReplayEndLedgerForCoverage(startLedger, endLedger, checkpoint)
-	return effectiveEnd, ready, checkpoint, nil
-}
-
-func capReplayEndLedgerForCoverage(startLedger, endLedger, checkpoint int64) (int64, bool) {
-	if checkpoint < startLedger {
-		return endLedger, false
-	}
-	if checkpoint < endLedger {
-		return checkpoint, true
-	}
-	return endLedger, true
-}
-
-func liveCoverageRetryDelay(ackWait time.Duration) time.Duration {
-	delay := 2 * time.Second
-	if ackWait > 0 && ackWait/2 < delay {
-		delay = ackWait / 2
-	}
-	if delay <= 0 {
-		return time.Second
-	}
-	return delay
-}
-
-func sleepOrDone(ctx context.Context, delay time.Duration) bool {
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
 }

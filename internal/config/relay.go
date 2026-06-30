@@ -10,14 +10,18 @@ import (
 )
 
 type RelayConfig struct {
-	Mode          string              `yaml:"mode"`
-	Pipeline      string              `yaml:"pipeline"`
-	Replay        RelayReplayConfig   `yaml:"replay"`
-	Storage       StorageConfig       `yaml:"storage"`
-	Queue         RelayQueueConfig    `yaml:"queue"`
-	Registry      RelayRegistryConfig `yaml:"registry"`
-	Cursor        RelayCursorConfig   `yaml:"cursor"`
-	Observability ObservabilityConfig `yaml:"observability"`
+	Mode     string `yaml:"mode"`
+	Pipeline string `yaml:"pipeline"`
+	// NetworkPassphrase is the Stellar network passphrase the in-process projector
+	// (D-04) needs to decode bronze raw_meta into contract_data changes. Defaults
+	// to mainnet; set it for testnet runs and the I4 harness.
+	NetworkPassphrase string              `yaml:"network_passphrase"`
+	Replay            RelayReplayConfig   `yaml:"replay"`
+	Storage           StorageConfig       `yaml:"storage"`
+	Queue             RelayQueueConfig    `yaml:"queue"`
+	Registry          RelayRegistryConfig `yaml:"registry"`
+	Cursor            RelayCursorConfig   `yaml:"cursor"`
+	Observability     ObservabilityConfig `yaml:"observability"`
 }
 
 type RelayReplayConfig struct {
@@ -87,6 +91,11 @@ func applyRelayDefaults(cfg *RelayConfig) {
 	}
 	if cfg.Pipeline == "" {
 		cfg.Pipeline = "lightgate-relay"
+	}
+	if strings.TrimSpace(cfg.NetworkPassphrase) == "" {
+		// Default to Stellar mainnet; the relay backfills mainnet bronze. Testnet
+		// runs / the I4 harness override via network_passphrase.
+		cfg.NetworkPassphrase = "Public Global Stellar Network ; September 2015"
 	}
 	if cfg.Replay.BatchSize <= 0 {
 		cfg.Replay.BatchSize = 250

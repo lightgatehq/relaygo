@@ -10,10 +10,15 @@ import (
 )
 
 type RawLedgerBundle struct {
-	LedgerSeq      int64
-	LedgerHash     string
-	CloseTime      time.Time
-	SourceName     string
+	LedgerSeq  int64
+	LedgerHash string
+	CloseTime  time.Time
+	SourceName string
+	// RawMeta is the ledger's full close-meta XDR (bronze `raw_ledgers.raw_meta`,
+	// written by lightgate ingest). D-04/D-11: the in-process projector folds this
+	// directly into typed state, replacing the deleted blendstate.ListRawLedgerMeta
+	// DB round-trip — relay reads bronze in both modes, NATS only triggers.
+	RawMeta        []byte
 	Transactions   []models.RawTransaction
 	Operations     []models.RawOperation
 	ContractEvents []models.RawContractEvent
@@ -56,7 +61,7 @@ func (r *Repository) ListRawLedgerBundlesWithOptions(ctx context.Context, fromLe
 		limit = 1000
 	}
 	query := `
-		SELECT ledger_seq, ledger_hash, close_time, source_name
+		SELECT ledger_seq, ledger_hash, close_time, source_name, raw_meta
 		FROM raw_ledgers
 		WHERE ledger_seq >= $1
 	`
@@ -82,7 +87,7 @@ func (r *Repository) ListRawLedgerBundlesWithOptions(ctx context.Context, fromLe
 			Operations:     make([]models.RawOperation, 0, 64),
 			ContractEvents: make([]models.RawContractEvent, 0, 64),
 		}
-		if err := rows.Scan(&b.LedgerSeq, &b.LedgerHash, &b.CloseTime, &b.SourceName); err != nil {
+		if err := rows.Scan(&b.LedgerSeq, &b.LedgerHash, &b.CloseTime, &b.SourceName, &b.RawMeta); err != nil {
 			return nil, err
 		}
 		out = append(out, b)

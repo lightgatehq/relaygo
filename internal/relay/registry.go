@@ -30,8 +30,16 @@ type AdapterRegistration struct {
 	ContractResolver        *BlendContractResolver
 	V2WasmHashes            map[string]struct{}
 	Adapter                 ProtocolAdapter
-	BlendState              state.BlendStateReader
-	FactoryContract         map[string]struct{}
+	// Projector is the relay-owned, protocol-agnostic state core (D-04) that folds
+	// each ledger's bronze raw_meta into typed state via the injected adapter's
+	// DecodeState. It replaces the retired cross-binary DB round-trip state reader.
+	Projector *state.Projector
+	// priorState threads the projector's accumulator prior->next across ledgers
+	// (D-20). It lives on the edge (the registration), NOT on the pure projector,
+	// and is advanced once per ledger in processBundle. Single-goroutine per
+	// Service.Run, so no locking is required.
+	priorState      *contractsv1.LedgerState
+	FactoryContract map[string]struct{}
 }
 
 type Registry struct {
@@ -39,7 +47,7 @@ type Registry struct {
 	all         []*AdapterRegistration
 }
 
-func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool) (*Registry, error) {
+func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPassphrase string) (*Registry, error) {
 	r := &Registry{
 		byAdapterID: map[string]*AdapterRegistration{},
 		all:         make([]*AdapterRegistration, 0, 1),
@@ -69,16 +77,20 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool) (*Registry,
 			return nil, fmt.Errorf("create blend adapter: %w", err)
 		}
 
-		var stateReader state.BlendStateReader = state.NoopBlendStateReader{}
-		switch cfg.Blend.StateSource {
-		case "db":
-			stateReader = state.NewBlendSnapshotStateReader(pool, cfg.Blend.StateCacheTTL, cfg.Blend.StateSyncPipeline)
-		case "fixture_db":
-			stateReader = state.NewBlendFixtureStateReader(pool, cfg.Blend.StateCacheTTL)
-		case "none":
-		default:
-			return nil, fmt.Errorf("unsupported blend state source: %s", cfg.Blend.StateSource)
+		// D-04/D-18: seed the adapter's owned-contract set from the configured
+		// pools so the in-process projector's OwnsContract filter folds their
+		// contract_data. Ownership is adapter-side (D-18); the relay's projector
+		// edge feeds discovered pools — here, the config-time set.
+		for contractID := range contractIDs {
+			adapter.RegisterContracts(contractID)
 		}
+
+		// D-04/D-20: build the relay-owned projector around the injected adapter.
+		// The projector is the pure state core; it replaces the cross-binary
+		// blend-state DB round-trip reader entirely — state is now folded
+		// in-process from bronze raw_meta, so the cfg.Blend.StateSource reader path
+		// (db / fixture_db / snapshot) is gone.
+		projector := state.NewProjector(adapter, networkPassphrase)
 
 		reg := &AdapterRegistration{
 			ProtocolID:              cfg.Blend.ProtocolID,
@@ -93,7 +105,7 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool) (*Registry,
 			ContractResolver:        NewBlendContractResolver(pool, contractIDs, cfg.Blend.DiscoveryRefreshInterval),
 			V2WasmHashes:            v2Hashes,
 			Adapter:                 adapter,
-			BlendState:              stateReader,
+			Projector:               projector,
 			FactoryContract:         map[string]struct{}{},
 		}
 		// Seed the factory-discovery set from the configured Blend contracts.
