@@ -2,7 +2,13 @@ package i4
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/shopspring/decimal"
 	"github.com/stellar/go-stellar-sdk/xdr"
@@ -166,6 +172,84 @@ func withinTol(t *testing.T, expected, actual string, tol decimal.Decimal) bool 
 		t.Fatalf("invalid actual decimal %q: %v", actual, err)
 	}
 	return !exp.Sub(got).Abs().GreaterThan(tol)
+}
+
+// TestWriteSyntheticBronzeArtifact writes the committed fixture as a side effect
+// of assembling it, so the data file stays in lockstep with the assembler.
+func TestWriteSyntheticBronzeArtifact(t *testing.T) {
+	out := filepath.Clean(syntheticOutPath)
+	if _, err := AssembleSyntheticBronze(oracleLayoutPath, groundTruthPath, out); err != nil {
+		t.Fatalf("write synthetic bronze artifact: %v", err)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("read written artifact: %v", err)
+	}
+	var entries []syntheticBronzeEntry
+	if err := json.Unmarshal(b, &entries); err != nil {
+		t.Fatalf("written artifact is not a bronze array: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("expected one bronze entry, got %d", len(entries))
+	}
+	if entries[0].LedgerSeq != syntheticLedgerSeq {
+		t.Fatalf("artifact ledger seq = %d, want %d", entries[0].LedgerSeq, syntheticLedgerSeq)
+	}
+	if entries[0].RawMetaB64 == "" {
+		t.Fatal("artifact raw_meta_b64 is empty")
+	}
+}
+
+// TestSynthBronzeSeedsIntoTimescale confirms the committed fixture loads through
+// the harness seed path: it stands up a migrated Postgres, runs seedBronze, and
+// checks the row landed in raw_ledgers with its raw_meta intact. Docker-gated so
+// the default test run stays DB-free.
+func TestSynthBronzeSeedsIntoTimescale(t *testing.T) {
+	if os.Getenv("RELAY_I4_DOCKER") == "" {
+		t.Skip("RELAY_I4_DOCKER not set; skipping the docker seed check")
+	}
+	if !dockerAvailable() {
+		t.Skip("docker not available; skipping the seed check")
+	}
+
+	bronze, ok := loadBronzeFixture(t, syntheticOutPath)
+	if !ok || len(bronze) != 1 {
+		t.Fatalf("could not load committed fixture %s", syntheticOutPath)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	node, err := startNode(ctx, TimescaleImage, 0)
+	if node != nil {
+		t.Cleanup(func() {
+			if node.admin != nil {
+				node.admin.Close()
+			}
+			_ = exec.Command("docker", "rm", "-f", node.name).Run()
+		})
+	}
+	if err != nil {
+		t.Fatalf("start timescale node: %v", err)
+	}
+	if err := prepareNode(ctx, node, bronze); err != nil {
+		t.Fatalf("prepare node (ddl + migrations + seed): %v", err)
+	}
+
+	var seq int64
+	var rawLen int
+	if err := node.admin.QueryRow(ctx,
+		`SELECT ledger_seq, octet_length(raw_meta) FROM raw_ledgers WHERE ledger_seq = $1`,
+		int64(syntheticLedgerSeq)).Scan(&seq, &rawLen); err != nil {
+		t.Fatalf("query seeded raw_ledgers row: %v", err)
+	}
+	if seq != syntheticLedgerSeq {
+		t.Fatalf("seeded ledger_seq = %d, want %d", seq, syntheticLedgerSeq)
+	}
+	if rawLen == 0 {
+		t.Fatal("seeded raw_meta is empty")
+	}
+	t.Logf("seedBronze loaded ledger %d with %d bytes of raw_meta", seq, rawLen)
 }
 
 func decodeKey(keyXDR string) (xdr.ScVal, bool) {
