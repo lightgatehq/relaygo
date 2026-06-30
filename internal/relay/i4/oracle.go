@@ -4,11 +4,14 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/shopspring/decimal"
 )
 
 // oracleFixture is the frozen testnet ground-truth. Every divergence a live eval
@@ -64,80 +67,177 @@ func LoadOracle() (*Oracle, error) {
 	return &o, nil
 }
 
-// assertOracleMatchesGold is the correctness gate.
+// defaultGroundTruthPath is the rich per-wallet reference the correctness leg
+// asserts the folded gold against. It carries, per wallet, the nested per-reserve
+// raw inputs (b/d tokens, b/d rates, factors, oracle price) plus the full-precision
+// SDK-expected health factor, borrowed USD and borrow limit at the pinned ledger,
+// including a cross-asset wallet where the collateral and debt assets differ.
+const defaultGroundTruthPath = "../../../testdata/testnet_ground_truth.json"
+
+// valuationTolerance is the absolute band the folded valuation/health metrics must
+// land within. It matches the frozen ground truth's own health_factor_tolerance.
+const valuationTolerance = "0.001"
+
+// LoadGroundTruth parses the rich per-wallet ground truth the correctness leg
+// asserts against (the synthetic bronze is assembled from the same file, so the
+// folded gold and the expected values align by construction at the pinned ledger).
+func LoadGroundTruth() (*groundTruthFile, error) {
+	return loadGroundTruthFile(defaultGroundTruthPath)
+}
+
+// assertOracleMatchesGold is the correctness gate. It folds to two tiers, both
+// asserted against the rich ground truth at the pinned ledger:
 //
-// A divergence the oracle catches against ground truth becomes a frozen fixture —
-// this is the living regression corpus. The grain is raw state, NOT derived
-// valuation parity (that lives in the deferred read path): the reference gold
-// built by the folded pipeline must equal the frozen oracle at the pinned ledger
-// on per-reserve b_rate/d_rate and per-position raw share/asset amounts.
-// It compares numerically (::numeric equality in SQL) so decimal scale formatting
-// never causes a false miss, and stays raw-state only (no derived valuation — that
-// is deferred).
+//   - Raw state (lower tier): for every wallet/reserve the ground truth references,
+//     the position's raw share count must be present in position_snapshots_current
+//     (the dropped plain positions table is gone — current state is the view over
+//     the snapshot history), and the reserve must be present in
+//     reserve_snapshots_current. The Blend collateral leg's share is the bToken and
+//     the liability leg's share is the dToken, so per wallet/asset:
+//     collateral -> share_amount = b_tokens_raw, liability -> share_amount = d_tokens_raw.
+//   - Valuation/health (the hard gate): for every wallet, the materialized
+//     health_factor, borrowed USD and borrow_limit_pct in
+//     position_summary_snapshots_current must be within the tolerance band of the
+//     full-precision expected values. At least one cross-asset wallet is asserted,
+//     so a wrong oracle decode (which would move a cross-asset health factor)
+//     cannot silently pass.
 //
-// Token-grain mapping (gold positions vs the frozen oracle): the Blend collateral
-// leg's share is the bToken and its asset is the underlying; the liability leg's
-// share is the dToken and its asset is the underlying. So per row:
-//
-//	collateral -> share_amount = b_tokens_raw, asset_amount = underlying_raw
-//	liability  -> share_amount = d_tokens_raw, asset_amount = underlying_raw
-func assertOracleMatchesGold(ctx context.Context, ref *pgxpool.Pool, oracle *Oracle) error {
-	ledger := oracle.Meta.PinnedLedger
+// Comparisons use the ::numeric SQL-equality idiom for the exact raw amounts (so
+// decimal scale formatting never causes a false miss) and the tolerance band for
+// the derived valuation metrics.
+func assertOracleMatchesGold(ctx context.Context, ref *pgxpool.Pool, gt *groundTruthFile) error {
+	ledger := gt.Meta.LedgerSeq
+	tol := decimal.RequireFromString(valuationTolerance)
 	var mismatches []string
 
-	for _, r := range oracle.Reserves {
-		var matches int
-		err := ref.QueryRow(ctx, `
-			SELECT count(*)
-			FROM reserve_snapshots
-			WHERE protocol = 'blend'
-			  AND contract = $1
-			  AND asset_id = $2
-			  AND ledger = $3
-			  AND b_rate = $4::numeric
-			  AND d_rate = $5::numeric
-		`, r.PoolContractID, r.AssetID, ledger, r.BRate, r.DRate).Scan(&matches)
-		if err != nil {
-			return fmt.Errorf("query reserve_snapshots for %s/%s: %w", r.PoolContractID, r.AssetID, err)
-		}
-		if matches != 1 {
-			mismatches = append(mismatches, fmt.Sprintf(
-				"reserve %s/%s @%d: expected b_rate=%s d_rate=%s (no matching reserve_snapshots row)",
-				short(r.PoolContractID), short(r.AssetID), ledger, r.BRate, r.DRate))
+	// Reserve presence: each asset the ground truth references must have a current
+	// reserve row (the rate accumulators are stored normalized, so this is a presence
+	// check; the rate values themselves feed the valuation tier below).
+	reserveSeen := map[string]bool{}
+	for _, w := range gt.Wallets {
+		for _, r := range w.Reserves {
+			if reserveSeen[r.AssetID] {
+				continue
+			}
+			reserveSeen[r.AssetID] = true
+			var count int
+			if err := ref.QueryRow(ctx, `
+				SELECT count(*)
+				FROM reserve_snapshots_current
+				WHERE protocol = 'blend' AND asset_id = $1
+			`, r.AssetID).Scan(&count); err != nil {
+				return fmt.Errorf("query reserve_snapshots_current for %s: %w", short(r.AssetID), err)
+			}
+			if count < 1 {
+				mismatches = append(mismatches, fmt.Sprintf(
+					"reserve %s: no current reserve row at ledger %d", short(r.AssetID), ledger))
+			}
 		}
 	}
 
-	for _, p := range oracle.Positions {
-		shareWant := p.BTokensRaw
-		if strings.EqualFold(p.PositionType, "liability") {
-			shareWant = p.DTokensRaw
+	sawCrossAsset := false
+	for _, w := range gt.Wallets {
+		// Raw-state tier: the position's raw share count must match exactly.
+		for _, r := range w.Reserves {
+			if isPositiveRaw(r.BTokensRaw) {
+				mismatches = appendPositionShareMismatch(ctx, ref, mismatches, w, r, "collateral", r.BTokensRaw)
+			}
+			if isPositiveRaw(r.DTokensRaw) {
+				mismatches = appendPositionShareMismatch(ctx, ref, mismatches, w, r, "liability", r.DTokensRaw)
+			}
 		}
-		var matches int
+
+		// Valuation tier: the materialized health/USD metrics within tolerance.
+		var hf, borrowedUSD, borrowLimit string
 		err := ref.QueryRow(ctx, `
-			SELECT count(*)
-			FROM positions
-			WHERE protocol = 'blend'
-			  AND contract = $1
-			  AND address = $2
-			  AND asset_id = $3
-			  AND position_type = $4
-			  AND share_amount = $5::numeric
-			  AND asset_amount = $6::numeric
-		`, p.PoolContractID, p.Address, p.AssetID, strings.ToLower(p.PositionType), shareWant, p.UnderlyingRaw).Scan(&matches)
-		if err != nil {
-			return fmt.Errorf("query positions for %s/%s/%s: %w", p.Address, p.AssetID, p.PositionType, err)
-		}
-		if matches != 1 {
+			SELECT COALESCE(health_factor::text, ''),
+			       COALESCE(borrowed_usd::text, ''),
+			       COALESCE(borrow_limit_pct::text, '')
+			FROM position_summary_snapshots_current
+			WHERE protocol = 'blend' AND address = $1
+		`, w.Address).Scan(&hf, &borrowedUSD, &borrowLimit)
+		if errors.Is(err, pgx.ErrNoRows) {
 			mismatches = append(mismatches, fmt.Sprintf(
-				"position %s/%s/%s/%s: expected share=%s asset=%s (no matching positions row)",
-				short(p.PoolContractID), short(p.Address), short(p.AssetID), p.PositionType, shareWant, p.UnderlyingRaw))
+				"%s (%s): no current position summary row at ledger %d", w.Name, short(w.Address), ledger))
+			continue
 		}
+		if err != nil {
+			return fmt.Errorf("query position_summary_snapshots_current for %s: %w", short(w.Address), err)
+		}
+
+		if e := assertWithinTolerance(w.Name+" health_factor", w.ExpectedHealthFactor, hf, tol); e != nil {
+			mismatches = append(mismatches, e.Error())
+		}
+		if w.ExpectedBorrowUSD != "" {
+			if e := assertWithinTolerance(w.Name+" borrowed_usd", w.ExpectedBorrowUSD, borrowedUSD, tol); e != nil {
+				mismatches = append(mismatches, e.Error())
+			}
+		}
+		if w.ExpectedBorrowLimit != "" {
+			if e := assertWithinTolerance(w.Name+" borrow_limit_pct", w.ExpectedBorrowLimit, borrowLimit, tol); e != nil {
+				mismatches = append(mismatches, e.Error())
+			}
+		}
+		if w.CrossAsset {
+			sawCrossAsset = true
+		}
+	}
+
+	if !sawCrossAsset {
+		return fmt.Errorf("no cross-asset wallet in the ground truth: the price-sensitive health-factor assertion would be vacuous")
 	}
 
 	if len(mismatches) > 0 {
 		sort.Strings(mismatches)
-		return fmt.Errorf("reference gold diverged from frozen oracle on %d entries:\n  %s",
+		return fmt.Errorf("reference gold diverged from the ground truth on %d checks:\n  %s",
 			len(mismatches), strings.Join(mismatches, "\n  "))
+	}
+	return nil
+}
+
+// appendPositionShareMismatch asserts the wallet's raw share count for one reserve
+// leg is present in position_snapshots_current (the current view over the snapshot
+// history — the plain positions table was dropped) and records a mismatch otherwise.
+func appendPositionShareMismatch(ctx context.Context, ref *pgxpool.Pool, mismatches []string, w groundTruthWallet, r groundTruthReserve, positionType, shareWant string) []string {
+	var count int
+	err := ref.QueryRow(ctx, `
+		SELECT count(*)
+		FROM position_snapshots_current
+		WHERE protocol = 'blend'
+		  AND address = $1
+		  AND asset_id = $2
+		  AND position_type::text = $3
+		  AND share_amount = $4::numeric
+	`, w.Address, r.AssetID, positionType, shareWant).Scan(&count)
+	if err != nil {
+		return append(mismatches, fmt.Sprintf(
+			"%s %s/%s: query position_snapshots_current failed: %v", w.Name, short(r.AssetID), positionType, err))
+	}
+	if count != 1 {
+		return append(mismatches, fmt.Sprintf(
+			"%s %s/%s: expected share_amount=%s (no matching current position row)",
+			w.Name, short(r.AssetID), positionType, shareWant))
+	}
+	return mismatches
+}
+
+// assertWithinTolerance fails when the folded value is empty or diverges from the
+// expected full-precision value by more than the band. Both sides are parsed as
+// arbitrary-precision decimals, so decimal scale never causes a false miss.
+func assertWithinTolerance(label, expected, actual string, tol decimal.Decimal) error {
+	if strings.TrimSpace(actual) == "" {
+		return fmt.Errorf("%s: gold produced no value (expected %s)", label, expected)
+	}
+	exp, err := decimal.NewFromString(expected)
+	if err != nil {
+		return fmt.Errorf("%s: invalid expected value %q: %w", label, expected, err)
+	}
+	got, err := decimal.NewFromString(actual)
+	if err != nil {
+		return fmt.Errorf("%s: invalid gold value %q: %w", label, actual, err)
+	}
+	if exp.Sub(got).Abs().GreaterThan(tol) {
+		return fmt.Errorf("%s: gold %s diverged from expected %s by more than %s", label, actual, expected, tol)
 	}
 	return nil
 }

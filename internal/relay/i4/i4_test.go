@@ -90,13 +90,16 @@ func TestI4_DeterminismAndConformance(t *testing.T) {
 
 	// Leg 3: reference gold matches the frozen oracle raw state.
 	if settings.determinismOnly {
-		t.Log("RELAY_I4_DETERMINISM_ONLY set: validated the D-08/D-03 determinism + " +
-			"union legs only; the D-10 oracle correctness leg needs the frozen oracle's " +
-			"own bronze range and is skipped")
+		t.Log("RELAY_I4_DETERMINISM_ONLY set: validated the determinism + union legs " +
+			"only; the correctness leg folds the bronze fixture to gold and is skipped")
 		return
 	}
-	if err := assertOracleMatchesGold(ctx, h.ReferencePool(), oracle); err != nil {
-		t.Fatalf("reference gold diverged from frozen oracle (D-10): %v", err)
+	gt, err := LoadGroundTruth()
+	if err != nil {
+		t.Fatalf("load ground truth: %v", err)
+	}
+	if err := assertOracleMatchesGold(ctx, h.ReferencePool(), gt); err != nil {
+		t.Fatalf("reference gold diverged from the ground truth: %v", err)
 	}
 }
 
