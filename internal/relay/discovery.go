@@ -6,7 +6,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/orion/lightgate-relay/internal/blendstate"
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
 
@@ -22,18 +21,18 @@ import (
 // a map keyed by pool address (with a truthy value). Both layouts are decoded
 // here. A missing or empty factory entry yields an empty slice plus a wrapped
 // error so callers can distinguish "no pools" from a successful read.
-func EnumeratePools(ctx context.Context, client blendstate.LedgerEntriesClient, factoryContractID string) ([]string, error) {
+func EnumeratePools(ctx context.Context, client LedgerEntriesClient, factoryContractID string) ([]string, error) {
 	factoryContractID = strings.TrimSpace(factoryContractID)
 	if factoryContractID == "" {
 		return nil, fmt.Errorf("enumerate pools: factory contract id is required")
 	}
 
-	key, err := blendstate.ContractInstanceLedgerKey(factoryContractID)
+	key, err := contractInstanceLedgerKey(factoryContractID)
 	if err != nil {
 		return nil, fmt.Errorf("enumerate pools: build factory instance key for %s: %w", factoryContractID, err)
 	}
 
-	entries, err := blendstate.FetchContractDataValues(ctx, client, []string{key})
+	entries, err := fetchContractDataValues(ctx, client, []string{key})
 	if err != nil {
 		return nil, fmt.Errorf("enumerate pools: read factory %s instance storage: %w", factoryContractID, err)
 	}
@@ -41,7 +40,7 @@ func EnumeratePools(ctx context.Context, client blendstate.LedgerEntriesClient, 
 		return nil, fmt.Errorf("enumerate pools: factory %s instance entry missing or empty", factoryContractID)
 	}
 
-	storage, ok := blendstate.ContractInstanceStorage(entries[0].Value)
+	storage, ok := contractInstanceStorage(entries[0].Value)
 	if !ok {
 		return nil, fmt.Errorf("enumerate pools: factory %s entry is not a contract instance with storage", factoryContractID)
 	}
@@ -72,15 +71,15 @@ func poolsFromInstanceStorage(storage xdr.ScMap) []string {
 
 	for _, entry := range storage {
 		// Layout 1: key is a pool address (the is-pool registry map).
-		if addr, ok := blendstate.ScValAddress(entry.Key); ok {
+		if addr, ok := scValAddress(entry.Key); ok {
 			add(addr)
 			continue
 		}
 
 		// Layout 2: value is a vec of pool addresses.
-		if items, ok := blendstate.ScValVec(entry.Val); ok {
+		if items, ok := scValVec(entry.Val); ok {
 			for _, item := range items {
-				if addr, ok := blendstate.ScValAddress(item); ok {
+				if addr, ok := scValAddress(item); ok {
 					add(addr)
 				}
 			}
@@ -88,7 +87,7 @@ func poolsFromInstanceStorage(storage xdr.ScMap) []string {
 		}
 
 		// Layout 3: value is a single pool address.
-		if addr, ok := blendstate.ScValAddress(entry.Val); ok {
+		if addr, ok := scValAddress(entry.Val); ok {
 			add(addr)
 		}
 	}

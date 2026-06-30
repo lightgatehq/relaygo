@@ -104,12 +104,9 @@ type mainnetTOML struct {
 	Database struct {
 		URL string `toml:"url"`
 	} `toml:"database"`
-	CaptiveCore struct {
-		StellarCoreBinary string `toml:"stellar_core_binary"`
-		StellarCoreConfig string `toml:"stellar_core_config"`
-		SourceName        string `toml:"source_name"`
-		StoragePath       string `toml:"storage_path"`
-	} `toml:"captive_core"`
+	// D-07: the captive_core acquisition surface (stellar_core_binary/config,
+	// source_name, storage_path) is gone — the relay never acquires from a source;
+	// it reads bronze in both modes (the bootstrap that consumed it is deleted).
 	Start struct {
 		Mode        string `toml:"mode"`
 		StartLedger int64  `toml:"start_ledger"`
@@ -129,16 +126,12 @@ func loadTOML(data []byte, c *Config) error {
 	}
 
 	c.Pipeline = "lightgate-ingest-" + valueOrDefault(tc.Network.Name, "mainnet")
-	c.Source.Type = "captive_core"
+	// D-07: no captive_core source wiring — the relay does not acquire ledgers.
 	c.Source.Config = map[string]string{
 		"network":              tc.Network.Name,
 		"network_passphrase":   tc.Network.Passphrase,
 		"rpc_url":              tc.Network.RPCURL,
 		"history_archive_urls": strings.Join(tc.Network.HistoryArchiveURLs, ","),
-		"stellar_core_binary":  tc.CaptiveCore.StellarCoreBinary,
-		"stellar_core_config":  tc.CaptiveCore.StellarCoreConfig,
-		"source_name":          tc.CaptiveCore.SourceName,
-		"storage_path":         tc.CaptiveCore.StoragePath,
 		"start_ledger":         strconv.FormatInt(tc.Start.StartLedger, 10),
 		"end_ledger":           strconv.FormatInt(tc.Start.EndLedger, 10),
 		"start_mode":           tc.Start.Mode,

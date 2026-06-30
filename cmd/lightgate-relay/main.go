@@ -13,7 +13,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/orion/lightgate-relay/internal/blendstate"
 	"github.com/orion/lightgate-relay/internal/buildinfo"
 	"github.com/orion/lightgate-relay/internal/config"
 	"github.com/orion/lightgate-relay/internal/db"
@@ -154,7 +153,7 @@ func runDiscoverPools(args []string) {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	client := blendstate.NewLedgerEntriesClient(endpoint)
+	client := relay.NewLedgerEntriesClient(endpoint)
 	defer client.Close()
 
 	discovered := map[string]struct{}{}

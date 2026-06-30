@@ -16,8 +16,8 @@ type RawLedgerBundle struct {
 	SourceName string
 	// RawMeta is the ledger's full close-meta XDR (bronze `raw_ledgers.raw_meta`,
 	// written by lightgate ingest). D-04/D-11: the in-process projector folds this
-	// directly into typed state, replacing the deleted blendstate.ListRawLedgerMeta
-	// DB round-trip — relay reads bronze in both modes, NATS only triggers.
+	// directly into typed state, replacing the deleted cross-binary state-sync DB
+	// round-trip — relay reads bronze in both modes, NATS only triggers.
 	RawMeta        []byte
 	Transactions   []models.RawTransaction
 	Operations     []models.RawOperation

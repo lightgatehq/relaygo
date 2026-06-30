@@ -4,7 +4,6 @@ GO ?= go
 
 build:
 	$(GO) build -o bin/lightgate-relay ./cmd/lightgate-relay
-	$(GO) build -o bin/lightgate-blend-state-sync ./cmd/lightgate-blend-state-sync
 
 # Dev run: relay in the mode set by relay.yaml (replay). Source ~/orion/dev.env first.
 run:
