@@ -461,6 +461,20 @@ func insertActivities(ctx context.Context, tx pgx.Tx, protocol string, activitie
 	return nil
 }
 
+// insertPositionSnapshots appends the per-ledger position_snapshots row that now
+// backs the position_snapshots_current view — it is the sole gold write for
+// positions. time is the ledger close time (out of the identity key) so the append
+// stays deterministic = f(ledger_range, code_version) with no time.Now() dependency.
+//
+// The writer is change-only: a position gets a new row at this ledger only when its
+// economic state (share/asset amount, usd value, apy) differs from the position's
+// latest snapshot at an EARLIER ledger. time and metadata are excluded from the
+// comparison (close time / audit, not state), so a position whose value has not
+// moved stops accumulating a redundant row every ledger — keeping the DISTINCT ON
+// current view fast and bounding growth now that retention is relaxed. A same-ledger
+// reprojection overwrites in place via ON CONFLICT; a row a later fold no longer
+// produces is removed by the scoped orphan-sweep, which only touches the swept
+// ledger, so a pre-range snapshot the current view still resolves stays intact.
 func insertPositionSnapshots(ctx context.Context, tx pgx.Tx, closeTime time.Time, protocol string, positions []contractsv1.Position) error {
 	for _, p := range positions {
 		meta := map[string]any{}
@@ -481,9 +495,22 @@ func insertPositionSnapshots(ctx context.Context, tx pgx.Tx, closeTime time.Time
 			INSERT INTO position_snapshots (
 				time, address, protocol, contract, asset_id, position_type,
 				share_amount, asset_amount, usd_value, apy, ledger, metadata
-			) VALUES (
+			)
+			SELECT
 				$1, $2, $3, $4, $5, $6::position_type,
 				NULLIF($7,'')::numeric, NULLIF($8,'')::numeric, NULLIF($9,'')::numeric, NULLIF($10,'')::numeric, $11, $12
+			WHERE NOT EXISTS (
+				SELECT 1 FROM (
+					SELECT * FROM position_snapshots
+					WHERE address = $2 AND protocol = $3 AND contract = $4 AND asset_id = $5
+					  AND position_type = $6::position_type AND ledger < $11
+					ORDER BY ledger DESC
+					LIMIT 1
+				) prev
+				WHERE prev.share_amount IS NOT DISTINCT FROM NULLIF($7,'')::numeric
+				  AND prev.asset_amount IS NOT DISTINCT FROM NULLIF($8,'')::numeric
+				  AND prev.usd_value    IS NOT DISTINCT FROM NULLIF($9,'')::numeric
+				  AND prev.apy          IS NOT DISTINCT FROM NULLIF($10,'')::numeric
 			)
 			ON CONFLICT (time, ledger, address, protocol, contract, asset_id, position_type) DO UPDATE SET
 				share_amount = EXCLUDED.share_amount,
@@ -499,15 +526,27 @@ func insertPositionSnapshots(ctx context.Context, tx pgx.Tx, closeTime time.Time
 	return nil
 }
 
-// insertReserveSnapshots is the reserve twin of insertPositionSnapshots: from the
-// same []Reserve already upserted into current-state reserves, it appends one row
-// per reserve to the per-ledger reserve_snapshots table keyed
-// (protocol, contract, asset_id, ledger).
+// insertReserveSnapshots is the reserve twin of insertPositionSnapshots: it appends
+// one row per reserve to the per-ledger reserve_snapshots table keyed
+// (protocol, contract, asset_id, ledger), which now backs the
+// reserve_snapshots_current view — it is the sole gold write for reserves.
 //
 // reserve_snapshots is the second per-ledger gold table the orphan-sweep manages.
 // observed_at is the ledger close time (out of the key) so the append stays
 // deterministic = f(ledger_range, code_version) with no time.Now() dependency.
 // b_rate/d_rate come from reserve metadata (the rate-accumulator columns) when present.
+//
+// The writer is change-only: a reserve gets a new row at this ledger only when its
+// economic state differs from the reserve's latest snapshot at an EARLIER ledger.
+// The comparison covers the economic columns (supplied/borrowed, utilization, the
+// APYs/caps, the factors, the b_rate/d_rate accumulators, oracle contract and rate
+// config) and excludes observed_at and metadata (close time / audit, not state), so
+// a reserve whose state has not moved stops accumulating a redundant row every
+// ledger — keeping the DISTINCT ON current view fast and bounding growth now that
+// retention is relaxed. A same-ledger reprojection overwrites in place via ON
+// CONFLICT; a row a later fold no longer produces is removed by the scoped
+// orphan-sweep, which only touches the swept ledger, so a pre-range snapshot the
+// current view still resolves stays intact.
 func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, protocol string, reserves []contractsv1.Reserve) error {
 	for _, r := range reserves {
 		meta := map[string]any{}
@@ -525,13 +564,34 @@ func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time
 				observed_at, protocol, contract, asset_id, total_supplied, total_borrowed,
 				utilization, supply_apy, borrow_apy, supply_cap, borrow_cap,
 				c_factor, l_factor, b_rate, d_rate, oracle_contract, reserve_config, metadata, ledger
-			) VALUES (
+			)
+			SELECT
 				$1, $2, $3, $4, NULLIF($5,'')::numeric, NULLIF($6,'')::numeric,
 				NULLIF($7,'')::numeric, NULLIF($8,'')::numeric, NULLIF($9,'')::numeric,
 				NULLIF($10,'')::numeric, NULLIF($11,'')::numeric,
 				NULLIF($12,'')::numeric, NULLIF($13,'')::numeric,
 				NULLIF($14,'')::numeric, NULLIF($15,'')::numeric, NULLIF($16,''),
 				$17, $18, $19
+			WHERE NOT EXISTS (
+				SELECT 1 FROM (
+					SELECT * FROM reserve_snapshots
+					WHERE protocol = $2 AND contract = $3 AND asset_id = $4 AND ledger < $19
+					ORDER BY ledger DESC
+					LIMIT 1
+				) prev
+				WHERE prev.total_supplied  IS NOT DISTINCT FROM NULLIF($5,'')::numeric
+				  AND prev.total_borrowed  IS NOT DISTINCT FROM NULLIF($6,'')::numeric
+				  AND prev.utilization     IS NOT DISTINCT FROM NULLIF($7,'')::numeric
+				  AND prev.supply_apy      IS NOT DISTINCT FROM NULLIF($8,'')::numeric
+				  AND prev.borrow_apy      IS NOT DISTINCT FROM NULLIF($9,'')::numeric
+				  AND prev.supply_cap      IS NOT DISTINCT FROM NULLIF($10,'')::numeric
+				  AND prev.borrow_cap      IS NOT DISTINCT FROM NULLIF($11,'')::numeric
+				  AND prev.c_factor        IS NOT DISTINCT FROM NULLIF($12,'')::numeric
+				  AND prev.l_factor        IS NOT DISTINCT FROM NULLIF($13,'')::numeric
+				  AND prev.b_rate          IS NOT DISTINCT FROM NULLIF($14,'')::numeric
+				  AND prev.d_rate          IS NOT DISTINCT FROM NULLIF($15,'')::numeric
+				  AND prev.oracle_contract IS NOT DISTINCT FROM NULLIF($16,'')
+				  AND prev.reserve_config  IS NOT DISTINCT FROM $17::jsonb
 			)
 			ON CONFLICT (protocol, contract, asset_id, ledger) DO UPDATE SET
 				observed_at = EXCLUDED.observed_at,

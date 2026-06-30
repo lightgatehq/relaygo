@@ -312,6 +312,175 @@ func TestSweepOrphansReprojectVsConstructive(t *testing.T) {
 	}
 }
 
+// TestPersistLedgerPositionReserveSnapshotChangeOnly proves the position and
+// reserve snapshot writers are change-only: a key gets a per-ledger row only when
+// its economic state changes. An unchanged key at a later ledger writes NO new row,
+// re-folding a ledger (changed or not) is byte-identical (no extra rows), and a
+// changed key writes a new row whose latest snapshot carries the new value. time /
+// observed_at (which move every ledger) are excluded from the change decision.
+func TestPersistLedgerPositionReserveSnapshotChangeOnly(t *testing.T) {
+	pool := newTestPool(t)
+	store := New(pool)
+	ctx := context.Background()
+
+	writeAt := func(ledger int64, share, supplied string) AdapterLedgerWrite {
+		return AdapterLedgerWrite{
+			AdapterID: "blend",
+			Protocol:  "blend",
+			Output: &contractsv1.TransformOutput{
+				Reserves: []contractsv1.Reserve{{
+					Protocol: "blend", ContractID: "CPOOL", AssetID: "CASSET",
+					TotalSupplied: supplied, TotalBorrowed: "250", LedgerSeq: ledger,
+				}},
+				Positions: []contractsv1.Position{{
+					Address: "GUSER", Protocol: "blend", ContractID: "CPOOL", AssetID: "CASSET",
+					PositionType: "supply", ShareAmount: share, AssetAmount: share, LedgerSeq: ledger,
+				}},
+			},
+		}
+	}
+	counts := func() (pos, res int) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM position_snapshots WHERE address='GUSER' AND protocol='blend'`).Scan(&pos); err != nil {
+			t.Fatalf("count position snapshots: %v", err)
+		}
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM reserve_snapshots WHERE contract='CPOOL' AND asset_id='CASSET'`).Scan(&res); err != nil {
+			t.Fatalf("count reserve snapshots: %v", err)
+		}
+		return pos, res
+	}
+
+	const l1, l2, l3 = int64(62987000), int64(62987100), int64(62987200)
+	t1 := time.Unix(1_700_010_000, 0).UTC()
+	t2 := time.Unix(1_700_020_000, 0).UTC()
+	t3 := time.Unix(1_700_030_000, 0).UTC()
+
+	// First ledger: both keys are born, so their first state is emitted.
+	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", l1, t1, []AdapterLedgerWrite{writeAt(l1, "10", "1000")}, nil); err != nil {
+		t.Fatalf("persist l1: %v", err)
+	}
+	if pos, res := counts(); pos != 1 || res != 1 {
+		t.Fatalf("after first ledger expected 1 position + 1 reserve snapshot, got pos=%d res=%d", pos, res)
+	}
+
+	// Later ledger, identical economic state (only close time moved): no new row.
+	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", l2, t2, []AdapterLedgerWrite{writeAt(l2, "10", "1000")}, nil); err != nil {
+		t.Fatalf("persist l2: %v", err)
+	}
+	if pos, res := counts(); pos != 1 || res != 1 {
+		t.Fatalf("unchanged keys at a later ledger must not write new rows, got pos=%d res=%d", pos, res)
+	}
+
+	// Re-folding the same unchanged ledger is byte-identical (no extra rows).
+	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", l2, t2, []AdapterLedgerWrite{writeAt(l2, "10", "1000")}, nil); err != nil {
+		t.Fatalf("re-persist l2: %v", err)
+	}
+	if pos, res := counts(); pos != 1 || res != 1 {
+		t.Fatalf("re-folding an unchanged ledger must stay byte-identical, got pos=%d res=%d", pos, res)
+	}
+
+	// Later ledger, changed amounts: a new row is emitted for each key.
+	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", l3, t3, []AdapterLedgerWrite{writeAt(l3, "20", "2000")}, nil); err != nil {
+		t.Fatalf("persist l3: %v", err)
+	}
+	if pos, res := counts(); pos != 2 || res != 2 {
+		t.Fatalf("changed keys must write new rows, expected pos=2 res=2, got pos=%d res=%d", pos, res)
+	}
+
+	// Re-folding the changed ledger is idempotent (overwrites in place, no 3rd row).
+	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", l3, t3, []AdapterLedgerWrite{writeAt(l3, "20", "2000")}, nil); err != nil {
+		t.Fatalf("re-persist l3: %v", err)
+	}
+	if pos, res := counts(); pos != 2 || res != 2 {
+		t.Fatalf("re-folding a changed ledger must stay byte-identical, got pos=%d res=%d", pos, res)
+	}
+
+	var posShare, resSupplied string
+	var posLedger, resLedger int64
+	if err := pool.QueryRow(ctx, `SELECT ledger, share_amount::text FROM position_snapshots WHERE address='GUSER' ORDER BY ledger DESC LIMIT 1`).Scan(&posLedger, &posShare); err != nil {
+		t.Fatalf("query latest position snapshot: %v", err)
+	}
+	if posLedger != l3 || posShare != "20" {
+		t.Fatalf("expected latest position at ledger %d share 20, got ledger %d share %q", l3, posLedger, posShare)
+	}
+	if err := pool.QueryRow(ctx, `SELECT ledger, total_supplied::text FROM reserve_snapshots WHERE contract='CPOOL' ORDER BY ledger DESC LIMIT 1`).Scan(&resLedger, &resSupplied); err != nil {
+		t.Fatalf("query latest reserve snapshot: %v", err)
+	}
+	if resLedger != l3 || resSupplied != "2000" {
+		t.Fatalf("expected latest reserve at ledger %d supplied 2000, got ledger %d supplied %q", l3, resLedger, resSupplied)
+	}
+}
+
+// TestReprojectUnchangedKeyKeepsPreRangeSnapshot proves change-only composes with
+// the scoped orphan-sweep: when a key's last change is BEFORE a replay range, the
+// reprojected range produces no in-range row for it, the sweep (scoped per ledger)
+// deletes no out-of-range history, and the key's pre-range snapshot stays intact so
+// the *_current view still resolves it via ledger DESC.
+func TestReprojectUnchangedKeyKeepsPreRangeSnapshot(t *testing.T) {
+	pool := newTestPool(t)
+	ctx := context.Background()
+
+	write := func(ledger int64) AdapterLedgerWrite {
+		return AdapterLedgerWrite{
+			AdapterID: "blend",
+			Protocol:  "blend",
+			Output: &contractsv1.TransformOutput{
+				Reserves: []contractsv1.Reserve{{
+					Protocol: "blend", ContractID: "CPOOL", AssetID: "CASSET",
+					TotalSupplied: "1000", TotalBorrowed: "250", LedgerSeq: ledger,
+				}},
+				Positions: []contractsv1.Position{{
+					Address: "GUSER", Protocol: "blend", ContractID: "CPOOL", AssetID: "CASSET",
+					PositionType: "supply", ShareAmount: "10", AssetAmount: "10", LedgerSeq: ledger,
+				}},
+			},
+		}
+	}
+
+	const lPre, lRange = int64(62988000), int64(62988100)
+	tPre := time.Unix(1_700_040_000, 0).UTC()
+	tRange := time.Unix(1_700_050_000, 0).UTC()
+
+	// The key is born and last changes at lPre (before the replay range).
+	store := New(pool)
+	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", lPre, tPre, []AdapterLedgerWrite{write(lPre)}, nil); err != nil {
+		t.Fatalf("persist pre-range ledger: %v", err)
+	}
+
+	// Reproject a later ledger where the key is unchanged, with the sweep on.
+	reproject, err := NewWriter(WriterConfig{Pool: pool, Mode: WriteReprojectWithSweep})
+	if err != nil {
+		t.Fatalf("new reproject writer: %v", err)
+	}
+	if err := reproject.PersistLedger(ctx, "relay_blend", "event_backfill", lRange, tRange, []AdapterLedgerWrite{write(lRange)}, nil); err != nil {
+		t.Fatalf("reproject in-range ledger: %v", err)
+	}
+
+	// No in-range row was produced (change-only) and the pre-range snapshot survived.
+	var posInRange, resInRange int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM position_snapshots WHERE address='GUSER' AND ledger=$1`, lRange).Scan(&posInRange); err != nil {
+		t.Fatalf("count in-range position: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM reserve_snapshots WHERE contract='CPOOL' AND ledger=$1`, lRange).Scan(&resInRange); err != nil {
+		t.Fatalf("count in-range reserve: %v", err)
+	}
+	if posInRange != 0 || resInRange != 0 {
+		t.Fatalf("unchanged key must produce no in-range row, got pos=%d res=%d at ledger %d", posInRange, resInRange, lRange)
+	}
+
+	// The current views still resolve the key, via the intact pre-range snapshot.
+	var posCurLedger, resCurLedger int64
+	if err := pool.QueryRow(ctx, `SELECT ledger FROM position_snapshots_current WHERE address='GUSER' AND protocol='blend'`).Scan(&posCurLedger); err != nil {
+		t.Fatalf("query position_snapshots_current: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT ledger FROM reserve_snapshots_current WHERE contract='CPOOL' AND asset_id='CASSET'`).Scan(&resCurLedger); err != nil {
+		t.Fatalf("query reserve_snapshots_current: %v", err)
+	}
+	if posCurLedger != lPre || resCurLedger != lPre {
+		t.Fatalf("current views must resolve the key via the pre-range snapshot at %d, got pos=%d res=%d", lPre, posCurLedger, resCurLedger)
+	}
+}
+
 func TestSummaryMetadataMapParsesPoolBreakdownAndBooleans(t *testing.T) {
 	t.Parallel()
 
