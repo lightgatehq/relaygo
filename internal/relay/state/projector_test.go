@@ -1,6 +1,9 @@
 package state
 
 import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
 	"sort"
 	"testing"
 
@@ -102,6 +105,44 @@ func TestProjector_ThreadsPriorIntoNext(t *testing.T) {
 	}
 	if !contains(ids, priorID) || !contains(ids, idA) {
 		t.Fatalf("expected both prior %s and new %s, got %v", priorID, idA, ids)
+	}
+}
+
+// TestProjector_RunTwiceByteIdentical is the D-03 determinism gate for the full
+// extract -> OwnsContract filter -> DecodeState path: projecting the same raw meta
+// twice must yield byte-identical serialized state. A pure-reducer projector with no
+// hidden accumulator (D-20) makes this trivially true; the test pins it so a future
+// map-order or clock leak anywhere in the path is caught.
+func TestProjector_RunTwiceByteIdentical(t *testing.T) {
+	t.Parallel()
+
+	sc := scenarioByName(t, "restore")
+	raw, err := base64.StdEncoding.DecodeString(sc.RawMetaB64)
+	if err != nil {
+		t.Fatalf("decode raw meta: %v", err)
+	}
+
+	p := NewProjector(&fakeAdapter{ownAll: true}, sc.Network)
+
+	first, err := p.Project(nil, raw, sc.LedgerSeq)
+	if err != nil {
+		t.Fatalf("first project: %v", err)
+	}
+	second, err := p.Project(nil, raw, sc.LedgerSeq)
+	if err != nil {
+		t.Fatalf("second project: %v", err)
+	}
+
+	firstBytes, err := json.Marshal(first)
+	if err != nil {
+		t.Fatalf("marshal first: %v", err)
+	}
+	secondBytes, err := json.Marshal(second)
+	if err != nil {
+		t.Fatalf("marshal second: %v", err)
+	}
+	if !bytes.Equal(firstBytes, secondBytes) {
+		t.Fatalf("run-twice not byte-identical:\n first=%s\nsecond=%s", firstBytes, secondBytes)
 	}
 }
 
