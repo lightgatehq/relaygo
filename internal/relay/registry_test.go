@@ -1,6 +1,50 @@
 package relay
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/orion/lightgate-relay/internal/config"
+)
+
+// TestOracleContractsRegisteredAsOwned proves the relay-side wire that lets a
+// reserve ever receive an oracle price: an oracle listed in oracle_contracts is
+// seeded into the adapter's owned set at registry build, so its contract_data
+// survives the projector's OwnsContract filter and reaches the price decoder.
+func TestOracleContractsRegisteredAsOwned(t *testing.T) {
+	t.Parallel()
+
+	const oracleID = "CCSXSQDUZLCRIGRWLCYK3F547PLBGSFTUVJRQCIXRO2ZDI3VIZKN3NH2"
+
+	cfg := config.RelayRegistryConfig{
+		Blend: config.RelayBlendConfig{
+			Enabled:         true,
+			AdapterID:       "blend",
+			ProtocolID:      "blend",
+			ContractIDs:     []string{"CANNO5MLDIANFGZBIFUAYLY2GZLMJOVQKIGBEGWYWQRCRR3QYKEKJAXU"},
+			OracleContracts: []string{oracleID},
+		},
+	}
+
+	// A nil pool is fine here: the resolver only touches it on discovery refresh,
+	// which this ownership assertion never triggers.
+	reg, err := NewRegistry(cfg, nil, "Test SDF Network ; September 2015")
+	if err != nil {
+		t.Fatalf("new registry: %v", err)
+	}
+
+	registration, ok := reg.Get("blend")
+	if !ok {
+		t.Fatal("expected a blend adapter registration")
+	}
+
+	owner, ok := registration.Adapter.(interface{ OwnsContract(string) bool })
+	if !ok {
+		t.Fatal("adapter does not expose OwnsContract")
+	}
+	if !owner.OwnsContract(oracleID) {
+		t.Fatalf("expected oracle %s to be owned by the adapter after registration", oracleID)
+	}
+}
 
 func TestContractsTrackedCountsUniqueContracts(t *testing.T) {
 	t.Parallel()
