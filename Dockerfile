@@ -4,7 +4,6 @@ FROM golang:1.25-alpine AS builder
 WORKDIR /src
 RUN apk add --no-cache ca-certificates tzdata
 
-COPY lightgate-adapters ./lightgate-adapters
 COPY lightgate-relay ./lightgate-relay
 
 WORKDIR /src/lightgate-relay
