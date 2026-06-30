@@ -59,6 +59,11 @@ func New(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
 }
 
+// Pool exposes the gold pool so the relay can read gold-owned state (the cursor)
+// from the same database the gold writes commit to, even when bronze and gold live
+// in separate databases.
+func (s *Store) Pool() *pgxpool.Pool { return s.pool }
+
 // NewWriter builds the gold writer with its write-mode chosen once, here where
 // everything is wired together; downstream PersistLedger is mode-agnostic. An
 // empty Mode is treated as constructive, matching New(pool).

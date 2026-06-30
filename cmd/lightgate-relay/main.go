@@ -56,14 +56,26 @@ func runRelay(args []string) {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	repo, err := db.New(ctx, cfg.Storage.Postgres)
+	// Bronze pool: the ledger log the relay reads (raw_ledgers). Gold pool: the
+	// served read-model the relay writes (snapshots + cursor). In single-DB mode
+	// GoldPostgres falls back to the bronze DSN and both connect to one database.
+	bronze, err := db.New(ctx, cfg.Storage.Postgres)
 	if err != nil {
-		slog.Error("open db", "error", err)
+		slog.Error("open bronze db", "error", err)
 		os.Exit(1)
 	}
-	defer repo.Close()
+	defer bronze.Close()
 
-	registry, err := relay.NewRegistry(cfg.Registry, repo.Pool(), cfg.NetworkPassphrase)
+	gold, err := db.New(ctx, cfg.GoldPostgres())
+	if err != nil {
+		slog.Error("open gold db", "error", err)
+		os.Exit(1)
+	}
+	defer gold.Close()
+
+	// The registry's contract resolver reads relay_blend_discovered_contracts, a
+	// gold table, so it binds to the gold pool.
+	registry, err := relay.NewRegistry(cfg.Registry, gold.Pool(), cfg.NetworkPassphrase)
 	if err != nil {
 		slog.Error("create relay registry", "error", err)
 		os.Exit(1)
@@ -79,7 +91,7 @@ func runRelay(args []string) {
 	if cfg.Mode == "replay" {
 		writeMode = orion.WriteReprojectWithSweep
 	}
-	store, err := orion.NewWriter(orion.WriterConfig{Pool: repo.Pool(), Mode: writeMode})
+	store, err := orion.NewWriter(orion.WriterConfig{Pool: gold.Pool(), Mode: writeMode})
 	if err != nil {
 		slog.Error("create gold writer", "error", err)
 		os.Exit(1)
@@ -94,13 +106,13 @@ func runRelay(args []string) {
 		LastUpdatedAt:   time.Now().UTC(),
 	}
 	metricsSrv := observability.StartMetricsServer(cfg.Observability.MetricsPort, promReg)
-	healthSrv := observability.StartHealthServer(cfg.Observability.HealthPort, repo.Pool(), health)
+	healthSrv := observability.StartHealthServer(cfg.Observability.HealthPort, gold.Pool(), health)
 	defer metricsSrv.Shutdown(context.Background())
 	defer healthSrv.Shutdown(context.Background())
 
 	svc := &relay.Service{
 		Config:               cfg,
-		Repo:                 repo,
+		Repo:                 bronze,
 		Registry:             registry,
 		Router:               router,
 		Store:                store,
@@ -207,9 +219,12 @@ func runMigrate(args []string) {
 		slog.Error("load relay config", "error", err)
 		os.Exit(1)
 	}
-	repo, err := db.New(context.Background(), cfg.Storage.Postgres)
+	// Relay owns the gold schema (snapshots, views, cursor); these migrations target
+	// the gold database. Bronze (raw_ledgers) is owned and migrated by lightgate
+	// ingest against the bronze DSN. In single-DB mode gold resolves to bronze.
+	repo, err := db.New(context.Background(), cfg.GoldPostgres())
 	if err != nil {
-		slog.Error("open db", "error", err)
+		slog.Error("open gold db", "error", err)
 		os.Exit(1)
 	}
 	defer repo.Close()

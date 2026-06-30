@@ -61,8 +61,8 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 			}
 		}
 		contractIDs := make(map[string]struct{}, len(cfg.Blend.ContractIDs))
-		for _, contractID := range cfg.Blend.ContractIDs {
-			if id := strings.TrimSpace(contractID); id != "" {
+		for _, contractRef := range cfg.Blend.ContractIDs {
+			if id := strings.TrimSpace(contractRef.ID); id != "" {
 				contractIDs[id] = struct{}{}
 			}
 		}
@@ -95,8 +95,8 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 		// registration done mid-fold could miss a price change ordered ahead of the
 		// config it was waiting on. The canonical deploy's oracle is known up front,
 		// so static registration is both simpler and deterministic.
-		for _, oracleID := range cfg.Blend.OracleContracts {
-			if id := strings.TrimSpace(oracleID); id != "" {
+		for _, oracleRef := range cfg.Blend.OracleContracts {
+			if id := strings.TrimSpace(oracleRef.ID); id != "" {
 				adapter.RegisterContracts(id)
 			}
 		}
