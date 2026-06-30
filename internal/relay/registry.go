@@ -85,6 +85,22 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 			adapter.RegisterContracts(contractID)
 		}
 
+		// Mark each configured price oracle as owned as well. The projector folds
+		// contract_data only for owned contracts, and a reserve's USD price is now
+		// read from its oracle's stored entries, so an unowned oracle would have its
+		// price changes filtered out before decode and reserves would never get a
+		// price. Oracles are seeded statically here, from the first ledger of the
+		// fold, rather than the moment a pool's config reveals its oracle address: a
+		// pool's config and its oracle's price can both land in the same ledger, and a
+		// registration done mid-fold could miss a price change ordered ahead of the
+		// config it was waiting on. The canonical deploy's oracle is known up front,
+		// so static registration is both simpler and deterministic.
+		for _, oracleID := range cfg.Blend.OracleContracts {
+			if id := strings.TrimSpace(oracleID); id != "" {
+				adapter.RegisterContracts(id)
+			}
+		}
+
 		// Build the relay-owned projector around the injected adapter. The
 		// projector is the pure state core; it replaces the cross-process
 		// blend-state DB round-trip reader entirely — state is now folded

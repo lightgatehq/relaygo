@@ -57,6 +57,11 @@ type RelayBlendConfig struct {
 	AllowUnknownV2           bool          `yaml:"allow_unknown_v2"`
 	V2WasmHashes             []string      `yaml:"v2_wasm_hashes"`
 	ContractIDs              []string      `yaml:"contract_ids"`
+	// OracleContracts lists the Blend price-oracle contracts the relay must fold.
+	// The in-process projector only decodes contract_data for contracts the adapter
+	// owns, and a reserve's USD price now comes from the oracle's stored entries, so
+	// each pool's oracle has to be an owned contract for the price to reach decode.
+	OracleContracts []string `yaml:"oracle_contracts"`
 }
 
 type RelayCursorConfig struct {
