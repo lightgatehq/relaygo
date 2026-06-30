@@ -2,7 +2,6 @@ package db
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/orion/lightgate-relay/internal/config"
-	"github.com/orion/lightgate-relay/internal/models"
 	"github.com/orion/lightgate-relay/internal/outbox"
 )
 
@@ -67,134 +65,12 @@ func (r *Repository) GetCheckpoint(ctx context.Context, pipeline string) (int64,
 	return ledger, true, nil
 }
 
-func (r *Repository) PersistLedgerAndCheckpoint(ctx context.Context, pipeline string, e *models.LedgerEnvelope) error {
-	envelopes, err := outbox.BuildRawEnvelopes(e)
-	if err != nil {
-		return err
-	}
-
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-
-	_, err = tx.Exec(ctx, `
-		INSERT INTO raw_ledgers (ledger_seq, ledger_hash, close_time, source_name, raw_meta, transaction_count, operation_count, contract_event_count)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-		ON CONFLICT (ledger_seq) DO UPDATE SET
-			ledger_hash = EXCLUDED.ledger_hash,
-			close_time = EXCLUDED.close_time,
-			source_name = EXCLUDED.source_name,
-			raw_meta = EXCLUDED.raw_meta,
-			transaction_count = EXCLUDED.transaction_count,
-			operation_count = EXCLUDED.operation_count,
-			contract_event_count = EXCLUDED.contract_event_count,
-			processed_at = now()
-	`, e.Sequence, e.Hash, e.CloseTime, e.Source, e.Raw, len(e.Transactions), len(e.Operations), len(e.ContractEvents))
-	if err != nil {
-		return err
-	}
-
-	for _, t := range e.Transactions {
-		_, err = tx.Exec(ctx, `
-			INSERT INTO raw_transactions (tx_hash, ledger_seq, tx_index, succeeded, raw_tx)
-			VALUES ($1,$2,$3,$4,$5)
-			ON CONFLICT (tx_hash) DO UPDATE SET
-				ledger_seq = EXCLUDED.ledger_seq,
-				tx_index = EXCLUDED.tx_index,
-				succeeded = EXCLUDED.succeeded,
-				raw_tx = EXCLUDED.raw_tx,
-				processed_at = now()
-		`, t.Hash, e.Sequence, t.Index, t.Succeeded, t.Raw)
-		if err != nil {
-			return err
-		}
-	}
-
-	for _, op := range e.Operations {
-		_, err = tx.Exec(ctx, `
-			INSERT INTO raw_operations (ledger_seq, tx_hash, op_index, op_type, source_account, raw_op)
-			VALUES ($1,$2,$3,$4,$5,$6)
-			ON CONFLICT (tx_hash, op_index) DO UPDATE SET
-				ledger_seq = EXCLUDED.ledger_seq,
-				op_type = EXCLUDED.op_type,
-				source_account = EXCLUDED.source_account,
-				raw_op = EXCLUDED.raw_op
-		`, e.Sequence, op.TransactionHash, op.OperationIndex, op.Type, op.SourceAccount, op.Raw)
-		if err != nil {
-			return err
-		}
-	}
-
-	for _, evt := range e.ContractEvents {
-		_, err = tx.Exec(ctx, `
-			INSERT INTO raw_contract_events (ledger_seq, tx_hash, event_index, contract_id, topic, raw_event)
-			VALUES ($1,$2,$3,$4,$5,$6)
-			ON CONFLICT (tx_hash, event_index) DO UPDATE SET
-				ledger_seq = EXCLUDED.ledger_seq,
-				contract_id = EXCLUDED.contract_id,
-				topic = EXCLUDED.topic,
-				raw_event = EXCLUDED.raw_event
-		`, e.Sequence, evt.TransactionHash, evt.EventIndex, evt.ContractID, evt.Topic, evt.Raw)
-		if err != nil {
-			return err
-		}
-	}
-
-	if err := r.insertOutboxMessagesTx(ctx, tx, envelopes); err != nil {
-		return err
-	}
-
-	_, err = tx.Exec(ctx, `
-		INSERT INTO ingest_checkpoints (pipeline, last_ledger, updated_at)
-		VALUES ($1,$2,$3)
-		ON CONFLICT (pipeline) DO UPDATE SET
-			last_ledger = EXCLUDED.last_ledger,
-			updated_at = EXCLUDED.updated_at
-	`, pipeline, e.Sequence, time.Now().UTC())
-	if err != nil {
-		return err
-	}
-
-	return tx.Commit(ctx)
-}
-
-func (r *Repository) insertOutboxMessagesTx(ctx context.Context, tx pgx.Tx, envelopes []outbox.Envelope) error {
-	for _, envelope := range envelopes {
-		data, err := json.Marshal(envelope)
-		if err != nil {
-			return fmt.Errorf("marshal outbox envelope: %w", err)
-		}
-
-		_, err = tx.Exec(ctx, `
-			INSERT INTO outbox_raw_events (
-				subject,
-				message_id,
-				ledger_seq,
-				tx_hash,
-				event_index,
-				contract_id,
-				source_name,
-				close_time,
-				envelope
-			) VALUES ($1,$2,$3,NULLIF($4,''),$5,NULLIF($6,''),$7,$8,$9)
-			ON CONFLICT (message_id) DO UPDATE SET
-				subject = EXCLUDED.subject,
-				ledger_seq = EXCLUDED.ledger_seq,
-				tx_hash = EXCLUDED.tx_hash,
-				event_index = EXCLUDED.event_index,
-				contract_id = EXCLUDED.contract_id,
-				source_name = EXCLUDED.source_name,
-				close_time = EXCLUDED.close_time,
-				envelope = EXCLUDED.envelope
-		`, envelope.Subject, envelope.MessageID, envelope.LedgerSeq, envelope.TxHash, envelope.EventIndex, envelope.ContractID, envelope.SourceName, envelope.CloseTime, data)
-		if err != nil {
-			return fmt.Errorf("insert outbox message %s: %w", envelope.MessageID, err)
-		}
-	}
-	return nil
-}
+// The relay never acquires or round-trips ledger state — it reads bronze
+// directly (both modes) and folds it in-process via the projector. The dead
+// bronze writer + its outbox-insert helper lived here with ZERO callers in this
+// repo (lightgate owns bronze ingest); they were leftover code the schema-freeze
+// could not rely on staying dead, so they are deleted. The captive_core
+// acquisition config they paired with is removed too.
 
 func (r *Repository) ClaimPendingOutbox(ctx context.Context, limit int, staleBefore time.Time) ([]outbox.PendingMessage, error) {
 	rows, err := r.pool.Query(ctx, `

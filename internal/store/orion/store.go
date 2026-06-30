@@ -3,6 +3,8 @@ package orion
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -11,8 +13,29 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// WriteMode selects how the gold writer reconciles the per-ledger snapshot
+// tables. It is a flag on the store write, never a branch in the fold.
+type WriteMode string
+
+const (
+	// WriteConstructive is today's always-overwrite behavior: upsert gold, no
+	// orphan-sweep. The zero value, so existing New(pool) callers keep it.
+	WriteConstructive WriteMode = "constructive"
+	// WriteReprojectWithSweep overwrites gold AND fires the scoped orphan-sweep,
+	// so a corrected reprojection cannot leave a per-ledger snapshot row the fold
+	// would not produce for that ledger.
+	WriteReprojectWithSweep WriteMode = "reproject-with-sweep"
+)
+
 type Store struct {
-	pool *pgxpool.Pool
+	pool      *pgxpool.Pool
+	writeMode WriteMode
+}
+
+// WriterConfig is the composition-root input to NewWriter.
+type WriterConfig struct {
+	Pool *pgxpool.Pool
+	Mode WriteMode
 }
 
 type AdapterLedgerWrite struct {
@@ -34,6 +57,20 @@ type AdapterLedgerWrite struct {
 
 func New(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
+}
+
+// NewWriter builds the gold writer with its write-mode chosen once, here where
+// everything is wired together; downstream PersistLedger is mode-agnostic. An
+// empty Mode is treated as constructive, matching New(pool).
+func NewWriter(cfg WriterConfig) (*Store, error) {
+	if cfg.Pool == nil {
+		return nil, errors.New("orion: NewWriter requires a non-nil pool")
+	}
+	mode := cfg.Mode
+	if mode == "" {
+		mode = WriteConstructive
+	}
+	return &Store{pool: cfg.Pool, writeMode: mode}, nil
 }
 
 func (s *Store) UpsertProtocolRegistration(ctx context.Context, write AdapterLedgerWrite) error {
@@ -73,19 +110,29 @@ func (s *Store) PersistLedger(
 		if err := upsertContracts(ctx, tx, write.Output.Contracts); err != nil {
 			return err
 		}
-		if err := upsertReservesAndAssets(ctx, tx, write.Protocol, write.Output.Reserves); err != nil {
+		// The asset registry is still a plain current-state table (it is not a
+		// valued snapshot entity); keep upserting it from the same []Reserve.
+		if err := upsertAssets(ctx, tx, write.Protocol, write.Output.Reserves); err != nil {
+			return err
+		}
+		// The per-ledger reserve_snapshots row is now the SOLE gold write for
+		// reserves — current state is served by reserve_snapshots_current, so there
+		// is no plain reserves table to keep in sync.
+		if err := insertReserveSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.Reserves); err != nil {
 			return err
 		}
 		if err := insertActivities(ctx, tx, write.Protocol, write.Output.Activities); err != nil {
 			return err
 		}
-		if err := upsertPositions(ctx, tx, closeTime, write.Protocol, write.Output.Positions); err != nil {
-			return err
-		}
+		// position_snapshots is the sole gold write for positions; current state is
+		// the position_snapshots_current view over this history.
 		if err := insertPositionSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.Positions); err != nil {
 			return err
 		}
-		if err := upsertSummaries(ctx, tx, closeTime, write.Output.Summaries); err != nil {
+		// position_summary_snapshots (change-only) is the sole gold write for the
+		// per-account roll-up; current state is the position_summary_snapshots_current
+		// view over this history.
+		if err := insertPositionSummarySnapshots(ctx, tx, closeTime, write.Output.Summaries); err != nil {
 			return err
 		}
 		if err := insertQuarantine(ctx, tx, write.Output.Quarantine); err != nil {
@@ -100,11 +147,121 @@ func (s *Store) PersistLedger(
 	if err := insertQuarantine(ctx, tx, routingQuarantine); err != nil {
 		return err
 	}
+	// The scoped orphan-sweep is a store method run in THIS same tx, before
+	// Commit — a corrected reprojection can never leave an orphan the fold would
+	// not produce. No-op under the constructive default.
+	if s.writeMode == WriteReprojectWithSweep {
+		if err := s.SweepOrphans(ctx, tx, ledgerSeq, writes); err != nil {
+			return err
+		}
+	}
 	if err := upsertCursor(ctx, tx, cursorName, cursorKind, ledgerSeq); err != nil {
 		return err
 	}
 
 	return tx.Commit(ctx)
+}
+
+// entitySweep describes one per-ledger snapshot table the orphan-sweep manages:
+// the table name, the identity columns its concat_ws key is built from (as the
+// exact SQL fragment, byte-matching the produced-key builder), and how to derive
+// this ledger's produced identity keys from a write. Adding a snapshot entity is
+// one slice entry, not another hand-written DELETE.
+type entitySweep struct {
+	table        string
+	identityCols string
+	keys         func(w AdapterLedgerWrite) []string
+}
+
+// snapshotSweeps is the set of per-ledger snapshot tables swept on a reprojection:
+// positions, reserves, and (since this sprint) per-account summaries. Each entry's
+// identityCols must match its keyFn column order/separator exactly so the SQL-side
+// row key and the Go-side produced key compare byte-for-byte.
+var snapshotSweeps = []entitySweep{
+	{
+		table:        "position_snapshots",
+		identityCols: "address, protocol, contract, asset_id, position_type::text",
+		keys: func(w AdapterLedgerWrite) []string {
+			out := make([]string, 0, len(w.Output.Positions))
+			for _, p := range w.Output.Positions {
+				out = append(out, positionSnapshotKey(w.Protocol, p))
+			}
+			return out
+		},
+	},
+	{
+		table:        "reserve_snapshots",
+		identityCols: "protocol, contract, asset_id",
+		keys: func(w AdapterLedgerWrite) []string {
+			out := make([]string, 0, len(w.Output.Reserves))
+			for _, r := range w.Output.Reserves {
+				out = append(out, reserveSnapshotKey(w.Protocol, r))
+			}
+			return out
+		},
+	},
+	{
+		table:        "position_summary_snapshots",
+		identityCols: "address, protocol",
+		keys: func(w AdapterLedgerWrite) []string {
+			out := make([]string, 0, len(w.Output.Summaries))
+			for _, sum := range w.Output.Summaries {
+				out = append(out, positionSummarySnapshotKey(w.Protocol, sum))
+			}
+			return out
+		},
+	},
+}
+
+// SweepOrphans deletes per-ledger snapshot rows at ledgerSeq whose identity was
+// NOT produced by this ledger's writes — the orphan-sweep. It derives the
+// produced (identity) key set internally from the writes already handed to
+// PersistLedger (no extra plumbing, no signature change) and runs one bounded
+// delete per snapshot table (positions, reserves, summaries) inside the caller's
+// transaction. An empty produced set means the ledger produced nothing for that
+// table, so every row at the ledger is an orphan.
+func (s *Store) SweepOrphans(ctx context.Context, tx pgx.Tx, ledgerSeq int64, writes []AdapterLedgerWrite) error {
+	for _, entity := range snapshotSweeps {
+		produced := make([]string, 0)
+		for _, write := range writes {
+			if write.Output == nil {
+				continue
+			}
+			produced = append(produced, entity.keys(write)...)
+		}
+		// The `ledger BETWEEN $1 AND $1` scope is load-bearing: the sweep only ever
+		// deletes rows AT this ledger, never history, so a range reprojection is the
+		// sum of per-ledger sweeps and an unchanged account's change-only row at an
+		// earlier ledger is never touched. The table and identity columns are
+		// compile-time constants from snapshotSweeps, never request input.
+		query := fmt.Sprintf(`
+			DELETE FROM %s
+			WHERE ledger BETWEEN $1 AND $1
+			  AND concat_ws(E'\x1f', %s) <> ALL($2::text[])
+		`, entity.table, entity.identityCols)
+		if _, err := tx.Exec(ctx, query, ledgerSeq, produced); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// positionSnapshotKey / reserveSnapshotKey / positionSummarySnapshotKey build the
+// produced-identity key with the same separator + column order the SweepOrphans
+// concat_ws uses, so the Go-side produced set and the SQL-side row key compare
+// byte-for-byte.
+func positionSnapshotKey(protocol string, p contractsv1.Position) string {
+	return strings.Join([]string{
+		p.Address, protocol, p.ContractID, p.AssetID, normalizePositionType(string(p.PositionType)),
+	}, "\x1f")
+}
+
+func reserveSnapshotKey(protocol string, r contractsv1.Reserve) string {
+	return strings.Join([]string{protocol, r.ContractID, r.AssetID}, "\x1f")
+}
+
+func positionSummarySnapshotKey(protocol string, s contractsv1.PositionSummary) string {
+	return strings.Join([]string{s.Address, protocol}, "\x1f")
 }
 
 func adapterHealthForWrite(write AdapterLedgerWrite) (string, string) {
@@ -207,7 +364,11 @@ func upsertContracts(ctx context.Context, tx pgx.Tx, contracts []contractsv1.Con
 	return nil
 }
 
-func upsertReservesAndAssets(ctx context.Context, tx pgx.Tx, protocol string, reserves []contractsv1.Reserve) error {
+// upsertAssets maintains the asset registry (symbol/decimals/price) from the
+// per-ledger []Reserve. The registry is a plain current-state table, not a valued
+// snapshot entity, so it keeps its in-place upsert; the reserve economic state
+// itself is written only to reserve_snapshots (current served by the view).
+func upsertAssets(ctx context.Context, tx pgx.Tx, protocol string, reserves []contractsv1.Reserve) error {
 	for _, r := range reserves {
 		reserveMetadata := map[string]any{}
 		for k, v := range r.Metadata {
@@ -218,75 +379,42 @@ func upsertReservesAndAssets(ctx context.Context, tx pgx.Tx, protocol string, re
 			reserveMetadata["asset_decimals"] = nil
 			reserveMetadata["asset_decimals_unavailable"] = true
 		}
+		if !decimalsKnown {
+			continue
+		}
+		// These sanitize the shared reserve metadata the asset registry records —
+		// zeroed factors / a missing oracle contract become explicit "unavailable"
+		// flags in assets.metadata. Their numeric results fed the retired plain
+		// reserves table; only the metadata side effect is still needed here.
 		price := reserveOraclePrice(protocol, reserveMetadata, firstNonEmpty(r.Metadata["oracle_price_usd"], r.Metadata["oracle_price"]))
-		cFactor := reserveFactor(protocol, reserveMetadata, "c_factor", r.CFactor)
-		lFactor := reserveFactor(protocol, reserveMetadata, "l_factor", r.LFactor)
-		oracleContract := reserveOracleContract(protocol, reserveMetadata, r.OracleContract)
+		reserveFactor(protocol, reserveMetadata, "c_factor", r.CFactor)
+		reserveFactor(protocol, reserveMetadata, "l_factor", r.LFactor)
+		reserveOracleContract(protocol, reserveMetadata, r.OracleContract)
 		symbol := firstNonEmpty(r.Metadata["asset_symbol"], r.AssetID)
 		name := firstNonEmpty(r.Metadata["asset_name"], symbol)
 		priceSource := firstNonEmpty(r.Metadata["price_source"], "pool_oracle")
 		assetTags := parseTags(r.Metadata["asset_tags"])
-		reserveConfig := map[string]string{}
-		for _, key := range []string{"util_target", "max_util", "r_base", "r_one", "r_two", "r_three", "rate_modifier"} {
-			if value := r.Metadata[key]; value != "" {
-				reserveConfig[key] = value
-			}
-		}
-
-		if decimalsKnown {
-			_, err := tx.Exec(ctx, `
-				INSERT INTO assets (
-					contract_id, symbol, name, decimals, asset_type, issuer, tags,
-					price_usd, price_source, price_updated_at, price_ledger, metadata
-				) VALUES (
-					$1, $2, $3, $4, 'soroban', NULL, $5,
-					NULLIF($6,'')::numeric, CASE WHEN NULLIF($6,'') IS NULL THEN NULL ELSE $7::price_source END,
-					now(), $8, $9
-				)
-				ON CONFLICT (contract_id) DO UPDATE SET
-					symbol = EXCLUDED.symbol,
-					name = EXCLUDED.name,
-					decimals = EXCLUDED.decimals,
-					tags = EXCLUDED.tags,
-					price_usd = EXCLUDED.price_usd,
-					price_source = EXCLUDED.price_source,
-					price_updated_at = EXCLUDED.price_updated_at,
-					price_ledger = EXCLUDED.price_ledger,
-					metadata = EXCLUDED.metadata
-			`, r.AssetID, symbol, name, decimals, assetTags, price, priceSource, r.LedgerSeq, mapJSONAny(reserveMetadata))
-			if err != nil {
-				return err
-			}
-		}
 
 		_, err := tx.Exec(ctx, `
-			INSERT INTO reserves (
-				protocol, contract, asset_id, total_supplied, total_borrowed,
-				utilization, supply_apy, borrow_apy, supply_cap, borrow_cap,
-				c_factor, l_factor, oracle_contract, reserve_config, metadata, ledger, updated_at
+			INSERT INTO assets (
+				contract_id, symbol, name, decimals, asset_type, issuer, tags,
+				price_usd, price_source, price_updated_at, price_ledger, metadata
 			) VALUES (
-				$1, $2, $3, NULLIF($4,'')::numeric, NULLIF($5,'')::numeric,
-				NULLIF($6,'')::numeric, NULLIF($7,'')::numeric, NULLIF($8,'')::numeric,
-				NULLIF($9,'')::numeric, NULLIF($10,'')::numeric,
-				NULLIF($11,'')::numeric, NULLIF($12,'')::numeric, NULLIF($13,''),
-				$14, $15, $16, now()
+				$1, $2, $3, $4, 'soroban', NULL, $5,
+				NULLIF($6,'')::numeric, CASE WHEN NULLIF($6,'') IS NULL THEN NULL ELSE $7::price_source END,
+				now(), $8, $9
 			)
-			ON CONFLICT (protocol, contract, asset_id) DO UPDATE SET
-				total_supplied = EXCLUDED.total_supplied,
-				total_borrowed = EXCLUDED.total_borrowed,
-				utilization = EXCLUDED.utilization,
-				supply_apy = EXCLUDED.supply_apy,
-				borrow_apy = EXCLUDED.borrow_apy,
-				supply_cap = EXCLUDED.supply_cap,
-				borrow_cap = EXCLUDED.borrow_cap,
-				c_factor = EXCLUDED.c_factor,
-				l_factor = EXCLUDED.l_factor,
-				oracle_contract = EXCLUDED.oracle_contract,
-				reserve_config = EXCLUDED.reserve_config,
-				metadata = EXCLUDED.metadata,
-				ledger = EXCLUDED.ledger,
-				updated_at = now()
-		`, protocol, r.ContractID, r.AssetID, r.TotalSupplied, r.TotalBorrowed, r.Utilization, r.SupplyAPY, r.BorrowAPY, r.SupplyCap, r.BorrowCap, cFactor, lFactor, oracleContract, mapJSON(reserveConfig), mapJSONAny(reserveMetadata), r.LedgerSeq)
+			ON CONFLICT (contract_id) DO UPDATE SET
+				symbol = EXCLUDED.symbol,
+				name = EXCLUDED.name,
+				decimals = EXCLUDED.decimals,
+				tags = EXCLUDED.tags,
+				price_usd = EXCLUDED.price_usd,
+				price_source = EXCLUDED.price_source,
+				price_updated_at = EXCLUDED.price_updated_at,
+				price_ledger = EXCLUDED.price_ledger,
+				metadata = EXCLUDED.metadata
+		`, r.AssetID, symbol, name, decimals, assetTags, price, priceSource, r.LedgerSeq, mapJSONAny(reserveMetadata))
 		if err != nil {
 			return err
 		}
@@ -333,48 +461,20 @@ func insertActivities(ctx context.Context, tx pgx.Tx, protocol string, activitie
 	return nil
 }
 
-func upsertPositions(ctx context.Context, tx pgx.Tx, closeTime time.Time, protocol string, positions []contractsv1.Position) error {
-	for _, p := range positions {
-		meta := map[string]any{}
-		for k, v := range p.Metadata {
-			meta[k] = v
-		}
-		if len(p.Q4WEntries) > 0 {
-			entries := make([]map[string]any, 0, len(p.Q4WEntries))
-			for _, entry := range p.Q4WEntries {
-				entries = append(entries, map[string]any{
-					"amount":    entry.Amount,
-					"unlock_at": entry.UnlockAt.UTC().Format(time.RFC3339),
-				})
-			}
-			meta["q4w_entries"] = entries
-		}
-		sanitizeBlendPositionMetadata(protocol, meta)
-		_, err := tx.Exec(ctx, `
-			INSERT INTO positions (
-				address, protocol, contract, asset_id, position_type, share_amount,
-				asset_amount, usd_value, apy, metadata, ledger, updated_at
-			) VALUES (
-				$1, $2, $3, $4, $5::position_type, COALESCE(NULLIF($6,''), '0')::numeric,
-				COALESCE(NULLIF($7,''), '0')::numeric, NULLIF($8,'')::numeric, NULLIF($9,'')::numeric, $10, $11, now()
-			)
-			ON CONFLICT (address, protocol, contract, asset_id, position_type) DO UPDATE SET
-				share_amount = EXCLUDED.share_amount,
-				asset_amount = EXCLUDED.asset_amount,
-				usd_value = EXCLUDED.usd_value,
-				apy = EXCLUDED.apy,
-				metadata = EXCLUDED.metadata,
-				ledger = EXCLUDED.ledger,
-				updated_at = EXCLUDED.updated_at
-		`, p.Address, protocol, p.ContractID, p.AssetID, normalizePositionType(string(p.PositionType)), p.ShareAmount, p.AssetAmount, p.USDValue, p.APY, mapJSONAny(meta), p.LedgerSeq)
-		if err != nil {
-			return err
-		}
-		_ = closeTime
-	}
-	return nil
-}
-
+// insertPositionSnapshots appends the per-ledger position_snapshots row that now
+// backs the position_snapshots_current view — it is the sole gold write for
+// positions. time is the ledger close time (out of the identity key) so the append
+// stays deterministic = f(ledger_range, code_version) with no time.Now() dependency.
+//
+// The writer is change-only: a position gets a new row at this ledger only when its
+// economic state (share/asset amount, usd value, apy) differs from the position's
+// latest snapshot at an EARLIER ledger. time and metadata are excluded from the
+// comparison (close time / audit, not state), so a position whose value has not
+// moved stops accumulating a redundant row every ledger — keeping the DISTINCT ON
+// current view fast and bounding growth now that retention is relaxed. A same-ledger
+// reprojection overwrites in place via ON CONFLICT; a row a later fold no longer
+// produces is removed by the scoped orphan-sweep, which only touches the swept
+// ledger, so a pre-range snapshot the current view still resolves stays intact.
 func insertPositionSnapshots(ctx context.Context, tx pgx.Tx, closeTime time.Time, protocol string, positions []contractsv1.Position) error {
 	for _, p := range positions {
 		meta := map[string]any{}
@@ -395,9 +495,22 @@ func insertPositionSnapshots(ctx context.Context, tx pgx.Tx, closeTime time.Time
 			INSERT INTO position_snapshots (
 				time, address, protocol, contract, asset_id, position_type,
 				share_amount, asset_amount, usd_value, apy, ledger, metadata
-			) VALUES (
+			)
+			SELECT
 				$1, $2, $3, $4, $5, $6::position_type,
 				NULLIF($7,'')::numeric, NULLIF($8,'')::numeric, NULLIF($9,'')::numeric, NULLIF($10,'')::numeric, $11, $12
+			WHERE NOT EXISTS (
+				SELECT 1 FROM (
+					SELECT * FROM position_snapshots
+					WHERE address = $2 AND protocol = $3 AND contract = $4 AND asset_id = $5
+					  AND position_type = $6::position_type AND ledger < $11
+					ORDER BY ledger DESC
+					LIMIT 1
+				) prev
+				WHERE prev.share_amount IS NOT DISTINCT FROM NULLIF($7,'')::numeric
+				  AND prev.asset_amount IS NOT DISTINCT FROM NULLIF($8,'')::numeric
+				  AND prev.usd_value    IS NOT DISTINCT FROM NULLIF($9,'')::numeric
+				  AND prev.apy          IS NOT DISTINCT FROM NULLIF($10,'')::numeric
 			)
 			ON CONFLICT (time, ledger, address, protocol, contract, asset_id, position_type) DO UPDATE SET
 				share_amount = EXCLUDED.share_amount,
@@ -413,37 +526,167 @@ func insertPositionSnapshots(ctx context.Context, tx pgx.Tx, closeTime time.Time
 	return nil
 }
 
-func upsertSummaries(ctx context.Context, tx pgx.Tx, closeTime time.Time, summaries []contractsv1.PositionSummary) error {
+// insertReserveSnapshots is the reserve twin of insertPositionSnapshots: it appends
+// one row per reserve to the per-ledger reserve_snapshots table keyed
+// (protocol, contract, asset_id, ledger), which now backs the
+// reserve_snapshots_current view — it is the sole gold write for reserves.
+//
+// reserve_snapshots is the second per-ledger gold table the orphan-sweep manages.
+// observed_at is the ledger close time (out of the key) so the append stays
+// deterministic = f(ledger_range, code_version) with no time.Now() dependency.
+// b_rate/d_rate come from reserve metadata (the rate-accumulator columns) when present.
+//
+// The writer is change-only: a reserve gets a new row at this ledger only when its
+// economic state differs from the reserve's latest snapshot at an EARLIER ledger.
+// The comparison covers the economic columns (supplied/borrowed, utilization, the
+// APYs/caps, the factors, the b_rate/d_rate accumulators, oracle contract and rate
+// config) and excludes observed_at and metadata (close time / audit, not state), so
+// a reserve whose state has not moved stops accumulating a redundant row every
+// ledger — keeping the DISTINCT ON current view fast and bounding growth now that
+// retention is relaxed. A same-ledger reprojection overwrites in place via ON
+// CONFLICT; a row a later fold no longer produces is removed by the scoped
+// orphan-sweep, which only touches the swept ledger, so a pre-range snapshot the
+// current view still resolves stays intact.
+func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, protocol string, reserves []contractsv1.Reserve) error {
+	for _, r := range reserves {
+		meta := map[string]any{}
+		for k, v := range r.Metadata {
+			meta[k] = v
+		}
+		reserveConfig := map[string]string{}
+		for _, key := range []string{"util_target", "max_util", "r_base", "r_one", "r_two", "r_three", "rate_modifier"} {
+			if value := r.Metadata[key]; value != "" {
+				reserveConfig[key] = value
+			}
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO reserve_snapshots (
+				observed_at, protocol, contract, asset_id, total_supplied, total_borrowed,
+				utilization, supply_apy, borrow_apy, supply_cap, borrow_cap,
+				c_factor, l_factor, b_rate, d_rate, oracle_contract, reserve_config, metadata, ledger
+			)
+			SELECT
+				$1, $2, $3, $4, NULLIF($5,'')::numeric, NULLIF($6,'')::numeric,
+				NULLIF($7,'')::numeric, NULLIF($8,'')::numeric, NULLIF($9,'')::numeric,
+				NULLIF($10,'')::numeric, NULLIF($11,'')::numeric,
+				NULLIF($12,'')::numeric, NULLIF($13,'')::numeric,
+				NULLIF($14,'')::numeric, NULLIF($15,'')::numeric, NULLIF($16,''),
+				$17, $18, $19
+			WHERE NOT EXISTS (
+				SELECT 1 FROM (
+					SELECT * FROM reserve_snapshots
+					WHERE protocol = $2 AND contract = $3 AND asset_id = $4 AND ledger < $19
+					ORDER BY ledger DESC
+					LIMIT 1
+				) prev
+				WHERE prev.total_supplied  IS NOT DISTINCT FROM NULLIF($5,'')::numeric
+				  AND prev.total_borrowed  IS NOT DISTINCT FROM NULLIF($6,'')::numeric
+				  AND prev.utilization     IS NOT DISTINCT FROM NULLIF($7,'')::numeric
+				  AND prev.supply_apy      IS NOT DISTINCT FROM NULLIF($8,'')::numeric
+				  AND prev.borrow_apy      IS NOT DISTINCT FROM NULLIF($9,'')::numeric
+				  AND prev.supply_cap      IS NOT DISTINCT FROM NULLIF($10,'')::numeric
+				  AND prev.borrow_cap      IS NOT DISTINCT FROM NULLIF($11,'')::numeric
+				  AND prev.c_factor        IS NOT DISTINCT FROM NULLIF($12,'')::numeric
+				  AND prev.l_factor        IS NOT DISTINCT FROM NULLIF($13,'')::numeric
+				  AND prev.b_rate          IS NOT DISTINCT FROM NULLIF($14,'')::numeric
+				  AND prev.d_rate          IS NOT DISTINCT FROM NULLIF($15,'')::numeric
+				  AND prev.oracle_contract IS NOT DISTINCT FROM NULLIF($16,'')
+				  AND prev.reserve_config  IS NOT DISTINCT FROM $17::jsonb
+			)
+			ON CONFLICT (protocol, contract, asset_id, ledger) DO UPDATE SET
+				observed_at = EXCLUDED.observed_at,
+				total_supplied = EXCLUDED.total_supplied,
+				total_borrowed = EXCLUDED.total_borrowed,
+				utilization = EXCLUDED.utilization,
+				supply_apy = EXCLUDED.supply_apy,
+				borrow_apy = EXCLUDED.borrow_apy,
+				supply_cap = EXCLUDED.supply_cap,
+				borrow_cap = EXCLUDED.borrow_cap,
+				c_factor = EXCLUDED.c_factor,
+				l_factor = EXCLUDED.l_factor,
+				b_rate = EXCLUDED.b_rate,
+				d_rate = EXCLUDED.d_rate,
+				oracle_contract = EXCLUDED.oracle_contract,
+				reserve_config = EXCLUDED.reserve_config,
+				metadata = EXCLUDED.metadata
+		`, observedAt.UTC(), protocol, r.ContractID, r.AssetID, r.TotalSupplied, r.TotalBorrowed,
+			r.Utilization, r.SupplyAPY, r.BorrowAPY, r.SupplyCap, r.BorrowCap,
+			r.CFactor, r.LFactor, r.Metadata["b_rate"], r.Metadata["d_rate"], r.OracleContract,
+			mapJSON(reserveConfig), mapJSONAny(meta), r.LedgerSeq)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// insertPositionSummarySnapshots is the per-account twin of insertReserveSnapshots:
+// from the same []PositionSummary upserted into current-state position_summaries, it
+// appends one row per account to position_summary_snapshots keyed
+// (address, protocol, ledger). observed_at is the ledger close time (out of the key)
+// so the append stays deterministic = f(ledger_range, code_version) with no
+// time.Now() dependency.
+//
+// The writer is change-only: an account gets a new row at this ledger only when its
+// economic state differs from the account's latest snapshot at an EARLIER ledger.
+// The comparison covers the economic columns and excludes observed_at and metadata
+// (close time / audit, not state), so an account whose value has not moved does not
+// accumulate a redundant row every ledger — which keeps the DISTINCT ON current view
+// fast and bounds growth now that retention is relaxed. A same-ledger reprojection
+// overwrites in place via ON CONFLICT; a row a later fold no longer produces for the
+// account is removed by the scoped orphan-sweep.
+func insertPositionSummarySnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, summaries []contractsv1.PositionSummary) error {
 	for _, s := range summaries {
 		_, err := tx.Exec(ctx, `
-			INSERT INTO position_summaries (
-				address, protocol, health_factor, net_apy, borrow_limit_pct, borrow_cap_usd,
-				deposited_usd, borrowed_usd, effective_collateral_usd, effective_liability_usd,
-				net_apy_weight_usd, liquidation_price, metadata, ledger, updated_at
-			) VALUES (
-				$1, $2, NULLIF($3,'')::numeric, COALESCE(NULLIF($4,''), '0')::numeric, NULLIF($5,'')::numeric, NULLIF($6,'')::numeric,
-				COALESCE(NULLIF($7,''), '0')::numeric, COALESCE(NULLIF($8,''), '0')::numeric, COALESCE(NULLIF($9,''), '0')::numeric, COALESCE(NULLIF($10,''), '0')::numeric,
-				COALESCE(NULLIF($11,''), '0')::numeric, NULLIF($12,'')::numeric, $13, $14, now()
+			INSERT INTO position_summary_snapshots (
+				observed_at, address, protocol, deposited_usd, borrowed_usd,
+				effective_collateral_usd, effective_liability_usd, net_apy,
+				net_apy_weight_usd, health_factor, borrow_limit_pct, borrow_cap_usd,
+				liquidation_price, metadata, ledger
 			)
-			ON CONFLICT (address, protocol) DO UPDATE SET
-				health_factor = EXCLUDED.health_factor,
-				net_apy = EXCLUDED.net_apy,
-				borrow_limit_pct = EXCLUDED.borrow_limit_pct,
-				borrow_cap_usd = EXCLUDED.borrow_cap_usd,
+			SELECT
+				$1, $2, $3, COALESCE(NULLIF($4,''), '0')::numeric, COALESCE(NULLIF($5,''), '0')::numeric,
+				COALESCE(NULLIF($6,''), '0')::numeric, COALESCE(NULLIF($7,''), '0')::numeric, COALESCE(NULLIF($8,''), '0')::numeric,
+				COALESCE(NULLIF($9,''), '0')::numeric, NULLIF($10,'')::numeric, NULLIF($11,'')::numeric, NULLIF($12,'')::numeric,
+				NULLIF($13,'')::numeric, $14, $15
+			WHERE NOT EXISTS (
+				SELECT 1 FROM (
+					SELECT * FROM position_summary_snapshots
+					WHERE address = $2 AND protocol = $3 AND ledger < $15
+					ORDER BY ledger DESC
+					LIMIT 1
+				) prev
+				WHERE prev.deposited_usd            = COALESCE(NULLIF($4,''), '0')::numeric
+				  AND prev.borrowed_usd             = COALESCE(NULLIF($5,''), '0')::numeric
+				  AND prev.effective_collateral_usd = COALESCE(NULLIF($6,''), '0')::numeric
+				  AND prev.effective_liability_usd  = COALESCE(NULLIF($7,''), '0')::numeric
+				  AND prev.net_apy                  = COALESCE(NULLIF($8,''), '0')::numeric
+				  AND prev.net_apy_weight_usd       = COALESCE(NULLIF($9,''), '0')::numeric
+				  AND prev.health_factor     IS NOT DISTINCT FROM NULLIF($10,'')::numeric
+				  AND prev.borrow_limit_pct  IS NOT DISTINCT FROM NULLIF($11,'')::numeric
+				  AND prev.borrow_cap_usd    IS NOT DISTINCT FROM NULLIF($12,'')::numeric
+				  AND prev.liquidation_price IS NOT DISTINCT FROM NULLIF($13,'')::numeric
+			)
+			ON CONFLICT (address, protocol, ledger) DO UPDATE SET
+				observed_at = EXCLUDED.observed_at,
 				deposited_usd = EXCLUDED.deposited_usd,
 				borrowed_usd = EXCLUDED.borrowed_usd,
 				effective_collateral_usd = EXCLUDED.effective_collateral_usd,
 				effective_liability_usd = EXCLUDED.effective_liability_usd,
+				net_apy = EXCLUDED.net_apy,
 				net_apy_weight_usd = EXCLUDED.net_apy_weight_usd,
+				health_factor = EXCLUDED.health_factor,
+				borrow_limit_pct = EXCLUDED.borrow_limit_pct,
+				borrow_cap_usd = EXCLUDED.borrow_cap_usd,
 				liquidation_price = EXCLUDED.liquidation_price,
-				metadata = EXCLUDED.metadata,
-				ledger = EXCLUDED.ledger,
-				updated_at = EXCLUDED.updated_at
-		`, s.Address, s.Protocol, s.HealthFactor, s.NetAPY, s.BorrowLimitPct, s.BorrowCapUSD, s.DepositedUSD, s.BorrowedUSD, s.EffectiveCollateralUSD, s.EffectiveLiabilityUSD, s.NetAPYWeightUSD, s.LiquidationPrice, mapJSONAny(summaryMetadataMap(s.Metadata, s.StructuredMetadata)), s.LedgerSeq)
+				metadata = EXCLUDED.metadata
+		`, observedAt.UTC(), s.Address, s.Protocol, s.DepositedUSD, s.BorrowedUSD,
+			s.EffectiveCollateralUSD, s.EffectiveLiabilityUSD, s.NetAPY,
+			s.NetAPYWeightUSD, s.HealthFactor, s.BorrowLimitPct, s.BorrowCapUSD,
+			s.LiquidationPrice, mapJSONAny(summaryMetadataMap(s.Metadata, s.StructuredMetadata)), s.LedgerSeq)
 		if err != nil {
 			return err
 		}
-		_ = closeTime
 	}
 	return nil
 }

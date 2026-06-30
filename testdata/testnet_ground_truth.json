@@ -1,0 +1,280 @@
+{
+  "meta": {
+    "_description": "Canonical frozen per-wallet ground truth for the relay on-chain valuation and health parity gate, reused by the correctness fixture replay and the later multi-relay consistency proof. Raw per-reserve inputs (b/d tokens, b/d rates, collateral/liability factors, oracle price, decimals) plus full-precision SDK-expected health factor, USD values, borrow limit and single-collateral liquidation price, at one pinned ledger of the standard testnet deploy.",
+    "deploy": "standard",
+    "network": "testnet",
+    "pool_contract": "CANNO5MLDIANFGZBIFUAYLY2GZLMJOVQKIGBEGWYWQRCRR3QYKEKJAXU",
+    "oracle_contract": "CCSXSQDUZLCRIGRWLCYK3F547PLBGSFTUVJRQCIXRO2ZDI3VIZKN3NH2",
+    "ledger_seq": 3356416,
+    "close_time": "2026-06-30T05:17:24.000Z",
+    "oracle_decimals": 7,
+    "oracle_prices": {
+      "USDC": 1,
+      "XLM": 0.42,
+      "wETH": 4000,
+      "wBTC": 100000
+    },
+    "oracle_prices_raw": {
+      "USDC": "10000000",
+      "XLM": "4200000",
+      "wETH": "40000000000",
+      "wBTC": "1000000000000"
+    },
+    "sdk": "@blend-capital/blend-sdk (PositionsEstimate float path)",
+    "health_factor_tolerance": "0.001"
+  },
+  "wallets": [
+    {
+      "address": "GD45E4REEFNE5IHWQM7ZNQV4DSFYOBWTFKCVXZNEXPXUHV3QLEKMK7RY",
+      "name": "JASON",
+      "cross_asset": true,
+      "reserves": [
+        {
+          "asset_code": "XLM",
+          "asset_id": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "reserve_version": "v2",
+          "oracle_price_raw": "4200000",
+          "oracle_decimals": 7,
+          "b_rate_raw": "1000057764898",
+          "d_rate_raw": "1000166783210",
+          "b_tokens_raw": "36620485790",
+          "d_tokens_raw": "0",
+          "c_factor_raw": "9000000",
+          "l_factor_raw": "9000000",
+          "asset_decimals": 7
+        },
+        {
+          "asset_code": "USDC",
+          "asset_id": "CCYM3TPDGQODFOC2OQDND6C7SKHO3TWD37CYN35I6K66JO5X3SUANEHN",
+          "reserve_version": "v2",
+          "oracle_price_raw": "10000000",
+          "oracle_decimals": 7,
+          "b_rate_raw": "1000065246975",
+          "d_rate_raw": "1000175887374",
+          "b_tokens_raw": "0",
+          "d_tokens_raw": "221426888",
+          "c_factor_raw": "9500000",
+          "l_factor_raw": "9500000",
+          "asset_decimals": 7
+        }
+      ],
+      "expected_health_factor": "59.38241469884524",
+      "expected_supply_usd": "3873.91052773",
+      "expected_borrow_usd": "22.1465835",
+      "expected_effective_collateral_usd": "1384.334324142",
+      "expected_effective_liability_usd": "23.3121932",
+      "expected_borrow_limit_pct": "0.016840002298179467",
+      "expected_liquidation_price": "0.007072800965235376"
+    },
+    {
+      "address": "GDIDSIWYVBDUGRMBEDGRWTPMQ6EILRV6MTSR4KPP4JKWM6Y2YSK3PN3X",
+      "name": "BOB",
+      "cross_asset": true,
+      "reserves": [
+        {
+          "asset_code": "XLM",
+          "asset_id": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "reserve_version": "v2",
+          "oracle_price_raw": "4200000",
+          "oracle_decimals": 7,
+          "b_rate_raw": "1000057764898",
+          "d_rate_raw": "1000166783210",
+          "b_tokens_raw": "46868196973",
+          "d_tokens_raw": "0",
+          "c_factor_raw": "9000000",
+          "l_factor_raw": "9000000",
+          "asset_decimals": 7
+        },
+        {
+          "asset_code": "USDC",
+          "asset_id": "CCYM3TPDGQODFOC2OQDND6C7SKHO3TWD37CYN35I6K66JO5X3SUANEHN",
+          "reserve_version": "v2",
+          "oracle_price_raw": "10000000",
+          "oracle_decimals": 7,
+          "b_rate_raw": "1000065246975",
+          "d_rate_raw": "1000175887374",
+          "b_tokens_raw": "197592759",
+          "d_tokens_raw": "883594042",
+          "c_factor_raw": "9500000",
+          "l_factor_raw": "9500000",
+          "asset_decimals": 7
+        }
+      ],
+      "expected_health_factor": "19.247175438656196",
+      "expected_supply_usd": "3221.4274646779995",
+      "expected_borrow_usd": "88.3749456",
+      "expected_effective_collateral_usd": "1790.492719676",
+      "expected_effective_liability_usd": "93.0262586",
+      "expected_borrow_limit_pct": "0.05195567542817691",
+      "expected_liquidation_price": ""
+    },
+    {
+      "address": "GC63ZSA6BJFN2AYVQ4IMVVYOKRNOJIYHRKD6E677YWJZWP24VJ2UIKAV",
+      "name": "CAROL",
+      "cross_asset": true,
+      "reserves": [
+        {
+          "asset_code": "XLM",
+          "asset_id": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "reserve_version": "v2",
+          "oracle_price_raw": "4200000",
+          "oracle_decimals": 7,
+          "b_rate_raw": "1000057764898",
+          "d_rate_raw": "1000166783210",
+          "b_tokens_raw": "48345752702",
+          "d_tokens_raw": "0",
+          "c_factor_raw": "9000000",
+          "l_factor_raw": "9000000",
+          "asset_decimals": 7
+        },
+        {
+          "asset_code": "USDC",
+          "asset_id": "CCYM3TPDGQODFOC2OQDND6C7SKHO3TWD37CYN35I6K66JO5X3SUANEHN",
+          "reserve_version": "v2",
+          "oracle_price_raw": "10000000",
+          "oracle_decimals": 7,
+          "b_rate_raw": "1000065246975",
+          "d_rate_raw": "1000175887374",
+          "b_tokens_raw": "20618634456",
+          "d_tokens_raw": "3101722075",
+          "c_factor_raw": "9500000",
+          "l_factor_raw": "9500000",
+          "asset_decimals": 7
+        }
+      ],
+      "expected_health_factor": "11.595226034427242",
+      "expected_supply_usd": "12878.522098008",
+      "expected_borrow_usd": "310.2267629",
+      "expected_effective_collateral_usd": "3786.4730928",
+      "expected_effective_liability_usd": "326.5544873",
+      "expected_borrow_limit_pct": "0.08624238949986075",
+      "expected_liquidation_price": ""
+    },
+    {
+      "address": "GCWDPBEEBFYIFVCCSGK2BUXHFYYDQYNW5RR4HJBW3QNVZCTLC2LMARTH",
+      "name": "DAVE",
+      "cross_asset": true,
+      "reserves": [
+        {
+          "asset_code": "XLM",
+          "asset_id": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "reserve_version": "v2",
+          "oracle_price_raw": "4200000",
+          "oracle_decimals": 7,
+          "b_rate_raw": "1000057764898",
+          "d_rate_raw": "1000166783210",
+          "b_tokens_raw": "39126277835",
+          "d_tokens_raw": "0",
+          "c_factor_raw": "9000000",
+          "l_factor_raw": "9000000",
+          "asset_decimals": 7
+        },
+        {
+          "asset_code": "wBTC",
+          "asset_id": "CDW3FDE5E3SDLUVVDE2MMJLSLCJ7Q3O7JQYJDRVFRAWCZRRVB5RTUJGP",
+          "reserve_version": "v2",
+          "oracle_price_raw": "1000000000000",
+          "oracle_decimals": 7,
+          "b_rate_raw": "1000048349530",
+          "d_rate_raw": "1000167732709",
+          "b_tokens_raw": "17999189",
+          "d_tokens_raw": "0",
+          "c_factor_raw": "9000000",
+          "l_factor_raw": "9000000",
+          "asset_decimals": 7
+        },
+        {
+          "asset_code": "USDC",
+          "asset_id": "CCYM3TPDGQODFOC2OQDND6C7SKHO3TWD37CYN35I6K66JO5X3SUANEHN",
+          "reserve_version": "v2",
+          "oracle_price_raw": "10000000",
+          "oracle_decimals": 7,
+          "b_rate_raw": "1000065246975",
+          "d_rate_raw": "1000175887374",
+          "b_tokens_raw": "1658811801",
+          "d_tokens_raw": "184888867",
+          "c_factor_raw": "9500000",
+          "l_factor_raw": "9500000",
+          "asset_decimals": 7
+        }
+      ],
+      "expected_health_factor": "8406.562865269127",
+      "expected_supply_usd": "182805.622349166",
+      "expected_borrow_usd": "18.4921387",
+      "expected_effective_collateral_usd": "163637.186137988",
+      "expected_effective_liability_usd": "19.4654092",
+      "expected_borrow_limit_pct": "0.00011895468053077912",
+      "expected_liquidation_price": ""
+    },
+    {
+      "address": "GAJXTT7RUORO3MZUKJTQDBRABHDZP4LLT2XA3ROXZGRPYDIEG7KCCKI7",
+      "name": "ALICE",
+      "cross_asset": false,
+      "reserves": [
+        {
+          "asset_code": "XLM",
+          "asset_id": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "reserve_version": "v2",
+          "oracle_price_raw": "4200000",
+          "oracle_decimals": 7,
+          "b_rate_raw": "1000057764898",
+          "d_rate_raw": "1000166783210",
+          "b_tokens_raw": "88935974701",
+          "d_tokens_raw": "25000000000",
+          "c_factor_raw": "9000000",
+          "l_factor_raw": "9000000",
+          "asset_decimals": 7
+        },
+        {
+          "asset_code": "wETH",
+          "asset_id": "CDPTCZLFOHXEXNWT7NV7HYTAAJZJJK74A3FEHJMYJ5KXURU7YBCIE74O",
+          "reserve_version": "v2",
+          "oracle_price_raw": "40000000000",
+          "oracle_decimals": 7,
+          "b_rate_raw": "1000147238576",
+          "d_rate_raw": "1000317005302",
+          "b_tokens_raw": "50000000",
+          "d_tokens_raw": "30000000",
+          "c_factor_raw": "8500000",
+          "l_factor_raw": "8000000",
+          "asset_decimals": 7
+        },
+        {
+          "asset_code": "wBTC",
+          "asset_id": "CDW3FDE5E3SDLUVVDE2MMJLSLCJ7Q3O7JQYJDRVFRAWCZRRVB5RTUJGP",
+          "reserve_version": "v2",
+          "oracle_price_raw": "1000000000000",
+          "oracle_decimals": 7,
+          "b_rate_raw": "1000048349530",
+          "d_rate_raw": "1000167732709",
+          "b_tokens_raw": "5000000",
+          "d_tokens_raw": "2000000",
+          "c_factor_raw": "9000000",
+          "l_factor_raw": "9000000",
+          "asset_decimals": 7
+        },
+        {
+          "asset_code": "USDC",
+          "asset_id": "CCYM3TPDGQODFOC2OQDND6C7SKHO3TWD37CYN35I6K66JO5X3SUANEHN",
+          "reserve_version": "v2",
+          "oracle_price_raw": "10000000",
+          "oracle_decimals": 7,
+          "b_rate_raw": "1000065246975",
+          "d_rate_raw": "1000175887374",
+          "b_tokens_raw": "101350428107",
+          "d_tokens_raw": "51519726711",
+          "c_factor_raw": "9500000",
+          "l_factor_raw": "9500000",
+          "asset_decimals": 7
+        }
+      ],
+      "expected_health_factor": "1.7113809838889644",
+      "expected_supply_usd": "319120.013104834",
+      "expected_borrow_usd": "38210.218360501996",
+      "expected_effective_collateral_usd": "74995.55532344001",
+      "expected_effective_liability_usd": "43821.659834631995",
+      "expected_borrow_limit_pct": "0.5843234261769037",
+      "expected_liquidation_price": ""
+    }
+  ]
+}
