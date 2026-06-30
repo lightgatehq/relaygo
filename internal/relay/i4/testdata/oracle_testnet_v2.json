@@ -1,0 +1,149 @@
+{
+  "meta": {
+    "decision": "D-10",
+    "description": "Frozen testnet ground-truth oracle for the I4 gate. Raw per-(pool,address,asset_id,position_type) bToken/dToken + underlying amounts and per-reserve bRate/dRate, keyed to relay TypedUserPositions/ReserveState. Valuation metrics (deferred T2-8) are intentionally absent.",
+    "network": "testnet",
+    "rpc_url": "https://soroban-testnet.stellar.org",
+    "network_passphrase": "Test SDF Network ; September 2015",
+    "pool_id": "CCTYPOKCVTKGP4OYJH4OKP7DI5Z2FH6KRLHKS67BAIMCQSHEE4YXCZCV",
+    "oracle_contract": "CDDLN5C4AU6JLNA74S6BY6YLWUCCDUEL5LJKBAWACV4Q36AFKHOWRMLV",
+    "pinned_ledger": 3352350,
+    "wallets": [
+      {
+        "identity": "alice",
+        "address": "GAJXTT7RUORO3MZUKJTQDBRABHDZP4LLT2XA3ROXZGRPYDIEG7KCCKI7",
+        "has_positions": true
+      },
+      {
+        "identity": "bob",
+        "address": "GDIDSIWYVBDUGRMBEDGRWTPMQ6EILRV6MTSR4KPP4JKWM6Y2YSK3PN3X",
+        "has_positions": false
+      },
+      {
+        "identity": "carol",
+        "address": "GC63ZSA6BJFN2AYVQ4IMVVYOKRNOJIYHRKD6E677YWJZWP24VJ2UIKAV",
+        "has_positions": false
+      },
+      {
+        "identity": "dave",
+        "address": "GCWDPBEEBFYIFVCCSGK2BUXHFYYDQYNW5RR4HJBW3QNVZCTLC2LMARTH",
+        "has_positions": false
+      },
+      {
+        "identity": "jason",
+        "address": "GD45E4REEFNE5IHWQM7ZNQV4DSFYOBWTFKCVXZNEXPXUHV3QLEKMK7RY",
+        "has_positions": false
+      }
+    ],
+    "generator": "scratchpad/blendralph/labs/wallet-positions.ts <address> --json",
+    "note": "Only alice holds positions on TestnetV2 at this pinned ledger; the other actors were scanned and hold no Positions entry. Plan VIII may re-pin/regenerate against a different bronze range; this meta block is the replay anchor."
+  },
+  "reserves": [
+    {
+      "pool_contract_id": "CCTYPOKCVTKGP4OYJH4OKP7DI5Z2FH6KRLHKS67BAIMCQSHEE4YXCZCV",
+      "asset_id": "CAAXHU7DCSVVY3QB6LXUDRHJXUA26SOISXYS3FEI2Y2V3NESSETOUOOI",
+      "reserve_index": 2,
+      "decimals": 7,
+      "b_rate": "1000000000000",
+      "d_rate": "1000000000000"
+    },
+    {
+      "pool_contract_id": "CCTYPOKCVTKGP4OYJH4OKP7DI5Z2FH6KRLHKS67BAIMCQSHEE4YXCZCV",
+      "asset_id": "CD27OKO3KMPQRSV4QCUQYGI5MF2LXZYJMGPR4YD7OY5OM5YZHEEEJIB3",
+      "reserve_index": 3,
+      "decimals": 7,
+      "b_rate": "1000000000000",
+      "d_rate": "1000000000000"
+    },
+    {
+      "pool_contract_id": "CCTYPOKCVTKGP4OYJH4OKP7DI5Z2FH6KRLHKS67BAIMCQSHEE4YXCZCV",
+      "asset_id": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+      "reserve_index": 0,
+      "decimals": 7,
+      "b_rate": "1000000000000",
+      "d_rate": "1000000000000"
+    },
+    {
+      "pool_contract_id": "CCTYPOKCVTKGP4OYJH4OKP7DI5Z2FH6KRLHKS67BAIMCQSHEE4YXCZCV",
+      "asset_id": "CDUGMSTQSBTTM6WL3TKZCUP2DIOT5ONTCDM4RS6IWETBWK7XQFM5HQJ6",
+      "reserve_index": 1,
+      "decimals": 7,
+      "b_rate": "1000000000000",
+      "d_rate": "1000000000000"
+    }
+  ],
+  "positions": [
+    {
+      "pool_contract_id": "CCTYPOKCVTKGP4OYJH4OKP7DI5Z2FH6KRLHKS67BAIMCQSHEE4YXCZCV",
+      "address": "GAJXTT7RUORO3MZUKJTQDBRABHDZP4LLT2XA3ROXZGRPYDIEG7KCCKI7",
+      "asset_id": "CAAXHU7DCSVVY3QB6LXUDRHJXUA26SOISXYS3FEI2Y2V3NESSETOUOOI",
+      "position_type": "collateral",
+      "b_tokens_raw": "5000000",
+      "d_tokens_raw": "0",
+      "underlying_raw": "5000000"
+    },
+    {
+      "pool_contract_id": "CCTYPOKCVTKGP4OYJH4OKP7DI5Z2FH6KRLHKS67BAIMCQSHEE4YXCZCV",
+      "address": "GAJXTT7RUORO3MZUKJTQDBRABHDZP4LLT2XA3ROXZGRPYDIEG7KCCKI7",
+      "asset_id": "CAAXHU7DCSVVY3QB6LXUDRHJXUA26SOISXYS3FEI2Y2V3NESSETOUOOI",
+      "position_type": "liability",
+      "b_tokens_raw": "0",
+      "d_tokens_raw": "2000000",
+      "underlying_raw": "2000000"
+    },
+    {
+      "pool_contract_id": "CCTYPOKCVTKGP4OYJH4OKP7DI5Z2FH6KRLHKS67BAIMCQSHEE4YXCZCV",
+      "address": "GAJXTT7RUORO3MZUKJTQDBRABHDZP4LLT2XA3ROXZGRPYDIEG7KCCKI7",
+      "asset_id": "CD27OKO3KMPQRSV4QCUQYGI5MF2LXZYJMGPR4YD7OY5OM5YZHEEEJIB3",
+      "position_type": "collateral",
+      "b_tokens_raw": "100000000000",
+      "d_tokens_raw": "0",
+      "underlying_raw": "100000000000"
+    },
+    {
+      "pool_contract_id": "CCTYPOKCVTKGP4OYJH4OKP7DI5Z2FH6KRLHKS67BAIMCQSHEE4YXCZCV",
+      "address": "GAJXTT7RUORO3MZUKJTQDBRABHDZP4LLT2XA3ROXZGRPYDIEG7KCCKI7",
+      "asset_id": "CD27OKO3KMPQRSV4QCUQYGI5MF2LXZYJMGPR4YD7OY5OM5YZHEEEJIB3",
+      "position_type": "liability",
+      "b_tokens_raw": "0",
+      "d_tokens_raw": "50000000000",
+      "underlying_raw": "50000000000"
+    },
+    {
+      "pool_contract_id": "CCTYPOKCVTKGP4OYJH4OKP7DI5Z2FH6KRLHKS67BAIMCQSHEE4YXCZCV",
+      "address": "GAJXTT7RUORO3MZUKJTQDBRABHDZP4LLT2XA3ROXZGRPYDIEG7KCCKI7",
+      "asset_id": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+      "position_type": "collateral",
+      "b_tokens_raw": "50000000000",
+      "d_tokens_raw": "0",
+      "underlying_raw": "50000000000"
+    },
+    {
+      "pool_contract_id": "CCTYPOKCVTKGP4OYJH4OKP7DI5Z2FH6KRLHKS67BAIMCQSHEE4YXCZCV",
+      "address": "GAJXTT7RUORO3MZUKJTQDBRABHDZP4LLT2XA3ROXZGRPYDIEG7KCCKI7",
+      "asset_id": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+      "position_type": "liability",
+      "b_tokens_raw": "0",
+      "d_tokens_raw": "25000000000",
+      "underlying_raw": "25000000000"
+    },
+    {
+      "pool_contract_id": "CCTYPOKCVTKGP4OYJH4OKP7DI5Z2FH6KRLHKS67BAIMCQSHEE4YXCZCV",
+      "address": "GAJXTT7RUORO3MZUKJTQDBRABHDZP4LLT2XA3ROXZGRPYDIEG7KCCKI7",
+      "asset_id": "CDUGMSTQSBTTM6WL3TKZCUP2DIOT5ONTCDM4RS6IWETBWK7XQFM5HQJ6",
+      "position_type": "collateral",
+      "b_tokens_raw": "50000000",
+      "d_tokens_raw": "0",
+      "underlying_raw": "50000000"
+    },
+    {
+      "pool_contract_id": "CCTYPOKCVTKGP4OYJH4OKP7DI5Z2FH6KRLHKS67BAIMCQSHEE4YXCZCV",
+      "address": "GAJXTT7RUORO3MZUKJTQDBRABHDZP4LLT2XA3ROXZGRPYDIEG7KCCKI7",
+      "asset_id": "CDUGMSTQSBTTM6WL3TKZCUP2DIOT5ONTCDM4RS6IWETBWK7XQFM5HQJ6",
+      "position_type": "liability",
+      "b_tokens_raw": "0",
+      "d_tokens_raw": "30000000",
+      "underlying_raw": "30000000"
+    }
+  ]
+}

@@ -30,8 +30,16 @@ type AdapterRegistration struct {
 	ContractResolver        *BlendContractResolver
 	V2WasmHashes            map[string]struct{}
 	Adapter                 ProtocolAdapter
-	BlendState              state.BlendStateReader
-	FactoryContract         map[string]struct{}
+	// Projector is the relay-owned, protocol-agnostic state core that folds each
+	// ledger's bronze raw_meta into typed state via the injected adapter's
+	// DecodeState. It replaces the retired cross-process DB round-trip state reader.
+	Projector *state.Projector
+	// priorState threads the projector's accumulator prior->next across ledgers.
+	// It lives on the edge (the registration), NOT on the pure projector, and is
+	// advanced once per ledger in processBundle. Single-goroutine per Service.Run,
+	// so no locking is required.
+	priorState      *contractsv1.LedgerState
+	FactoryContract map[string]struct{}
 }
 
 type Registry struct {
@@ -39,7 +47,7 @@ type Registry struct {
 	all         []*AdapterRegistration
 }
 
-func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool) (*Registry, error) {
+func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPassphrase string) (*Registry, error) {
 	r := &Registry{
 		byAdapterID: map[string]*AdapterRegistration{},
 		all:         make([]*AdapterRegistration, 0, 1),
@@ -69,16 +77,36 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool) (*Registry,
 			return nil, fmt.Errorf("create blend adapter: %w", err)
 		}
 
-		var stateReader state.BlendStateReader = state.NoopBlendStateReader{}
-		switch cfg.Blend.StateSource {
-		case "db":
-			stateReader = state.NewBlendSnapshotStateReader(pool, cfg.Blend.StateCacheTTL, cfg.Blend.StateSyncPipeline)
-		case "fixture_db":
-			stateReader = state.NewBlendFixtureStateReader(pool, cfg.Blend.StateCacheTTL)
-		case "none":
-		default:
-			return nil, fmt.Errorf("unsupported blend state source: %s", cfg.Blend.StateSource)
+		// Seed the adapter's owned-contract set from the configured pools so the
+		// in-process projector's OwnsContract filter folds their contract_data.
+		// Ownership is adapter-side; the relay's projector edge feeds discovered
+		// pools — here, the config-time set.
+		for contractID := range contractIDs {
+			adapter.RegisterContracts(contractID)
 		}
+
+		// Mark each configured price oracle as owned as well. The projector folds
+		// contract_data only for owned contracts, and a reserve's USD price is now
+		// read from its oracle's stored entries, so an unowned oracle would have its
+		// price changes filtered out before decode and reserves would never get a
+		// price. Oracles are seeded statically here, from the first ledger of the
+		// fold, rather than the moment a pool's config reveals its oracle address: a
+		// pool's config and its oracle's price can both land in the same ledger, and a
+		// registration done mid-fold could miss a price change ordered ahead of the
+		// config it was waiting on. The canonical deploy's oracle is known up front,
+		// so static registration is both simpler and deterministic.
+		for _, oracleID := range cfg.Blend.OracleContracts {
+			if id := strings.TrimSpace(oracleID); id != "" {
+				adapter.RegisterContracts(id)
+			}
+		}
+
+		// Build the relay-owned projector around the injected adapter. The
+		// projector is the pure state core; it replaces the cross-process
+		// blend-state DB round-trip reader entirely — state is now folded
+		// in-process from bronze raw_meta, so the cfg.Blend.StateSource reader path
+		// (db / fixture_db / snapshot) is gone.
+		projector := state.NewProjector(adapter, networkPassphrase)
 
 		reg := &AdapterRegistration{
 			ProtocolID:              cfg.Blend.ProtocolID,
@@ -93,14 +121,13 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool) (*Registry,
 			ContractResolver:        NewBlendContractResolver(pool, contractIDs, cfg.Blend.DiscoveryRefreshInterval),
 			V2WasmHashes:            v2Hashes,
 			Adapter:                 adapter,
-			BlendState:              stateReader,
+			Projector:               projector,
 			FactoryContract:         map[string]struct{}{},
 		}
 		// Seed the factory-discovery set from the configured Blend contracts.
 		// Operators feed one-shot EnumeratePools output back in via the Blend
-		// config's pool_contracts / contract_ids (D-07); those flow into
-		// contractIDs above and are mirrored here so ContractsTracked reflects
-		// the discovered pool set.
+		// config's pool_contracts / contract_ids; those flow into contractIDs above
+		// and are mirrored here so ContractsTracked reflects the discovered pool set.
 		for contractID := range contractIDs {
 			reg.FactoryContract[contractID] = struct{}{}
 		}

@@ -13,7 +13,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/orion/lightgate-relay/internal/blendstate"
 	"github.com/orion/lightgate-relay/internal/buildinfo"
 	"github.com/orion/lightgate-relay/internal/config"
 	"github.com/orion/lightgate-relay/internal/db"
@@ -64,13 +63,27 @@ func runRelay(args []string) {
 	}
 	defer repo.Close()
 
-	registry, err := relay.NewRegistry(cfg.Registry, repo.Pool())
+	registry, err := relay.NewRegistry(cfg.Registry, repo.Pool(), cfg.NetworkPassphrase)
 	if err != nil {
 		slog.Error("create relay registry", "error", err)
 		os.Exit(1)
 	}
 	router := relay.NewRouter(registry)
-	store := orion.New(repo.Pool())
+
+	// Choose the gold write-mode once, here where everything is wired together.
+	// Replay reprojects a whole bronze range, so it overwrites gold and sweeps out
+	// any snapshot rows the corrected projection no longer produces; live only tails
+	// forward and keeps the guard that skips already-stored ledgers. Everything
+	// downstream of here is mode-agnostic.
+	writeMode := orion.WriteConstructive
+	if cfg.Mode == "replay" {
+		writeMode = orion.WriteReprojectWithSweep
+	}
+	store, err := orion.NewWriter(orion.WriterConfig{Pool: repo.Pool(), Mode: writeMode})
+	if err != nil {
+		slog.Error("create gold writer", "error", err)
+		os.Exit(1)
+	}
 
 	promReg := prometheus.NewRegistry()
 	metrics := observability.NewRelayMetrics(promReg)
@@ -103,12 +116,12 @@ func runRelay(args []string) {
 	}
 }
 
-// runDiscoverPools is the one-shot PoolFactory enumeration path (D-07): read
-// the configured factory contracts' storage via a ledger-pinned
-// GetLedgerEntries endpoint, list the deployed pool addresses, and print a
-// contract_ids YAML snippet the operator pastes into the relay/state-sync
-// config so the registry tracks the discovered pools. No daily refresh loop is
-// added here — full auto-sync is deferred to daccred/relay.lightgate.xyz#1.
+// runDiscoverPools is the one-shot PoolFactory enumeration path: read the
+// configured factory contracts' storage via a ledger-pinned GetLedgerEntries
+// endpoint, list the deployed pool addresses, and print a contract_ids YAML
+// snippet the operator pastes into the relay config so the registry tracks the
+// discovered pools. No daily refresh loop here — full auto-sync is left to a
+// later change.
 func runDiscoverPools(args []string) {
 	var configPath string
 	var rpcURL string
@@ -141,7 +154,7 @@ func runDiscoverPools(args []string) {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	client := blendstate.NewLedgerEntriesClient(endpoint)
+	client := relay.NewLedgerEntriesClient(endpoint)
 	defer client.Close()
 
 	discovered := map[string]struct{}{}
