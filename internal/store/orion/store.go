@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -161,49 +162,94 @@ func (s *Store) PersistLedger(
 	return tx.Commit(ctx)
 }
 
+// entitySweep describes one per-ledger snapshot table the orphan-sweep manages:
+// the table name, the identity columns its concat_ws key is built from (as the
+// exact SQL fragment, byte-matching the produced-key builder), and how to derive
+// this ledger's produced identity keys from a write. Adding a snapshot entity is
+// one slice entry, not another hand-written DELETE.
+type entitySweep struct {
+	table        string
+	identityCols string
+	keys         func(w AdapterLedgerWrite) []string
+}
+
+// snapshotSweeps is the set of per-ledger snapshot tables swept on a reprojection:
+// positions, reserves, and (since this sprint) per-account summaries. Each entry's
+// identityCols must match its keyFn column order/separator exactly so the SQL-side
+// row key and the Go-side produced key compare byte-for-byte.
+var snapshotSweeps = []entitySweep{
+	{
+		table:        "position_snapshots",
+		identityCols: "address, protocol, contract, asset_id, position_type::text",
+		keys: func(w AdapterLedgerWrite) []string {
+			out := make([]string, 0, len(w.Output.Positions))
+			for _, p := range w.Output.Positions {
+				out = append(out, positionSnapshotKey(w.Protocol, p))
+			}
+			return out
+		},
+	},
+	{
+		table:        "reserve_snapshots",
+		identityCols: "protocol, contract, asset_id",
+		keys: func(w AdapterLedgerWrite) []string {
+			out := make([]string, 0, len(w.Output.Reserves))
+			for _, r := range w.Output.Reserves {
+				out = append(out, reserveSnapshotKey(w.Protocol, r))
+			}
+			return out
+		},
+	},
+	{
+		table:        "position_summary_snapshots",
+		identityCols: "address, protocol",
+		keys: func(w AdapterLedgerWrite) []string {
+			out := make([]string, 0, len(w.Output.Summaries))
+			for _, sum := range w.Output.Summaries {
+				out = append(out, positionSummarySnapshotKey(w.Protocol, sum))
+			}
+			return out
+		},
+	},
+}
+
 // SweepOrphans deletes per-ledger snapshot rows at ledgerSeq whose identity was
 // NOT produced by this ledger's writes — the orphan-sweep. It derives the
 // produced (identity) key set internally from the writes already handed to
-// PersistLedger (no extra plumbing, no signature change) and runs bounded
-// deletes for BOTH per-ledger gold tables (position_snapshots, reserve_snapshots)
-// inside the caller's transaction. An empty produced set means the ledger
-// produced nothing for that table, so every row at the ledger is an orphan.
+// PersistLedger (no extra plumbing, no signature change) and runs one bounded
+// delete per snapshot table (positions, reserves, summaries) inside the caller's
+// transaction. An empty produced set means the ledger produced nothing for that
+// table, so every row at the ledger is an orphan.
 func (s *Store) SweepOrphans(ctx context.Context, tx pgx.Tx, ledgerSeq int64, writes []AdapterLedgerWrite) error {
-	positionKeys := make([]string, 0)
-	reserveKeys := make([]string, 0)
-	for _, write := range writes {
-		if write.Output == nil {
-			continue
+	for _, entity := range snapshotSweeps {
+		produced := make([]string, 0)
+		for _, write := range writes {
+			if write.Output == nil {
+				continue
+			}
+			produced = append(produced, entity.keys(write)...)
 		}
-		for _, p := range write.Output.Positions {
-			positionKeys = append(positionKeys, positionSnapshotKey(write.Protocol, p))
+		// The `ledger BETWEEN $1 AND $1` scope is load-bearing: the sweep only ever
+		// deletes rows AT this ledger, never history, so a range reprojection is the
+		// sum of per-ledger sweeps and an unchanged account's change-only row at an
+		// earlier ledger is never touched. The table and identity columns are
+		// compile-time constants from snapshotSweeps, never request input.
+		query := fmt.Sprintf(`
+			DELETE FROM %s
+			WHERE ledger BETWEEN $1 AND $1
+			  AND concat_ws(E'\x1f', %s) <> ALL($2::text[])
+		`, entity.table, entity.identityCols)
+		if _, err := tx.Exec(ctx, query, ledgerSeq, produced); err != nil {
+			return err
 		}
-		for _, r := range write.Output.Reserves {
-			reserveKeys = append(reserveKeys, reserveSnapshotKey(write.Protocol, r))
-		}
-	}
-
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM position_snapshots
-		WHERE ledger BETWEEN $1 AND $1
-		  AND concat_ws(E'\x1f', address, protocol, contract, asset_id, position_type::text) <> ALL($2::text[])
-	`, ledgerSeq, positionKeys); err != nil {
-		return err
-	}
-
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM reserve_snapshots
-		WHERE ledger BETWEEN $1 AND $1
-		  AND concat_ws(E'\x1f', protocol, contract, asset_id) <> ALL($2::text[])
-	`, ledgerSeq, reserveKeys); err != nil {
-		return err
 	}
 	return nil
 }
 
-// positionSnapshotKey / reserveSnapshotKey build the produced-identity key with
-// the same separator + column order the SweepOrphans concat_ws uses, so the
-// Go-side produced set and the SQL-side row key compare byte-for-byte.
+// positionSnapshotKey / reserveSnapshotKey / positionSummarySnapshotKey build the
+// produced-identity key with the same separator + column order the SweepOrphans
+// concat_ws uses, so the Go-side produced set and the SQL-side row key compare
+// byte-for-byte.
 func positionSnapshotKey(protocol string, p contractsv1.Position) string {
 	return strings.Join([]string{
 		p.Address, protocol, p.ContractID, p.AssetID, normalizePositionType(string(p.PositionType)),
@@ -212,6 +258,10 @@ func positionSnapshotKey(protocol string, p contractsv1.Position) string {
 
 func reserveSnapshotKey(protocol string, r contractsv1.Reserve) string {
 	return strings.Join([]string{protocol, r.ContractID, r.AssetID}, "\x1f")
+}
+
+func positionSummarySnapshotKey(protocol string, s contractsv1.PositionSummary) string {
+	return strings.Join([]string{s.Address, protocol}, "\x1f")
 }
 
 func adapterHealthForWrite(write AdapterLedgerWrite) (string, string) {

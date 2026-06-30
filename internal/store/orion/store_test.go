@@ -201,8 +201,9 @@ func TestPersistLedgerSummarySnapshotChangeOnly(t *testing.T) {
 
 // TestSweepOrphansReprojectVsConstructive proves that under reproject-with-sweep,
 // PersistLedger removes per-ledger snapshot rows whose identity the ledger did not
-// produce (both position_snapshots and reserve_snapshots); under the constructive
-// default, the same orphan survives.
+// produce across ALL three snapshot tables (position_snapshots, reserve_snapshots
+// and position_summary_snapshots — the table-driven sweep); under the constructive
+// default, the same orphans survive.
 func TestSweepOrphansReprojectVsConstructive(t *testing.T) {
 	pool := newTestPool(t)
 	ctx := context.Background()
@@ -222,6 +223,13 @@ func TestSweepOrphansReprojectVsConstructive(t *testing.T) {
 			VALUES ($1, 'GORPHAN', 'blend', 'CORPHAN', 'CASSET', 'supply', $2)`, closeTime, ledger); err != nil {
 			t.Fatalf("seed position orphan: %v", err)
 		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO position_summary_snapshots (
+				observed_at, address, protocol, deposited_usd, borrowed_usd,
+				effective_collateral_usd, effective_liability_usd, net_apy, net_apy_weight_usd, ledger
+			) VALUES ($1, 'GORPHAN', 'blend', 0, 0, 0, 0, 0, 0, $2)`, closeTime, ledger); err != nil {
+			t.Fatalf("seed summary orphan: %v", err)
+		}
 	}
 
 	write := AdapterLedgerWrite{
@@ -236,10 +244,16 @@ func TestSweepOrphansReprojectVsConstructive(t *testing.T) {
 				Address: "GUSER", Protocol: "blend", ContractID: "CPOOL", AssetID: "CASSET",
 				PositionType: "supply", ShareAmount: "10", AssetAmount: "10", LedgerSeq: ledger,
 			}},
+			Summaries: []contractsv1.PositionSummary{{
+				Address: "GUSER", Protocol: "blend", HealthFactor: "1.5", NetAPY: "0.05",
+				BorrowLimitPct: "0.40", DepositedUSD: "1000", BorrowedUSD: "250",
+				EffectiveCollateralUSD: "800", EffectiveLiabilityUSD: "250",
+				NetAPYWeightUSD: "1000", LedgerSeq: ledger,
+			}},
 		},
 	}
 
-	orphanCounts := func() (reserve, position int) {
+	orphanCounts := func() (reserve, position, summary int) {
 		t.Helper()
 		if err := pool.QueryRow(ctx, `SELECT count(*) FROM reserve_snapshots WHERE contract='CORPHAN' AND ledger=$1`, ledger).Scan(&reserve); err != nil {
 			t.Fatalf("count reserve orphan: %v", err)
@@ -247,18 +261,24 @@ func TestSweepOrphansReprojectVsConstructive(t *testing.T) {
 		if err := pool.QueryRow(ctx, `SELECT count(*) FROM position_snapshots WHERE contract='CORPHAN' AND ledger=$1`, ledger).Scan(&position); err != nil {
 			t.Fatalf("count position orphan: %v", err)
 		}
-		return reserve, position
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM position_summary_snapshots WHERE address='GORPHAN' AND ledger=$1`, ledger).Scan(&summary); err != nil {
+			t.Fatalf("count summary orphan: %v", err)
+		}
+		return reserve, position, summary
 	}
 	producedPresent := func() bool {
 		t.Helper()
-		var reserve, position int
+		var reserve, position, summary int
 		if err := pool.QueryRow(ctx, `SELECT count(*) FROM reserve_snapshots WHERE contract='CPOOL' AND ledger=$1`, ledger).Scan(&reserve); err != nil {
 			t.Fatalf("count produced reserve: %v", err)
 		}
 		if err := pool.QueryRow(ctx, `SELECT count(*) FROM position_snapshots WHERE contract='CPOOL' AND ledger=$1`, ledger).Scan(&position); err != nil {
 			t.Fatalf("count produced position: %v", err)
 		}
-		return reserve == 1 && position == 1
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM position_summary_snapshots WHERE address='GUSER' AND ledger=$1`, ledger).Scan(&summary); err != nil {
+			t.Fatalf("count produced summary: %v", err)
+		}
+		return reserve == 1 && position == 1 && summary == 1
 	}
 
 	// reproject-with-sweep: the orphan at this ledger is swept, produced rows kept.
@@ -271,14 +291,14 @@ func TestSweepOrphansReprojectVsConstructive(t *testing.T) {
 	if err := reproject.PersistLedger(ctx, "relay_blend", "event_backfill", ledger, closeTime, []AdapterLedgerWrite{write}, nil); err != nil {
 		t.Fatalf("reproject persist: %v", err)
 	}
-	if rc, pc := orphanCounts(); rc != 0 || pc != 0 {
-		t.Fatalf("reproject-with-sweep left orphans: reserve=%d position=%d", rc, pc)
+	if rc, pc, sc := orphanCounts(); rc != 0 || pc != 0 || sc != 0 {
+		t.Fatalf("reproject-with-sweep left orphans: reserve=%d position=%d summary=%d", rc, pc, sc)
 	}
 	if !producedPresent() {
 		t.Fatal("reproject-with-sweep deleted the produced rows it should keep")
 	}
 
-	// constructive (default): the same orphan survives.
+	// constructive (default): the same orphans survive.
 	truncateGold(t, pool)
 	seedOrphans()
 	constructive, err := NewWriter(WriterConfig{Pool: pool, Mode: WriteConstructive})
@@ -288,8 +308,8 @@ func TestSweepOrphansReprojectVsConstructive(t *testing.T) {
 	if err := constructive.PersistLedger(ctx, "relay_blend", "event_backfill", ledger, closeTime, []AdapterLedgerWrite{write}, nil); err != nil {
 		t.Fatalf("constructive persist: %v", err)
 	}
-	if rc, pc := orphanCounts(); rc != 1 || pc != 1 {
-		t.Fatalf("constructive mode swept orphans it should keep: reserve=%d position=%d", rc, pc)
+	if rc, pc, sc := orphanCounts(); rc != 1 || pc != 1 || sc != 1 {
+		t.Fatalf("constructive mode swept orphans it should keep: reserve=%d position=%d summary=%d", rc, pc, sc)
 	}
 }
 
