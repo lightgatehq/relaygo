@@ -20,7 +20,11 @@ import (
 )
 
 type Service struct {
-	Config               *config.RelayConfig
+	Config *config.RelayConfig
+	// Repo is the bronze pool: it reads raw_ledgers (the ledger log) and the raw
+	// coverage counts. Store is the gold pool: it writes the served read-model
+	// (snapshots + cursor, one atomic tx) and is read for the cursor. In single-DB
+	// mode both pools resolve to the same database.
 	Repo                 *db.Repository
 	Registry             *Registry
 	Router               *Router
@@ -343,8 +347,12 @@ func (s *Service) refreshCoverage(ctx context.Context, startLedger int64) {
 }
 
 func (s *Service) cursorStart(ctx context.Context) (int64, bool, error) {
+	// The cursor lives in gold — it is written atomically with the gold snapshot
+	// rows in PersistLedger — so it must be read from the gold pool, not the bronze
+	// pool that serves raw_ledgers. In single-DB mode the two pools resolve to the
+	// same database and this is identical to the pre-split read.
 	var ledger *int64
-	err := s.Repo.Pool().QueryRow(ctx, `
+	err := s.Store.Pool().QueryRow(ctx, `
 		SELECT ledger
 		FROM cursors
 		WHERE name = $1
