@@ -56,12 +56,77 @@ type RelayBlendConfig struct {
 	DiscoveryRefreshInterval time.Duration `yaml:"discovery_refresh_interval"`
 	AllowUnknownV2           bool          `yaml:"allow_unknown_v2"`
 	V2WasmHashes             []string      `yaml:"v2_wasm_hashes"`
-	ContractIDs              []string      `yaml:"contract_ids"`
+	ContractIDs              []ContractRef `yaml:"contract_ids"`
 	// OracleContracts lists the Blend price-oracle contracts the relay must fold.
 	// The in-process projector only decodes contract_data for contracts the adapter
 	// owns, and a reserve's USD price now comes from the oracle's stored entries, so
 	// each pool's oracle has to be an owned contract for the price to reach decode.
-	OracleContracts []string `yaml:"oracle_contracts"`
+	OracleContracts []ContractRef `yaml:"oracle_contracts"`
+}
+
+// ContractRef is one entry in contract_ids / oracle_contracts: a contract id plus
+// an optional deploy_ledger_pin. The pin is config metadata — it does NOT trigger
+// an RPC bootstrap read; it records the ledger at which the contract's deploy /
+// bootstrap contract_data (reserve config, the oracle's initial price map) was
+// written, so the smallest pin derives the bronze ingest floor (see
+// MinDeployLedgerPin). Folding from that floor captures those bootstrap Sets
+// in-window, and the cross-ledger oracle carry mirrors them forward. A zero or
+// absent pin means unpinned.
+type ContractRef struct {
+	ID              string `yaml:"id"`
+	DeployLedgerPin int64  `yaml:"deploy_ledger_pin"`
+}
+
+// UnmarshalYAML accepts either a plain scalar string (back-compat: `- CCSX…` ->
+// {ID: that, DeployLedgerPin: 0}) or a mapping ({id, deploy_ledger_pin}), so
+// configs predating the pin still load unchanged.
+func (c *ContractRef) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind == yaml.ScalarNode {
+		c.ID = value.Value
+		c.DeployLedgerPin = 0
+		return nil
+	}
+	// Decode into a plain alias to avoid recursing into this method.
+	type contractRefObject struct {
+		ID              string `yaml:"id"`
+		DeployLedgerPin int64  `yaml:"deploy_ledger_pin"`
+	}
+	var obj contractRefObject
+	if err := value.Decode(&obj); err != nil {
+		return err
+	}
+	c.ID = obj.ID
+	c.DeployLedgerPin = obj.DeployLedgerPin
+	return nil
+}
+
+// ContractRefs builds unpinned ContractRefs from plain ids — for call sites
+// (tests, the conformance harness) that only need ownership, not a deploy pin.
+func ContractRefs(ids ...string) []ContractRef {
+	refs := make([]ContractRef, 0, len(ids))
+	for _, id := range ids {
+		refs = append(refs, ContractRef{ID: id})
+	}
+	return refs
+}
+
+// MinDeployLedgerPin returns the smallest positive deploy_ledger_pin across the
+// pool and oracle contract refs, or 0 when none is pinned. This is the derived
+// bronze ingest floor: ingesting from this ledger captures each pinned contract's
+// deploy/bootstrap Sets in-window so the in-process fold (and the oracle
+// price-index carry) can mirror them forward instead of surfacing null prices.
+func (b RelayBlendConfig) MinDeployLedgerPin() int64 {
+	var min int64
+	consider := func(refs []ContractRef) {
+		for _, ref := range refs {
+			if ref.DeployLedgerPin > 0 && (min == 0 || ref.DeployLedgerPin < min) {
+				min = ref.DeployLedgerPin
+			}
+		}
+	}
+	consider(b.ContractIDs)
+	consider(b.OracleContracts)
+	return min
 }
 
 type RelayCursorConfig struct {

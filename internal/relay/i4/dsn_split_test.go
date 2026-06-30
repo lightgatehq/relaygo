@@ -78,7 +78,7 @@ func TestI4_DSNSplit_BronzeReadGoldWrite(t *testing.T) {
 			AdapterID:                "blend",
 			ProtocolID:               "blend",
 			AllowUnknownV2:           true,
-			ContractIDs:              []string{gt.Meta.PoolContract},
+			ContractIDs:              config.ContractRefs(gt.Meta.PoolContract),
 			DiscoveryRefreshInterval: time.Hour,
 		}},
 	}

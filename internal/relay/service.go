@@ -40,6 +40,7 @@ func (s *Service) Run(ctx context.Context) error {
 	if err := s.syncProtocolRegistrations(ctx); err != nil {
 		return err
 	}
+	s.warnIfFlooredAboveDeployPins()
 	switch s.Config.Mode {
 	case "live":
 		return s.runLive(ctx)
@@ -48,6 +49,30 @@ func (s *Service) Run(ctx context.Context) error {
 	default:
 		return fmt.Errorf("unsupported relay mode: %s", s.Config.Mode)
 	}
+}
+
+// warnIfFlooredAboveDeployPins derives the bronze ingest floor from the
+// configured deploy_ledger_pins and, in replay mode, warns when the replay floor
+// starts ABOVE it — the deploy/bootstrap Sets for the pinned contracts (an
+// oracle's initial price map, reserve config) would then never enter the fold, so
+// reserves surface a null price and every health factor / USD value goes null. It
+// never re-floors the run: a pin derives the floor at the ingest layer, not here.
+// In live mode there is no fixed start floor, so it only logs the derived pin.
+func (s *Service) warnIfFlooredAboveDeployPins() {
+	pin := s.Config.Registry.Blend.MinDeployLedgerPin()
+	if pin <= 0 {
+		return
+	}
+	if s.Config.Mode == "replay" {
+		if floor := s.Config.Replay.StartLedger; floor > 0 && floor > pin {
+			s.Logger.Warn("replay floor is above the derived deploy-ledger pin; "+
+				"bootstrap Sets for pinned contracts may be missing and HF/USD may be null",
+				"replay_start_ledger", floor, "min_deploy_ledger_pin", pin)
+			return
+		}
+	}
+	s.Logger.Info("derived deploy-ledger floor from contract pins",
+		"min_deploy_ledger_pin", pin, "mode", s.Config.Mode)
 }
 
 func (s *Service) syncProtocolRegistrations(ctx context.Context) error {

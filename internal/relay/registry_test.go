@@ -20,8 +20,8 @@ func TestOracleContractsRegisteredAsOwned(t *testing.T) {
 			Enabled:         true,
 			AdapterID:       "blend",
 			ProtocolID:      "blend",
-			ContractIDs:     []string{"CANNO5MLDIANFGZBIFUAYLY2GZLMJOVQKIGBEGWYWQRCRR3QYKEKJAXU"},
-			OracleContracts: []string{oracleID},
+			ContractIDs:     config.ContractRefs("CANNO5MLDIANFGZBIFUAYLY2GZLMJOVQKIGBEGWYWQRCRR3QYKEKJAXU"),
+			OracleContracts: config.ContractRefs(oracleID),
 		},
 	}
 

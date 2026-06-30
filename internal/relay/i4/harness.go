@@ -387,7 +387,7 @@ func (h *Harness) relayConfig(node *pgNode) *config.RelayConfig {
 			AdapterID:                "blend",
 			ProtocolID:               "blend",
 			AllowUnknownV2:           true,
-			ContractIDs:              h.cfg.PoolContractIDs,
+			ContractIDs:              config.ContractRefs(h.cfg.PoolContractIDs...),
 			DiscoveryRefreshInterval: time.Hour,
 		}},
 	}

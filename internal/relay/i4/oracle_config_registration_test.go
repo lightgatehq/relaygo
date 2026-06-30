@@ -39,8 +39,8 @@ func TestOracleRegistrationDrivenByRunConfig(t *testing.T) {
 			AdapterID:       "blend",
 			ProtocolID:      "blend",
 			AllowUnknownV2:  true,
-			ContractIDs:     []string{bronze.PoolContract},
-			OracleContracts: oracleContracts,
+			ContractIDs:     config.ContractRefs(bronze.PoolContract),
+			OracleContracts: config.ContractRefs(oracleContracts...),
 		}}
 		// A nil pool is fine: the resolver only touches it on a discovery refresh
 		// this fold never triggers.
