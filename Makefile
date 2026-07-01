@@ -3,7 +3,7 @@ GO ?= go
 .PHONY: build run lint test test-i4 tidy docker-build
 
 build:
-	$(GO) build -o bin/lightgate-relay ./cmd/lightgate-relay
+	$(GO) build -o bin/relay.lightgate.bin ./cmd/lightgate-relay
 
 # Dev run: relay in the mode set by relay.yaml (replay). Source ~/orion/dev.env first.
 run:
@@ -37,7 +37,7 @@ tidy:
 
 docker-build:
 	rm -rf .docker-build
-	mkdir -p .docker-build/lightgate-relay
-	cp -a cmd internal migrations go.mod go.sum Dockerfile relay.yaml blend-state-sync.yaml env.example .docker-build/lightgate-relay/
-	docker build -f .docker-build/lightgate-relay/Dockerfile -t lightgate-relay:local .docker-build
+	mkdir -p .docker-build/relay.lightgate.bin
+	cp -a cmd internal migrations go.mod go.sum Dockerfile relay.yaml blend-state-sync.yaml env.example .docker-build/relay.lightgate.bin/
+	docker build -f .docker-build/relay.lightgate.bin/Dockerfile -t relay.lightgate.bin:local .docker-build
 	rm -rf .docker-build
