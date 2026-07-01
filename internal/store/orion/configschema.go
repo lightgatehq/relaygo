@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	contractsv1 "github.com/daccred/lidapters/contracts/v1"
+	"github.com/daccred/lidapters/contracts"
 )
 
 // The relay is a generic config-storage host: it renders and writes config tables
@@ -29,8 +29,8 @@ const configFixedColumns = `    entity_key TEXT NOT NULL,
 // its drift test derive from, so the migration provably matches the manifest. The
 // output is deterministic: schemas are emitted in table-name order, columns and
 // indexes in declared order.
-func RenderConfigDDL(schemas []contractsv1.ConfigTableSchema) string {
-	ordered := append([]contractsv1.ConfigTableSchema(nil), schemas...)
+func RenderConfigDDL(schemas []contracts.ConfigTableSchema) string {
+	ordered := append([]contracts.ConfigTableSchema(nil), schemas...)
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Table < ordered[j].Table })
 
 	var b strings.Builder

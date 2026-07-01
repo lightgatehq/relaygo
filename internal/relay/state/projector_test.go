@@ -7,12 +7,12 @@ import (
 	"sort"
 	"testing"
 
-	contractsv1 "github.com/daccred/lidapters/contracts/v1"
+	"github.com/daccred/lidapters/contracts"
 	"github.com/stellar/go-stellar-sdk/network"
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
 
-// fakeAdapter is a deterministic test double for contractsv1.ProtocolAdapter. It
+// fakeAdapter is a deterministic test double for contracts.ProtocolAdapter. It
 // is injected at the projector's system boundary so the projector's
 // extract -> OwnsContract filter -> DecodeState threading is observable without
 // coupling the test to any real protocol decode. DecodeState is a pure function of
@@ -28,14 +28,14 @@ func (f *fakeAdapter) ID() string                  { return "fake" }
 func (f *fakeAdapter) Protocol() string            { return "fake" }
 func (f *fakeAdapter) OwnsContract(id string) bool { return f.ownAll || f.owned[id] }
 
-func (f *fakeAdapter) DecodeState(prior *contractsv1.LedgerState, changes []contractsv1.ContractDataChange, _ int64) (*contractsv1.LedgerState, error) {
+func (f *fakeAdapter) DecodeState(prior *contracts.LedgerState, changes []contracts.ContractDataChange, _ int64) (*contracts.LedgerState, error) {
 	seen := map[string]bool{}
-	pools := make([]contractsv1.PoolState, 0)
+	pools := make([]contracts.PoolState, 0)
 	if prior != nil {
 		for _, p := range prior.Pools {
 			if !seen[p.ContractID] {
 				seen[p.ContractID] = true
-				pools = append(pools, contractsv1.PoolState{ContractID: p.ContractID, PoolStatus: p.PoolStatus})
+				pools = append(pools, contracts.PoolState{ContractID: p.ContractID, PoolStatus: p.PoolStatus})
 			}
 		}
 	}
@@ -46,15 +46,15 @@ func (f *fakeAdapter) DecodeState(prior *contractsv1.LedgerState, changes []cont
 		}
 		if !seen[c.ContractID] {
 			seen[c.ContractID] = true
-			pools = append(pools, contractsv1.PoolState{ContractID: c.ContractID, PoolStatus: status})
+			pools = append(pools, contracts.PoolState{ContractID: c.ContractID, PoolStatus: status})
 		}
 	}
 	sort.Slice(pools, func(i, j int) bool { return pools[i].ContractID < pools[j].ContractID })
-	return &contractsv1.LedgerState{Pools: pools}, nil
+	return &contracts.LedgerState{Pools: pools}, nil
 }
 
-func (f *fakeAdapter) Transform(input contractsv1.TransformInput) (*contractsv1.TransformOutput, error) {
-	return &contractsv1.TransformOutput{LedgerSeq: input.LedgerSeq}, nil
+func (f *fakeAdapter) Transform(input contracts.TransformInput) (*contracts.TransformOutput, error) {
+	return &contracts.TransformOutput{LedgerSeq: input.LedgerSeq}, nil
 }
 
 func TestProjector_FiltersToOwnedContracts(t *testing.T) {
@@ -88,7 +88,7 @@ func TestProjector_ThreadsPriorIntoNext(t *testing.T) {
 	idA := contractIDString(t, hashA)
 	priorID := contractIDString(t, xdr.Hash{0x01})
 
-	prior := &contractsv1.LedgerState{Pools: []contractsv1.PoolState{{ContractID: priorID, PoolStatus: "live"}}}
+	prior := &contracts.LedgerState{Pools: []contracts.PoolState{{ContractID: priorID, PoolStatus: "live"}}}
 	rawMeta := closeMetaV0WithChanges(t, network.TestNetworkPassphrase, 200, xdr.LedgerEntryChanges{
 		createChange(t, contractDataLedgerEntry(t, hashA, "Config", "a")),
 	})
@@ -146,7 +146,7 @@ func TestProjector_RunTwiceByteIdentical(t *testing.T) {
 	}
 }
 
-func poolIDs(state *contractsv1.LedgerState) []string {
+func poolIDs(state *contracts.LedgerState) []string {
 	if state == nil {
 		return nil
 	}

@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	contractsv1 "github.com/daccred/lidapters/contracts/v1"
+	"github.com/daccred/lidapters/contracts"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -17,7 +17,7 @@ import (
 // configKindTables maps ConfigRecord.Kind to its physical table, derived from the
 // adapter-declared schemas. Table names are manifest constants, never request
 // input, so interpolating them into DDL-free DML is safe.
-func configKindTables(schemas []contractsv1.ConfigTableSchema) map[string]string {
+func configKindTables(schemas []contracts.ConfigTableSchema) map[string]string {
 	tables := make(map[string]string, len(schemas))
 	for _, schema := range schemas {
 		if schema.Kind != "" && schema.Table != "" {
@@ -33,7 +33,7 @@ func configKindTables(schemas []contractsv1.ConfigTableSchema) map[string]string
 // on-chain, so a plain keyed upsert is the whole write. Re-folding a ledger
 // overwrites the same (entity_key, ledger) row in place, keeping a reprojection
 // byte-identical. A removed record is a tombstone the reload skips.
-func (s *Store) putConfig(ctx context.Context, tx pgx.Tx, records []contractsv1.ConfigRecord) error {
+func (s *Store) putConfig(ctx context.Context, tx pgx.Tx, records []contracts.ConfigRecord) error {
 	for _, rec := range records {
 		table, ok := s.configTables[rec.Kind]
 		if !ok {
@@ -64,8 +64,8 @@ func (s *Store) putConfig(ctx context.Context, tx pgx.Tx, records []contractsv1.
 // the writer's configured kinds — the cold-start hydration input. Tombstoned
 // entities are excluded (their latest record is removed). The payload is returned
 // verbatim; the store never decodes it.
-func (s *Store) LoadConfig(ctx context.Context) ([]contractsv1.ConfigRecord, error) {
-	out := make([]contractsv1.ConfigRecord, 0)
+func (s *Store) LoadConfig(ctx context.Context) ([]contracts.ConfigRecord, error) {
+	out := make([]contracts.ConfigRecord, 0)
 	for kind, table := range s.configTables {
 		query := fmt.Sprintf(`
 			SELECT entity_key, ledger, payload
@@ -91,7 +91,7 @@ func (s *Store) LoadConfig(ctx context.Context) ([]contractsv1.ConfigRecord, err
 				rows.Close()
 				return nil, fmt.Errorf("scan config %s: %w", kind, err)
 			}
-			out = append(out, contractsv1.ConfigRecord{
+			out = append(out, contracts.ConfigRecord{
 				Kind:      kind,
 				EntityKey: entityKey,
 				Ledger:    uint32(ledger),

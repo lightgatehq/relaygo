@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	blendadapter "github.com/daccred/lidapters/adapters/blend"
-	contractsv1 "github.com/daccred/lidapters/contracts/v1"
+	"github.com/daccred/lidapters"
+	"github.com/daccred/lidapters/contracts"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/orion/lightgate-relay/internal/config"
 	"github.com/orion/lightgate-relay/internal/relay/state"
@@ -14,7 +14,7 @@ import (
 type ProtocolAdapter interface {
 	ID() string
 	Protocol() string
-	Transform(input contractsv1.TransformInput) (*contractsv1.TransformOutput, error)
+	Transform(input contracts.TransformInput) (*contracts.TransformOutput, error)
 }
 
 type AdapterRegistration struct {
@@ -38,7 +38,7 @@ type AdapterRegistration struct {
 	// It lives on the edge (the registration), NOT on the pure projector, and is
 	// advanced once per ledger in processBundle. Single-goroutine per Service.Run,
 	// so no locking is required.
-	priorState      *contractsv1.LedgerState
+	priorState      *contracts.LedgerState
 	FactoryContract map[string]struct{}
 }
 
@@ -67,7 +67,7 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 			}
 		}
 
-		adapter, err := blendadapter.New(blendadapter.Config{
+		adapter, err := lidapters.New(lidapters.Config{
 			AdapterID:      cfg.Blend.AdapterID,
 			Protocol:       cfg.Blend.ProtocolID,
 			AllowUnknownV2: cfg.Blend.AllowUnknownV2,
@@ -155,8 +155,8 @@ func (r *Registry) Get(adapterID string) (*AdapterRegistration, bool) {
 // config-stateful adapter. The relay hands them to the gold writer (kind->table
 // routing) and renders the config migration from them, importing no protocol
 // package.
-func (r *Registry) ConfigSchemas() []contractsv1.ConfigTableSchema {
-	var out []contractsv1.ConfigTableSchema
+func (r *Registry) ConfigSchemas() []contracts.ConfigTableSchema {
+	var out []contracts.ConfigTableSchema
 	for _, reg := range r.all {
 		if reg.Projector == nil {
 			continue

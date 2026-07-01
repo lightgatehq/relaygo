@@ -8,8 +8,8 @@ import (
 	"sort"
 	"time"
 
-	blendadapter "github.com/daccred/lidapters/adapters/blend"
-	contractsv1 "github.com/daccred/lidapters/contracts/v1"
+	"github.com/daccred/lidapters"
+	"github.com/daccred/lidapters/contracts"
 	"github.com/stellar/go-stellar-sdk/strkey"
 	"github.com/stellar/go-stellar-sdk/xdr"
 
@@ -439,8 +439,8 @@ func wrapInCloseMeta(changes xdr.LedgerEntryChanges, ledgerSeq int64, closeUnix 
 // and returns the resulting position summaries. The pool and oracle are both
 // registered as owned so the oracle's price entries reach the decoder, which is
 // what the live registry does once it discovers the pool's oracle binding.
-func FoldBronzeToSummaries(rawMeta []byte, poolContract, oracleContract string, ledgerSeq int64) ([]contractsv1.PositionSummary, error) {
-	adapter, err := blendadapter.New(blendadapter.Config{AllowUnknownV2: true})
+func FoldBronzeToSummaries(rawMeta []byte, poolContract, oracleContract string, ledgerSeq int64) ([]contracts.PositionSummary, error) {
+	adapter, err := lidapters.New(lidapters.Config{AllowUnknownV2: true})
 	if err != nil {
 		return nil, fmt.Errorf("new blend adapter: %w", err)
 	}
@@ -451,7 +451,7 @@ func FoldBronzeToSummaries(rawMeta []byte, poolContract, oracleContract string, 
 	if err != nil {
 		return nil, fmt.Errorf("project synthetic bronze: %w", err)
 	}
-	output, err := adapter.Transform(contractsv1.TransformInput{
+	output, err := adapter.Transform(contracts.TransformInput{
 		LedgerSeq: ledgerSeq,
 		State:     ledgerState,
 	})

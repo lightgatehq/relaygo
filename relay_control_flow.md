@@ -6,7 +6,7 @@ Primary references in this repo:
 
 - `lightgate-relay/cmd/lightgate-relay/main.go`
 - `lightgate-relay/internal/relay/*`
-- `github.com/daccred/lidapters/adapters/blend/*`
+- `github.com/daccred/lidapters/*`
 
 ---
 
@@ -94,7 +94,7 @@ This gives you end-to-end coverage that the relay/router/adapter can consume the
 ### Blend-specific pieces
 
 - `lightgate-relay/internal/relay/state/*` — optional Blend state snapshot reader (`db|fixture_db|none`, default is `db`)
-- `github.com/daccred/lidapters/adapters/blend/*` — Blend adapter transform, decoding, V2 math, quarantines
+- `github.com/daccred/lidapters/*` — Blend adapter transform, decoding, V2 math, quarantines
 
 ---
 
@@ -174,9 +174,9 @@ For each `(adapterID, events)` in `routed.ByAdapter`:
    - If not found: skip (currently shouldn’t happen for router-produced IDs).
 2. Optional ledger state snapshot:
    - If `reg.BlendState != nil`, call `reg.BlendState.ReadLedgerState(ctx, bundle.LedgerSeq)`
-   - The returned `*contractsv1.LedgerState` is passed into the adapter.
+   - The returned `*contracts.LedgerState` is passed into the adapter.
 3. Run adapter transform:
-   - `output, err := reg.Adapter.Transform(contractsv1.TransformInput{...})`
+   - `output, err := reg.Adapter.Transform(contracts.TransformInput{...})`
 4. Collect quarantines for metrics (does *not* fail the ledger).
 5. Append an `orion.AdapterLedgerWrite` containing:
    - `AdapterID`, `Protocol`, `Version`, `ContractsTracked`, protocol write-config (display name/indexing/status/position types), and `TransformOutput`
@@ -217,7 +217,7 @@ The router works on a `*db.RawLedgerBundle` from `lightgate-relay/internal/db/ra
 
 ### 5.2 Envelope normalization
 
-For each raw contract event row, the router constructs a `contractsv1.RawEventEnvelope` with:
+For each raw contract event row, the router constructs a `contracts.RawEventEnvelope` with:
 
 - `SchemaVersion`: `outbox.SchemaVersion` (`"v1"`)
 - `Subject`: `outbox.SubjectContractEvent`
@@ -279,7 +279,7 @@ If `cfg.Blend.Enabled`:
    - `cfg.Blend.V2WasmHashes []string` → `map[string]struct{}`
    - `cfg.Blend.ContractIDs []string` → `map[string]struct{}`
 2. Construct the Blend adapter instance:
-   - `blendadapter.New(blendadapter.Config{...})`
+   - `lidapters.New(lidapters.Config{...})`
 3. Select the Blend state reader (see §7):
    - `state_source: db` → `state.NewBlendSnapshotStateReader(pool, ttl)` (production snapshot hydration)
    - `state_source: fixture_db` → `state.NewBlendFixtureStateReader(pool, ttl)`
@@ -325,7 +325,7 @@ File: `lightgate-relay/internal/relay/state/blend_reader.go`
 
 ```go
 type BlendStateReader interface {
-  ReadLedgerState(ctx context.Context, ledgerSeq int64) (*contractsv1.LedgerState, error)
+  ReadLedgerState(ctx context.Context, ledgerSeq int64) (*contracts.LedgerState, error)
 }
 ```
 
@@ -366,43 +366,43 @@ File: `lightgate-relay/internal/relay/state/noop.go`
 
 ---
 
-## 8) Blend adapter control flow: `github.com/daccred/lidapters/adapters/blend/*`
+## 8) Blend adapter control flow: `github.com/daccred/lidapters/*`
 
-The Blend adapter is a standalone module (`github.com/daccred/lidapters/adapters/blend/go.mod`) and is imported by the relay registry.
+The Blend adapter is a standalone module (`github.com/daccred/lidapters/go.mod`) and is imported by the relay registry.
 
 ### 8.1 Adapter entry points
 
-- Constructor: `github.com/daccred/lidapters/adapters/blend/adapter.go:New(cfg)`
-- Transform: `github.com/daccred/lidapters/adapters/blend/adapter.go:(*Adapter).Transform(input)`
+- Constructor: `github.com/daccred/lidapters/adapter.go:New(cfg)`
+- Transform: `github.com/daccred/lidapters/adapter.go:(*Adapter).Transform(input)`
 
 ### 8.2 Transform pipeline (high level)
 
-File: `github.com/daccred/lidapters/adapters/blend/adapter.go`
+File: `github.com/daccred/lidapters/adapter.go`
 
 `Transform(input)`:
 
 1. Initializes an empty `TransformOutput` with pre-sized slices.
 2. For each `RawEventEnvelope` in `input.Events`:
-   - `decoded := decodeEvent(evt)` (`github.com/daccred/lidapters/adapters/blend/decode.go`)
+   - `decoded := decodeEvent(evt)` (`github.com/daccred/lidapters/decode.go`)
    - If `decoded.isBlend` is false: skip
    - If it “looks like Blend” but cannot be classified:
      - Emit a `QuarantineEvent` (unknown shape) and continue
    - Else:
      - Emit an `Activity` with stable, deterministic ID
 3. If `input.State != nil`:
-   - Calls `a.computeState(input, out)` (`github.com/daccred/lidapters/adapters/blend/math.go`)
+   - Calls `a.computeState(input, out)` (`github.com/daccred/lidapters/math.go`)
    - This enriches output with:
      - `Contracts`, `Reserves`, `Positions`, `Summaries`
    - If `input.State == nil`, this is a no-op.
 
 Note: the normalized output schema has evolved:
 
-- `Activity` now supports optional fields like `asset_symbol`, `share_type`, and `counterparty` (see `github.com/daccred/lidapters/contracts/v1/types.go`).
+- `Activity` now supports optional fields like `asset_symbol`, `share_type`, and `counterparty` (see `github.com/daccred/lidapters/contracts/types.go`).
 - `Position` includes typed `Q4WEntries` for backstop queue entries (also in `types.go`).
 
 ### 8.3 Event decoding (`decodeEvent`)
 
-File: `github.com/daccred/lidapters/adapters/blend/decode.go`
+File: `github.com/daccred/lidapters/decode.go`
 
 Decoding is layered, with progressive enrichment:
 
@@ -420,7 +420,7 @@ Decoding is layered, with progressive enrichment:
 
 ### 8.4 State math (`computeState`)
 
-File: `github.com/daccred/lidapters/adapters/blend/math.go`
+File: `github.com/daccred/lidapters/math.go`
 
 `computeState` only runs when `input.State != nil`.
 
@@ -478,7 +478,7 @@ If an adapter fails before persistence (state read or transform), the relay call
 
 Positions and snapshots persist metadata as JSON. For backstop queue entries, the relay now prefers a **typed** representation:
 
-- Adapter emits typed `Position.Q4WEntries` (`github.com/daccred/lidapters/contracts/v1/types.go`)
+- Adapter emits typed `Position.Q4WEntries` (`github.com/daccred/lidapters/contracts/types.go`)
 - Store writes a JSON array under metadata key `q4w_entries` (via `mapJSONAny`) in:
   - `positions.metadata`
   - `position_snapshots.metadata`
@@ -634,7 +634,7 @@ The registration path is:
 1. `NewRegistry(cfg.Registry, pool)` checks `cfg.Blend.Enabled`
 2. Sanitizes config lists into `map[string]struct{}` sets
 3. Constructs the Blend adapter instance:
-   - `blendadapter.New(blendadapter.Config{AdapterID, Protocol, AllowUnknownV2, V2WasmHashes})`
+   - `lidapters.New(lidapters.Config{AdapterID, Protocol, AllowUnknownV2, V2WasmHashes})`
 4. Selects the Blend state reader:
    - `db` → exact snapshot table reader (`relay_blend_state_snapshots`, generated by `lightgate-blend-state-sync`)
    - `fixture_db` → DB-backed fixture reader
@@ -690,6 +690,6 @@ If you want to manually review the relay with maximum leverage, a good order is:
 4. `lightgate-relay/internal/relay/router.go` — routing logic + quarantine
 5. `lightgate-relay/internal/relay/registry.go` — adapter registration and state source selection
 6. `lightgate-relay/internal/relay/state/*` — state reader and its failure behavior
-7. `github.com/daccred/lidapters/adapters/blend/adapter.go` + `decode.go` — what becomes activity vs quarantine
-8. `github.com/daccred/lidapters/adapters/blend/math.go` + `decimal.go` — when state math can error
+7. `github.com/daccred/lidapters/adapter.go` + `decode.go` — what becomes activity vs quarantine
+8. `github.com/daccred/lidapters/math.go` + `decimal.go` — when state math can error
 9. `lightgate-relay/internal/store/orion/store.go` — transactionality, upserts, cursor writes

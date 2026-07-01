@@ -2,7 +2,7 @@
 
 Standalone relay and Blend state-sync service.
 
-This repo owns adapter registration, routing, live NATS consumption, replay from raw Postgres tables, Orion writes, cursors, adapter health, quarantine events, and Blend state snapshots. Blend math lives in `github.com/daccred/lidapters/adapters/blend`.
+This repo owns adapter registration, routing, live NATS consumption, replay from raw Postgres tables, Orion writes, cursors, adapter health, quarantine events, and Blend state snapshots. Blend math lives in `github.com/daccred/lidapters`.
 
 ## Commands
 

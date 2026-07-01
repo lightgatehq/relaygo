@@ -6,8 +6,8 @@ import (
 	"os"
 	"testing"
 
-	blendadapter "github.com/daccred/lidapters/adapters/blend"
-	contractsv1 "github.com/daccred/lidapters/contracts/v1"
+	"github.com/daccred/lidapters"
+	"github.com/daccred/lidapters/contracts"
 	"github.com/shopspring/decimal"
 )
 
@@ -170,13 +170,13 @@ func TestParityDepositedUsdValueMaterialized(t *testing.T) {
 
 // transformPositions runs a wallet's nested reserves through the adapter exactly
 // as the relay write path would (zero DB) and returns the materialized positions.
-func transformPositions(t *testing.T, adapter *blendadapter.Adapter, gt depositedGroundTruth, w depositedWallet) []contractsv1.Position {
+func transformPositions(t *testing.T, adapter *lidapters.Adapter, gt depositedGroundTruth, w depositedWallet) []contracts.Position {
 	t.Helper()
 
-	reserves := make([]contractsv1.ReserveState, 0, len(w.Reserves))
-	users := make([]contractsv1.UserReservePosition, 0, len(w.Reserves)*2)
+	reserves := make([]contracts.ReserveState, 0, len(w.Reserves))
+	users := make([]contracts.UserReservePosition, 0, len(w.Reserves)*2)
 	for i, r := range w.Reserves {
-		reserves = append(reserves, contractsv1.ReserveState{
+		reserves = append(reserves, contracts.ReserveState{
 			ReserveIndex:   int32(i),
 			AssetID:        r.AssetID,
 			AssetDecimals:  r.AssetDecimals,
@@ -188,29 +188,29 @@ func transformPositions(t *testing.T, adapter *blendadapter.Adapter, gt deposite
 			OracleDecimals: r.OracleDecimals,
 		})
 		if r.BTokensRaw != "" && r.BTokensRaw != "0" {
-			users = append(users, contractsv1.UserReservePosition{
+			users = append(users, contracts.UserReservePosition{
 				Address:        w.Address,
 				PoolContractID: gt.Meta.PoolContract,
 				AssetID:        r.AssetID,
-				PositionType:   contractsv1.PositionTypeCollateral,
+				PositionType:   contracts.PositionTypeCollateral,
 				BTokensRaw:     r.BTokensRaw,
 			})
 		}
 		if r.DTokensRaw != "" && r.DTokensRaw != "0" {
-			users = append(users, contractsv1.UserReservePosition{
+			users = append(users, contracts.UserReservePosition{
 				Address:        w.Address,
 				PoolContractID: gt.Meta.PoolContract,
 				AssetID:        r.AssetID,
-				PositionType:   contractsv1.PositionTypeLiability,
+				PositionType:   contracts.PositionTypeLiability,
 				DTokensRaw:     r.DTokensRaw,
 			})
 		}
 	}
 
-	out, err := adapter.Transform(contractsv1.TransformInput{
+	out, err := adapter.Transform(contracts.TransformInput{
 		LedgerSeq: gt.Meta.LedgerSeq,
-		State: &contractsv1.LedgerState{
-			Pools: []contractsv1.PoolState{{
+		State: &contracts.LedgerState{
+			Pools: []contracts.PoolState{{
 				ContractID:     gt.Meta.PoolContract,
 				OracleContract: gt.Meta.OracleContract,
 				Reserves:       reserves,
@@ -224,13 +224,13 @@ func transformPositions(t *testing.T, adapter *blendadapter.Adapter, gt deposite
 	return out.Positions
 }
 
-func findCollateralPosition(positions []contractsv1.Position, address, assetID string) (contractsv1.Position, bool) {
+func findCollateralPosition(positions []contracts.Position, address, assetID string) (contracts.Position, bool) {
 	for _, p := range positions {
-		if p.Address == address && p.AssetID == assetID && p.PositionType == contractsv1.PositionTypeCollateral {
+		if p.Address == address && p.AssetID == assetID && p.PositionType == contracts.PositionTypeCollateral {
 			return p, true
 		}
 	}
-	return contractsv1.Position{}, false
+	return contracts.Position{}, false
 }
 
 // assertWithinRelativeTolerance fails when two decimals differ by more than a

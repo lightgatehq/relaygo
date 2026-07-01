@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	contractsv1 "github.com/daccred/lidapters/contracts/v1"
+	"github.com/daccred/lidapters/contracts"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -42,7 +42,7 @@ type WriterConfig struct {
 	Mode WriteMode
 	// ConfigSchemas are the adapter-declared config table schemas. The writer keeps
 	// only the kind->table routing from them; it never decodes a payload.
-	ConfigSchemas []contractsv1.ConfigTableSchema
+	ConfigSchemas []contracts.ConfigTableSchema
 }
 
 type AdapterLedgerWrite struct {
@@ -55,7 +55,7 @@ type AdapterLedgerWrite struct {
 	SupportedPositionTypes  []string
 	ContractsTracked        int
 	Version                 string
-	Output                  *contractsv1.TransformOutput
+	Output                  *contracts.TransformOutput
 	InputEventCount         int
 	StatePoolCount          int
 	StateUserCount          int
@@ -104,8 +104,8 @@ func (s *Store) PersistLedger(
 	ledgerSeq int64,
 	closeTime time.Time,
 	writes []AdapterLedgerWrite,
-	routingQuarantine []contractsv1.QuarantineEvent,
-	configRecords []contractsv1.ConfigRecord,
+	routingQuarantine []contracts.QuarantineEvent,
+	configRecords []contracts.ConfigRecord,
 ) error {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -269,17 +269,17 @@ func (s *Store) SweepOrphans(ctx context.Context, tx pgx.Tx, ledgerSeq int64, wr
 // produced-identity key with the same separator + column order the SweepOrphans
 // concat_ws uses, so the Go-side produced set and the SQL-side row key compare
 // byte-for-byte.
-func positionSnapshotKey(protocol string, p contractsv1.Position) string {
+func positionSnapshotKey(protocol string, p contracts.Position) string {
 	return strings.Join([]string{
 		p.Address, protocol, p.ContractID, p.AssetID, normalizePositionType(string(p.PositionType)),
 	}, "\x1f")
 }
 
-func reserveSnapshotKey(protocol string, r contractsv1.Reserve) string {
+func reserveSnapshotKey(protocol string, r contracts.Reserve) string {
 	return strings.Join([]string{protocol, r.ContractID, r.AssetID}, "\x1f")
 }
 
-func positionSummarySnapshotKey(protocol string, s contractsv1.PositionSummary) string {
+func positionSummarySnapshotKey(protocol string, s contracts.PositionSummary) string {
 	return strings.Join([]string{s.Address, protocol}, "\x1f")
 }
 
@@ -349,7 +349,7 @@ func upsertProtocol(ctx context.Context, tx pgx.Tx, write AdapterLedgerWrite) er
 	return err
 }
 
-func upsertContracts(ctx context.Context, tx pgx.Tx, contracts []contractsv1.Contract) error {
+func upsertContracts(ctx context.Context, tx pgx.Tx, contracts []contracts.Contract) error {
 	for _, c := range contracts {
 		name := c.Address
 		version := c.Metadata["scalar_version"]
@@ -387,7 +387,7 @@ func upsertContracts(ctx context.Context, tx pgx.Tx, contracts []contractsv1.Con
 // per-ledger []Reserve. The registry is a plain current-state table, not a valued
 // snapshot entity, so it keeps its in-place upsert; the reserve economic state
 // itself is written only to reserve_snapshots (current served by the view).
-func upsertAssets(ctx context.Context, tx pgx.Tx, protocol string, reserves []contractsv1.Reserve) error {
+func upsertAssets(ctx context.Context, tx pgx.Tx, protocol string, reserves []contracts.Reserve) error {
 	for _, r := range reserves {
 		reserveMetadata := map[string]any{}
 		for k, v := range r.Metadata {
@@ -441,7 +441,7 @@ func upsertAssets(ctx context.Context, tx pgx.Tx, protocol string, reserves []co
 	return nil
 }
 
-func insertActivities(ctx context.Context, tx pgx.Tx, protocol string, activities []contractsv1.Activity) error {
+func insertActivities(ctx context.Context, tx pgx.Tx, protocol string, activities []contracts.Activity) error {
 	for _, a := range activities {
 		meta := cloneMap(a.Metadata)
 		if a.Direction != "" {
@@ -494,7 +494,7 @@ func insertActivities(ctx context.Context, tx pgx.Tx, protocol string, activitie
 // reprojection overwrites in place via ON CONFLICT; a row a later fold no longer
 // produces is removed by the scoped orphan-sweep, which only touches the swept
 // ledger, so a pre-range snapshot the current view still resolves stays intact.
-func insertPositionSnapshots(ctx context.Context, tx pgx.Tx, closeTime time.Time, protocol string, positions []contractsv1.Position) error {
+func insertPositionSnapshots(ctx context.Context, tx pgx.Tx, closeTime time.Time, protocol string, positions []contracts.Position) error {
 	for _, p := range positions {
 		meta := map[string]any{}
 		for k, v := range p.Metadata {
@@ -566,7 +566,7 @@ func insertPositionSnapshots(ctx context.Context, tx pgx.Tx, closeTime time.Time
 // CONFLICT; a row a later fold no longer produces is removed by the scoped
 // orphan-sweep, which only touches the swept ledger, so a pre-range snapshot the
 // current view still resolves stays intact.
-func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, protocol string, reserves []contractsv1.Reserve) error {
+func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, protocol string, reserves []contracts.Reserve) error {
 	for _, r := range reserves {
 		meta := map[string]any{}
 		for k, v := range r.Metadata {
@@ -654,7 +654,7 @@ func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time
 // fast and bounds growth now that retention is relaxed. A same-ledger reprojection
 // overwrites in place via ON CONFLICT; a row a later fold no longer produces for the
 // account is removed by the scoped orphan-sweep.
-func insertPositionSummarySnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, summaries []contractsv1.PositionSummary) error {
+func insertPositionSummarySnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, summaries []contracts.PositionSummary) error {
 	for _, s := range summaries {
 		_, err := tx.Exec(ctx, `
 			INSERT INTO position_summary_snapshots (
@@ -710,7 +710,7 @@ func insertPositionSummarySnapshots(ctx context.Context, tx pgx.Tx, observedAt t
 	return nil
 }
 
-func insertQuarantine(ctx context.Context, tx pgx.Tx, quarantined []contractsv1.QuarantineEvent) error {
+func insertQuarantine(ctx context.Context, tx pgx.Tx, quarantined []contracts.QuarantineEvent) error {
 	for _, q := range quarantined {
 		_, err := tx.Exec(ctx, `
 			INSERT INTO adapter_quarantine_events (

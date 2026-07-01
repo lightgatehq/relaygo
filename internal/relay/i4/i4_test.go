@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	blendadapter "github.com/daccred/lidapters/adapters/blend"
-	contractsv1 "github.com/daccred/lidapters/contracts/v1"
+	"github.com/daccred/lidapters"
+	"github.com/daccred/lidapters/contracts"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	relaystate "github.com/orion/lightgate-relay/internal/relay/state"
@@ -175,7 +175,7 @@ func logWalletHealthParity(ctx context.Context, t *testing.T, pool *pgxpool.Pool
 // because the fixture carries no contract events, so the event-routed replay path
 // never calls Transform for it.
 func foldAndPersist(ctx context.Context, pool *pgxpool.Pool, bronze *SyntheticBronze) error {
-	adapter, err := blendadapter.New(blendadapter.Config{AllowUnknownV2: true})
+	adapter, err := lidapters.New(lidapters.Config{AllowUnknownV2: true})
 	if err != nil {
 		return fmt.Errorf("new blend adapter: %w", err)
 	}
@@ -186,7 +186,7 @@ func foldAndPersist(ctx context.Context, pool *pgxpool.Pool, bronze *SyntheticBr
 	if err != nil {
 		return fmt.Errorf("project synthetic bronze: %w", err)
 	}
-	output, err := adapter.Transform(contractsv1.TransformInput{
+	output, err := adapter.Transform(contracts.TransformInput{
 		LedgerSeq: bronze.LedgerSeq,
 		State:     ledgerState,
 	})
@@ -194,7 +194,7 @@ func foldAndPersist(ctx context.Context, pool *pgxpool.Pool, bronze *SyntheticBr
 		return fmt.Errorf("transform folded state: %w", err)
 	}
 
-	var schemas []contractsv1.ConfigTableSchema
+	var schemas []contracts.ConfigTableSchema
 	if cs, ok := projector.ConfigStateful(); ok {
 		schemas = cs.ConfigSchema()
 	}

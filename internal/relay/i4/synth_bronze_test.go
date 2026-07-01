@@ -19,7 +19,7 @@ import (
 // The two frozen inputs the synthetic bronze is assembled from. Paths are
 // relative to this package directory.
 const (
-	oracleLayoutPath = "../../../../lidapters/adapters/blend/testdata/oracle_stored_layout.json"
+	oracleLayoutPath = "../../../../lidapters/testdata/oracle_stored_layout.json"
 	groundTruthPath  = "../../../testdata/testnet_ground_truth.json"
 	syntheticOutPath = "testdata/bronze_synthetic_v2.json"
 )

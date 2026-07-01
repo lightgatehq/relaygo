@@ -3,7 +3,7 @@ package i4
 import (
 	"testing"
 
-	contractsv1 "github.com/daccred/lidapters/contracts/v1"
+	"github.com/daccred/lidapters/contracts"
 	"github.com/shopspring/decimal"
 
 	"github.com/orion/lightgate-relay/internal/config"
@@ -32,7 +32,7 @@ func TestOracleRegistrationDrivenByRunConfig(t *testing.T) {
 	// foldThroughConfig builds a registry from a run config (NOT inline
 	// RegisterContracts), then folds the synthetic bronze through that registry's
 	// projector + adapter — the exact owned-change filtering a live relay applies.
-	foldThroughConfig := func(t *testing.T, oracleContracts []string) *contractsv1.TransformOutput {
+	foldThroughConfig := func(t *testing.T, oracleContracts []string) *contracts.TransformOutput {
 		t.Helper()
 		cfg := config.RelayRegistryConfig{Blend: config.RelayBlendConfig{
 			Enabled:         true,
@@ -56,7 +56,7 @@ func TestOracleRegistrationDrivenByRunConfig(t *testing.T) {
 		if err != nil {
 			t.Fatalf("project synthetic bronze: %v", err)
 		}
-		output, err := registration.Adapter.Transform(contractsv1.TransformInput{
+		output, err := registration.Adapter.Transform(contracts.TransformInput{
 			LedgerSeq: bronze.LedgerSeq,
 			State:     ledgerState,
 		})
@@ -108,7 +108,7 @@ func TestOracleRegistrationDrivenByRunConfig(t *testing.T) {
 	})
 }
 
-func summaryHealthFactor(out *contractsv1.TransformOutput, address string) string {
+func summaryHealthFactor(out *contracts.TransformOutput, address string) string {
 	for _, s := range out.Summaries {
 		if s.Address == address {
 			return s.HealthFactor
@@ -117,7 +117,7 @@ func summaryHealthFactor(out *contractsv1.TransformOutput, address string) strin
 	return ""
 }
 
-func hasPricedUSDValue(out *contractsv1.TransformOutput) bool {
+func hasPricedUSDValue(out *contracts.TransformOutput) bool {
 	for _, p := range out.Positions {
 		if p.USDValue != "" {
 			return true

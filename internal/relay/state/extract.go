@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"io"
 
-	contractsv1 "github.com/daccred/lidapters/contracts/v1"
+	"github.com/daccred/lidapters/contracts"
 	stellar_ingest "github.com/stellar/go-stellar-sdk/ingest"
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
 
 // ExtractContractDataChanges turns one ledger's raw close-meta into the
-// protocol-agnostic []contractsv1.ContractDataChange seam that a ProtocolAdapter
+// protocol-agnostic []contracts.ContractDataChange seam that a ProtocolAdapter
 // folds into typed state.
 //
 // This extract stays protocol-agnostic in relay; it knows nothing about any
@@ -27,7 +27,7 @@ import (
 // evicted entry would otherwise stay Live=true forever — the latent bug this
 // closes. (c) TtlEntry changes: liveness is a separate TTL ledger entry, not a
 // flag on the data entry; an entry whose LiveUntilLedgerSeq has lapsed is dead.
-func ExtractContractDataChanges(networkPassphrase string, rawMeta []byte) ([]contractsv1.ContractDataChange, error) {
+func ExtractContractDataChanges(networkPassphrase string, rawMeta []byte) ([]contracts.ContractDataChange, error) {
 	var lcm xdr.LedgerCloseMeta
 	if err := xdr.SafeUnmarshal(rawMeta, &lcm); err != nil {
 		return nil, fmt.Errorf("decode LedgerCloseMeta: %w", err)
@@ -86,7 +86,7 @@ func ExtractContractDataChanges(networkPassphrase string, rawMeta []byte) ([]con
 		}
 	}
 
-	out := make([]contractsv1.ContractDataChange, 0, len(dataChanges)+len(evictedContractData))
+	out := make([]contracts.ContractDataChange, 0, len(dataChanges)+len(evictedContractData))
 	seen := make(map[xdr.Hash]struct{}, len(dataChanges))
 	for _, pc := range dataChanges {
 		seen[pc.keyHash] = struct{}{}
@@ -127,7 +127,7 @@ func ExtractContractDataChanges(networkPassphrase string, rawMeta []byte) ([]con
 // cross-referencing.
 type pendingChange struct {
 	keyHash xdr.Hash
-	cdc     contractsv1.ContractDataChange
+	cdc     contracts.ContractDataChange
 }
 
 func pendingFromChange(change stellar_ingest.Change) (pendingChange, bool, error) {
@@ -172,26 +172,26 @@ func pendingFromChange(change stellar_ingest.Change) (pendingChange, bool, error
 // contractDataChange builds the agnostic seam type from a contract_data entry.
 // When the entry is not live the value is omitted (nil) — a dead entry carries no
 // state.
-func contractDataChange(entry xdr.ContractDataEntry, changeType string, live bool) (contractsv1.ContractDataChange, error) {
+func contractDataChange(entry xdr.ContractDataEntry, changeType string, live bool) (contracts.ContractDataChange, error) {
 	contractID, err := entry.Contract.String()
 	if err != nil {
-		return contractsv1.ContractDataChange{}, fmt.Errorf("encode contract id: %w", err)
+		return contracts.ContractDataChange{}, fmt.Errorf("encode contract id: %w", err)
 	}
 	keyXDR, err := xdr.MarshalBase64(entry.Key)
 	if err != nil {
-		return contractsv1.ContractDataChange{}, fmt.Errorf("marshal contract-data key xdr: %w", err)
+		return contracts.ContractDataChange{}, fmt.Errorf("marshal contract-data key xdr: %w", err)
 	}
 
 	var valueXDR *string
 	if live {
 		encoded, err := xdr.MarshalBase64(entry.Val)
 		if err != nil {
-			return contractsv1.ContractDataChange{}, fmt.Errorf("marshal contract-data value xdr: %w", err)
+			return contracts.ContractDataChange{}, fmt.Errorf("marshal contract-data value xdr: %w", err)
 		}
 		valueXDR = &encoded
 	}
 
-	return contractsv1.ContractDataChange{
+	return contracts.ContractDataChange{
 		ContractID: contractID,
 		KeyXDR:     keyXDR,
 		ValueXDR:   valueXDR,
@@ -250,7 +250,7 @@ func foldEvictedKeys(keys []xdr.LedgerKey) (map[xdr.Hash]struct{}, []pendingChan
 			}
 			synthesized = append(synthesized, pendingChange{
 				keyHash: hash,
-				cdc: contractsv1.ContractDataChange{
+				cdc: contracts.ContractDataChange{
 					ContractID: contractID,
 					KeyXDR:     keyXDR,
 					ValueXDR:   nil,

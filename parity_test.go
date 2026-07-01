@@ -14,8 +14,8 @@ import (
 	"os"
 	"testing"
 
-	blendadapter "github.com/daccred/lidapters/adapters/blend"
-	contractsv1 "github.com/daccred/lidapters/contracts/v1"
+	"github.com/daccred/lidapters"
+	"github.com/daccred/lidapters/contracts"
 	"github.com/shopspring/decimal"
 )
 
@@ -73,11 +73,11 @@ func loadGroundTruth(t *testing.T) groundTruth {
 	return gt
 }
 
-func newBlendAdapter(t *testing.T) *blendadapter.Adapter {
+func newBlendAdapter(t *testing.T) *lidapters.Adapter {
 	t.Helper()
 	// AllowUnknownV2 lets the V2 pool resolve without pinning a wasm hash; the
 	// testnet corpus is V2-only, so the V2 rate scalar is the right normalization.
-	adapter, err := blendadapter.New(blendadapter.Config{AllowUnknownV2: true})
+	adapter, err := lidapters.New(lidapters.Config{AllowUnknownV2: true})
 	if err != nil {
 		t.Fatalf("new blend adapter: %v", err)
 	}
@@ -89,11 +89,11 @@ func newBlendAdapter(t *testing.T) *blendadapter.Adapter {
 // summary. When doubleCollateralPrice is set, every reserve the wallet holds as
 // collateral has its oracle price doubled first, so the caller can prove the
 // health factor depends on the decoded price.
-func buildSummary(t *testing.T, adapter *blendadapter.Adapter, gt groundTruth, w walletRecord, doubleCollateralPrice bool) contractsv1.PositionSummary {
+func buildSummary(t *testing.T, adapter *lidapters.Adapter, gt groundTruth, w walletRecord, doubleCollateralPrice bool) contracts.PositionSummary {
 	t.Helper()
 
-	reserves := make([]contractsv1.ReserveState, 0, len(w.Reserves))
-	users := make([]contractsv1.UserReservePosition, 0, len(w.Reserves)*2)
+	reserves := make([]contracts.ReserveState, 0, len(w.Reserves))
+	users := make([]contracts.UserReservePosition, 0, len(w.Reserves)*2)
 	for i, r := range w.Reserves {
 		hasCollateral := r.BTokensRaw != "" && r.BTokensRaw != "0"
 		hasLiability := r.DTokensRaw != "" && r.DTokensRaw != "0"
@@ -103,7 +103,7 @@ func buildSummary(t *testing.T, adapter *blendadapter.Adapter, gt groundTruth, w
 			oraclePrice = doubledIntString(r.OraclePriceRaw)
 		}
 
-		reserves = append(reserves, contractsv1.ReserveState{
+		reserves = append(reserves, contracts.ReserveState{
 			ReserveIndex:   int32(i),
 			AssetID:        r.AssetID,
 			AssetDecimals:  r.AssetDecimals,
@@ -115,29 +115,29 @@ func buildSummary(t *testing.T, adapter *blendadapter.Adapter, gt groundTruth, w
 			OracleDecimals: r.OracleDecimals,
 		})
 		if hasCollateral {
-			users = append(users, contractsv1.UserReservePosition{
+			users = append(users, contracts.UserReservePosition{
 				Address:        w.Address,
 				PoolContractID: gt.Meta.PoolContract,
 				AssetID:        r.AssetID,
-				PositionType:   contractsv1.PositionTypeCollateral,
+				PositionType:   contracts.PositionTypeCollateral,
 				BTokensRaw:     r.BTokensRaw,
 			})
 		}
 		if hasLiability {
-			users = append(users, contractsv1.UserReservePosition{
+			users = append(users, contracts.UserReservePosition{
 				Address:        w.Address,
 				PoolContractID: gt.Meta.PoolContract,
 				AssetID:        r.AssetID,
-				PositionType:   contractsv1.PositionTypeLiability,
+				PositionType:   contracts.PositionTypeLiability,
 				DTokensRaw:     r.DTokensRaw,
 			})
 		}
 	}
 
-	out, err := adapter.Transform(contractsv1.TransformInput{
+	out, err := adapter.Transform(contracts.TransformInput{
 		LedgerSeq: gt.Meta.LedgerSeq,
-		State: &contractsv1.LedgerState{
-			Pools: []contractsv1.PoolState{{
+		State: &contracts.LedgerState{
+			Pools: []contracts.PoolState{{
 				ContractID:     gt.Meta.PoolContract,
 				OracleContract: gt.Meta.OracleContract,
 				Reserves:       reserves,
@@ -154,7 +154,7 @@ func buildSummary(t *testing.T, adapter *blendadapter.Adapter, gt groundTruth, w
 		}
 	}
 	t.Fatalf("%s: no position summary produced", w.Name)
-	return contractsv1.PositionSummary{}
+	return contracts.PositionSummary{}
 }
 
 // TestParityHealthFactor is the sprint gate: for every frozen wallet, the
