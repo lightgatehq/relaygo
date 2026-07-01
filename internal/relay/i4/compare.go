@@ -78,6 +78,39 @@ func defaultGoldEntities() []goldEntity {
 			valueCols:    []string{"deposited_usd", "borrowed_usd", "health_factor", "borrow_limit_pct"},
 			ledgerScoped: true,
 		},
+		// Adapter config snapshots. The content hash covers the opaque payload +
+		// removed flag; the reconstructed generated column (decimals / status /
+		// reserve_index) is a pure function of payload, so it too must be identical.
+		// observed_at (now()) is deliberately excluded — a re-fold reuses the same
+		// (entity_key, ledger) row, so the compared columns stay byte-identical.
+		{
+			table:        "blend_oracle_config",
+			groupCols:    []string{"entity_key"},
+			orderCols:    []string{"ledger", "removed", "payload"},
+			valueCols:    []string{"ledger", "decimals", "asset_count"},
+			ledgerScoped: true,
+		},
+		{
+			table:        "blend_oracle_price",
+			groupCols:    []string{"entity_key"},
+			orderCols:    []string{"ledger", "removed", "payload"},
+			valueCols:    []string{"ledger", "price_raw"},
+			ledgerScoped: true,
+		},
+		{
+			table:        "blend_pool_config",
+			groupCols:    []string{"entity_key"},
+			orderCols:    []string{"ledger", "removed", "payload"},
+			valueCols:    []string{"ledger", "backstop_take_rate"},
+			ledgerScoped: true,
+		},
+		{
+			table:        "blend_reserve_config",
+			groupCols:    []string{"entity_key"},
+			orderCols:    []string{"ledger", "removed", "payload"},
+			valueCols:    []string{"ledger", "reserve_index", "c_factor", "l_factor"},
+			ledgerScoped: true,
+		},
 	}
 }
 

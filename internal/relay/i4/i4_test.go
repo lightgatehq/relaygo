@@ -182,7 +182,7 @@ func foldAndPersist(ctx context.Context, pool *pgxpool.Pool, bronze *SyntheticBr
 	adapter.RegisterContracts(bronze.PoolContract, bronze.OracleContract)
 
 	projector := relaystate.NewProjector(adapter, networkPassphrase())
-	ledgerState, err := projector.Project(nil, bronze.RawMeta, bronze.LedgerSeq)
+	ledgerState, configRecords, err := projector.ProjectWithConfig(nil, bronze.RawMeta, bronze.LedgerSeq)
 	if err != nil {
 		return fmt.Errorf("project synthetic bronze: %w", err)
 	}
@@ -194,7 +194,11 @@ func foldAndPersist(ctx context.Context, pool *pgxpool.Pool, bronze *SyntheticBr
 		return fmt.Errorf("transform folded state: %w", err)
 	}
 
-	store, err := orion.NewWriter(orion.WriterConfig{Pool: pool, Mode: orion.WriteReprojectWithSweep})
+	var schemas []contractsv1.ConfigTableSchema
+	if cs, ok := projector.ConfigStateful(); ok {
+		schemas = cs.ConfigSchema()
+	}
+	store, err := orion.NewWriter(orion.WriterConfig{Pool: pool, Mode: orion.WriteReprojectWithSweep, ConfigSchemas: schemas})
 	if err != nil {
 		return fmt.Errorf("build gold writer: %w", err)
 	}
@@ -205,7 +209,7 @@ func foldAndPersist(ctx context.Context, pool *pgxpool.Pool, bronze *SyntheticBr
 		Version:   "v1",
 		Output:    output,
 	}
-	return store.PersistLedger(ctx, "relay_blend_i4", "event_backfill", bronze.LedgerSeq, closeTime, []orion.AdapterLedgerWrite{write}, nil)
+	return store.PersistLedger(ctx, "relay_blend_i4", "event_backfill", bronze.LedgerSeq, closeTime, []orion.AdapterLedgerWrite{write}, nil, configRecords)
 }
 
 type i4Settings struct {

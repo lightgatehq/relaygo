@@ -36,9 +36,20 @@ func NewProjector(adapter contractsv1.ProtocolAdapter, networkPassphrase string)
 // from bronze) so the projector touches no IO and stays unit-testable and
 // deterministic. prior may be nil for the first ledger.
 func (p *Projector) Project(prior *contractsv1.LedgerState, rawMeta []byte, ledgerSeq int64) (*contractsv1.LedgerState, error) {
+	next, _, err := p.ProjectWithConfig(prior, rawMeta, ledgerSeq)
+	return next, err
+}
+
+// ProjectWithConfig folds one ledger like Project and, additionally, returns the
+// adapter's opaque config records for this ledger. The projector stays a pure
+// reducer: it hands the freshly folded state and the owned changes to the adapter's
+// ConfigRecords (pure), which DECLARES the config changes as opaque records. The
+// relay host then PERSISTS them — no I/O happens here, so the fold stays run-twice
+// byte-identical. Adapters that do not implement ConfigStateful yield no records.
+func (p *Projector) ProjectWithConfig(prior *contractsv1.LedgerState, rawMeta []byte, ledgerSeq int64) (*contractsv1.LedgerState, []contractsv1.ConfigRecord, error) {
 	changes, err := ExtractContractDataChanges(p.networkPassphrase, rawMeta)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	owned := make([]contractsv1.ContractDataChange, 0, len(changes))
@@ -48,5 +59,23 @@ func (p *Projector) Project(prior *contractsv1.LedgerState, rawMeta []byte, ledg
 		}
 	}
 
-	return p.adapter.DecodeState(prior, owned, ledgerSeq)
+	next, err := p.adapter.DecodeState(prior, owned, ledgerSeq)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var records []contractsv1.ConfigRecord
+	if cs, ok := p.adapter.(contractsv1.ConfigStateful); ok {
+		records = cs.ConfigRecords(next, owned, ledgerSeq)
+	}
+	return next, records, nil
+}
+
+// ConfigStateful reports the adapter's config-persistence capability, or (nil,
+// false) when the adapter manages no cross-restart config. The relay uses it to
+// discover the config kinds/schema to persist and to hydrate priorState on cold
+// start, without importing any protocol package.
+func (p *Projector) ConfigStateful() (contractsv1.ConfigStateful, bool) {
+	cs, ok := p.adapter.(contractsv1.ConfigStateful)
+	return cs, ok
 }

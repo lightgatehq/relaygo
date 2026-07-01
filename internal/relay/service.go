@@ -170,6 +170,14 @@ func (s *Service) runLive(ctx context.Context) error {
 	if !found {
 		currentCursor = 0
 	}
+	// Cold start: the in-memory fold accumulator (priorState) is nil on a fresh
+	// process, but the live cursor may be far past each adapter's deploy floor. Seed
+	// priorState from persisted config so the first live fold resolves against the
+	// oracle map / pool+reserve config instead of an empty prior — the durable fix
+	// for the restart bug where a null-priced re-fold overwrote good gold.
+	if err := s.seedConfigState(ctx, currentCursor); err != nil {
+		return fmt.Errorf("seed config state on cold start: %w", err)
+	}
 	s.Health.Update(func(h *observability.HealthState) {
 		h.SpanStartLedger = 1
 		h.SourcePhase = "live"
@@ -239,6 +247,56 @@ func (s *Service) runLive(ctx context.Context) error {
 	}
 }
 
+// seedConfigState hydrates each config-stateful adapter's priorState from the
+// persisted config before the first live fold. Empty config tables (a fresh system
+// past its deploy floor) leave priorState nil and log a bootstrap hint: a
+// deploy-floor replay re-captures the config Set entries, and future config-key
+// changes are persisted as they occur. Reload never touches the analytics generated
+// columns — it reads only the opaque payload — so determinism is unaffected.
+func (s *Service) seedConfigState(ctx context.Context, cursor int64) error {
+	if s.Store == nil || s.Registry == nil {
+		return nil
+	}
+	records, err := s.Store.LoadConfig(ctx)
+	if err != nil {
+		return err
+	}
+	for _, reg := range s.Registry.All() {
+		if reg.Projector == nil {
+			continue
+		}
+		cs, ok := reg.Projector.ConfigStateful()
+		if !ok {
+			continue
+		}
+		kinds := map[string]struct{}{}
+		for _, schema := range cs.ConfigSchema() {
+			kinds[schema.Kind] = struct{}{}
+		}
+		mine := make([]contractsv1.ConfigRecord, 0, len(records))
+		for _, rec := range records {
+			if _, ok := kinds[rec.Kind]; ok {
+				mine = append(mine, rec)
+			}
+		}
+		if len(mine) == 0 {
+			if cursor > 0 {
+				s.Logger.Warn("no persisted config to seed on cold start; a deploy-floor "+
+					"replay will re-capture it and prices/HF may be null until the next config Set",
+					"adapter", reg.AdapterID, "cursor", cursor)
+			}
+			continue
+		}
+		seed, err := cs.HydrateConfig(mine)
+		if err != nil {
+			return fmt.Errorf("hydrate config %s: %w", reg.AdapterID, err)
+		}
+		reg.priorState = seed
+		s.Logger.Info("seeded adapter config from gold on cold start", "adapter", reg.AdapterID, "records", len(mine))
+	}
+	return nil
+}
+
 func (s *Service) processBundle(ctx context.Context, bundle *db.RawLedgerBundle) error {
 	routed := s.Router.RouteRawContractEvents(bundle)
 	writes := make([]orion.AdapterLedgerWrite, 0, len(routed.ByAdapter))
@@ -249,17 +307,19 @@ func (s *Service) processBundle(ctx context.Context, bundle *db.RawLedgerBundle)
 	// on every ledger (independent of whether the adapter has routed events this
 	// ledger) so the eviction/TTL liveness fold and cross-ledger state stay correct;
 	// Transform below then reads the freshly-advanced state.
+	var configRecords []contractsv1.ConfigRecord
 	for _, reg := range s.Registry.All() {
 		if reg.Projector == nil || len(bundle.RawMeta) == 0 {
 			continue
 		}
-		next, projErr := reg.Projector.Project(reg.priorState, bundle.RawMeta, bundle.LedgerSeq)
+		next, records, projErr := reg.Projector.ProjectWithConfig(reg.priorState, bundle.RawMeta, bundle.LedgerSeq)
 		if projErr != nil {
 			s.Metrics.AdapterFailures.WithLabelValues(reg.AdapterID).Inc()
 			_ = s.Store.MarkAdapterFailure(ctx, reg.AdapterID, "v1", reg.ContractsTracked(), bundle.LedgerSeq, fmt.Errorf("project state: %w", projErr))
 			return fmt.Errorf("project state %s ledger %d: %w", reg.AdapterID, bundle.LedgerSeq, projErr)
 		}
 		reg.priorState = next
+		configRecords = append(configRecords, records...)
 	}
 
 	for adapterID, events := range routed.ByAdapter {
@@ -320,6 +380,7 @@ func (s *Service) processBundle(ctx context.Context, bundle *db.RawLedgerBundle)
 		bundle.CloseTime,
 		writes,
 		routed.Quarantine,
+		configRecords,
 	); err != nil {
 		return err
 	}
