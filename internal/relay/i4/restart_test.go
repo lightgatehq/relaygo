@@ -1,6 +1,8 @@
 package i4
 
 import (
+	"math/big"
+	"strconv"
 	"testing"
 
 	blendadapter "github.com/daccred/lidapters/adapters/blend"
@@ -117,20 +119,191 @@ func TestRelayRestart_ConfigReloadResolvesValuation(t *testing.T) {
 	}
 	assertHFMatchesGroundTruth(t, "restart+reload", greenHF, gt)
 
-	// --- 5. No-null-overwrite: every reserve emitted after reload carries real
-	// (non-empty) data — the emit-guard skips config-only reserves, so a restart
-	// never writes a zero-valued reserve snapshot over good gold. ---
+	// --- 5. No-null-overwrite (ResData axis): every reserve emitted after reload
+	// carries real folded data AND resolves to a non-zero total — the emit-guard
+	// skips config-only reserves, so a restart never writes a zero-valued reserve
+	// snapshot over good gold. The fixture emits full ResData (b/d rate AND supply),
+	// so a zero-valued reserve cannot slip past reserveHasFoldedData unnoticed. ---
 	greenOut, err := greenAdapter.Transform(contractsv1.TransformInput{LedgerSeq: restartSeq, State: greenState})
 	if err != nil {
 		t.Fatalf("transform green: %v", err)
 	}
+	nonZeroTotals := 0
 	for _, r := range greenOut.Reserves {
 		if r.Metadata["b_rate"] == "" {
 			t.Fatalf("reserve %s emitted after restart without folded data (would overwrite gold)", short(r.AssetID))
 		}
+		if isPositiveRaw(r.TotalSupplied) || isPositiveRaw(r.TotalBorrowed) {
+			nonZeroTotals++
+		}
 	}
-	t.Logf("RED (nil prior) health factor: null;  GREEN (config reload) health factor: %s (expected ~%s)",
-		greenHF, jasonExpectedHF(gt))
+	if nonZeroTotals == 0 {
+		t.Fatal("every reloaded reserve resolved to zero totals — the fixture is not exercising real ResData")
+	}
+	t.Logf("RED (nil prior) health factor: null;  GREEN (config reload) health factor: %s (expected ~%s); %d reserves with non-zero totals",
+		greenHF, jasonExpectedHF(gt), nonZeroTotals)
+}
+
+// TestRelayRestart_PriceUnavailableSuppressesSummary is the price-axis guard: the
+// reviewer's reproduction of the merge-blocker. It reloads config with the oracle
+// MAP present but PRICES missing, folds a price-less activity ledger, and asserts
+// no null-HF summary is written over good gold — the account is suppressed
+// (stale-but-safe) exactly as the ResData axis is. RED on the map-only-suppression
+// code (a null HF was emitted), GREEN with the price-axis predicate.
+func TestRelayRestart_PriceUnavailableSuppressesSummary(t *testing.T) {
+	layout, err := loadOracleLayout(oracleLayoutPath)
+	if err != nil {
+		t.Fatalf("load oracle layout: %v", err)
+	}
+	gt, err := loadGroundTruthFile(groundTruthPath)
+	if err != nil {
+		t.Fatalf("load ground truth: %v", err)
+	}
+	bronze, err := buildSyntheticBronze(oracleLayoutPath, groundTruthPath)
+	if err != nil {
+		t.Fatalf("assemble floor bronze: %v", err)
+	}
+	newAdapter := func() *blendadapter.Adapter {
+		t.Helper()
+		a, err := blendadapter.New(blendadapter.Config{AllowUnknownV2: true})
+		if err != nil {
+			t.Fatalf("new adapter: %v", err)
+		}
+		a.RegisterContracts(bronze.PoolContract, bronze.OracleContract)
+		return a
+	}
+
+	floorSeq := bronze.LedgerSeq
+	restartSeq := floorSeq + 100
+
+	// Floor fold → the full config records (map + prices + pool + reserve).
+	floorProjector := relaystate.NewProjector(newAdapter(), networkPassphrase())
+	_, configRecords, err := floorProjector.ProjectWithConfig(nil, bronze.RawMeta, floorSeq)
+	if err != nil {
+		t.Fatalf("project floor: %v", err)
+	}
+
+	assetIndex := map[string]int64{}
+	for i, asset := range layout.IndexToAsset {
+		assetIndex[asset] = int64(i)
+	}
+	// A post-restart activity ledger with ResData + positions but NO set_price: the
+	// only way valuation could resolve is a reloaded price.
+	activityMeta := buildActivityLedger(t, layout, gt, assetIndex, restartSeq, false)
+
+	// foldWithSeed reloads the given records, folds the activity ledger, and returns
+	// the emitted summaries.
+	foldWithSeed := func(t *testing.T, records []contractsv1.ConfigRecord) []contractsv1.PositionSummary {
+		t.Helper()
+		adapter := newAdapter()
+		seed, err := adapter.HydrateConfig(records)
+		if err != nil {
+			t.Fatalf("hydrate: %v", err)
+		}
+		state, err := relaystate.NewProjector(adapter, networkPassphrase()).Project(seed, activityMeta, restartSeq)
+		if err != nil {
+			t.Fatalf("project activity: %v", err)
+		}
+		out, err := adapter.Transform(contractsv1.TransformInput{LedgerSeq: restartSeq, State: state})
+		if err != nil {
+			t.Fatalf("transform: %v", err)
+		}
+		return out.Summaries
+	}
+
+	// assertNoNullHF: no emitted summary carries an empty health factor, and the
+	// named cross-asset account is absent (suppressed, not written null).
+	assertNoNullHF := func(t *testing.T, summaries []contractsv1.PositionSummary, mustBeAbsent string) {
+		t.Helper()
+		for _, s := range summaries {
+			if s.HealthFactor == "" {
+				t.Fatalf("a price-unavailable reload wrote a NULL-HF summary for %s (must be suppressed)", short(s.Address))
+			}
+			if s.Address == mustBeAbsent {
+				t.Fatalf("cross-asset account %s must be suppressed when its price is unavailable, got HF=%q", short(s.Address), s.HealthFactor)
+			}
+		}
+	}
+
+	// Baseline: with the FULL records (map + prices) the account resolves — proving
+	// the activity ledger itself is valuable and the suppression below is caused by
+	// the missing price, not a broken fixture.
+	t.Run("baseline: full reload resolves the cross-asset account", func(t *testing.T) {
+		summaries := foldWithSeed(t, configRecords)
+		if summaryFor(summaries, jasonAddress) == nil {
+			t.Fatal("baseline: JASON must resolve when prices are reloaded")
+		}
+	})
+
+	// Case 1 — the price was never re-set after the reload window: the price records
+	// are simply absent from the reload set. Every reserve is unpriced -> every
+	// account suppressed.
+	t.Run("price never re-set (records absent)", func(t *testing.T) {
+		mapOnly := filterOutKind(configRecords, "blend.oracle_price")
+		assertNoNullHF(t, foldWithSeed(t, mapOnly), jasonAddress)
+	})
+
+	// Case 2 — one asset's temporary price entry was evicted: its price record is a
+	// tombstone (Removed), which HydrateConfig skips. The cross-asset account holding
+	// that asset then has one unpriced leg -> incomplete HF -> suppressed.
+	t.Run("temporary price evicted (tombstone skipped on reload)", func(t *testing.T) {
+		jasonIdx := firstReserveIndex(t, gt, jasonAddress, assetIndex)
+		evictedKey := bronze.OracleContract + "|" + strconv.FormatInt(jasonIdx, 10)
+		withEviction := tombstoneEntity(configRecords, "blend.oracle_price", evictedKey)
+		assertNoNullHF(t, foldWithSeed(t, withEviction), jasonAddress)
+	})
+}
+
+func summaryFor(summaries []contractsv1.PositionSummary, address string) *contractsv1.PositionSummary {
+	for i := range summaries {
+		if summaries[i].Address == address {
+			return &summaries[i]
+		}
+	}
+	return nil
+}
+
+// filterOutKind returns the records with every record of the given kind removed —
+// modelling config whose records for a kind were never captured/re-set.
+func filterOutKind(records []contractsv1.ConfigRecord, kind string) []contractsv1.ConfigRecord {
+	out := make([]contractsv1.ConfigRecord, 0, len(records))
+	for _, r := range records {
+		if r.Kind != kind {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// tombstoneEntity turns the record for (kind, entityKey) into a Removed tombstone —
+// modelling an evicted temporary entry the reload must skip.
+func tombstoneEntity(records []contractsv1.ConfigRecord, kind, entityKey string) []contractsv1.ConfigRecord {
+	out := make([]contractsv1.ConfigRecord, 0, len(records))
+	for _, r := range records {
+		if r.Kind == kind && r.EntityKey == entityKey {
+			out = append(out, contractsv1.ConfigRecord{Kind: kind, EntityKey: entityKey, Ledger: r.Ledger, Removed: true})
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// firstReserveIndex returns the oracle index of the named wallet's first reserve.
+func firstReserveIndex(t *testing.T, gt *groundTruthFile, address string, assetIndex map[string]int64) int64 {
+	t.Helper()
+	for _, w := range gt.Wallets {
+		if w.Address != address {
+			continue
+		}
+		for _, r := range w.Reserves {
+			if idx, ok := assetIndex[r.AssetID]; ok {
+				return idx
+			}
+		}
+	}
+	t.Fatalf("no reserve index found for %s", address)
+	return -1
 }
 
 // jasonHealthFactor transforms the state and returns the cross-asset JASON wallet's
@@ -206,11 +379,29 @@ func buildActivityLedger(t *testing.T, layout *oracleLayout, gt *groundTruthFile
 		}
 	}
 
-	// One ResData entry per reserve the ground truth references (b/d rate only —
-	// the data half; ResConfig factors come from the reloaded config).
+	// FULL ResData per reserve — b/d rate AND b/d supply — so a reloaded reserve
+	// resolves to non-zero totals, not a zero that slips past reserveHasFoldedData
+	// (which is satisfied by b_rate alone). The pool-level supplies are the sum of
+	// the wallets' b/d tokens for that asset.
 	reserves, order, err := collectReserves(gt, assetIndex)
 	if err != nil {
 		t.Fatalf("collect reserves: %v", err)
+	}
+	bSupplyByAsset := map[string]*big.Int{}
+	dSupplyByAsset := map[string]*big.Int{}
+	for _, w := range gt.Wallets {
+		for _, r := range w.Reserves {
+			if bSupplyByAsset[r.AssetID] == nil {
+				bSupplyByAsset[r.AssetID] = big.NewInt(0)
+				dSupplyByAsset[r.AssetID] = big.NewInt(0)
+			}
+			if n, ok := new(big.Int).SetString(r.BTokensRaw, 10); ok {
+				bSupplyByAsset[r.AssetID].Add(bSupplyByAsset[r.AssetID], n)
+			}
+			if n, ok := new(big.Int).SetString(r.DTokensRaw, 10); ok {
+				dSupplyByAsset[r.AssetID].Add(dSupplyByAsset[r.AssetID], n)
+			}
+		}
 	}
 	for _, assetID := range order {
 		r := reserves[assetID]
@@ -226,10 +417,20 @@ func buildActivityLedger(t *testing.T, layout *oracleLayout, gt *groundTruthFile
 		if err != nil {
 			t.Fatalf("d_rate %s: %v", assetID, err)
 		}
+		bSupply, err := scvI128FromString(bSupplyByAsset[assetID].String())
+		if err != nil {
+			t.Fatalf("b_supply %s: %v", assetID, err)
+		}
+		dSupply, err := scvI128FromString(dSupplyByAsset[assetID].String())
+		if err != nil {
+			t.Fatalf("d_supply %s: %v", assetID, err)
+		}
 		dataKey := scvVec([]xdr.ScVal{scvSymbol(symResData), scvAddress(assetAddr)})
 		dataVal := scvMap([]xdr.ScMapEntry{
 			{Key: scvSymbol("b_rate"), Val: bRate},
+			{Key: scvSymbol("b_supply"), Val: bSupply},
 			{Key: scvSymbol("d_rate"), Val: dRate},
+			{Key: scvSymbol("d_supply"), Val: dSupply},
 		})
 		changes = append(changes, createdChange(contractDataEntry(poolAddr, dataKey, dataVal, xdr.ContractDataDurabilityPersistent)))
 	}
