@@ -87,7 +87,7 @@ func TestPersistLedgerAppendsReserveSnapshot(t *testing.T) {
 		},
 	}
 
-	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", ledger, closeTime, []AdapterLedgerWrite{write}, nil); err != nil {
+	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", ledger, closeTime, []AdapterLedgerWrite{write}, nil, nil); err != nil {
 		t.Fatalf("persist ledger: %v", err)
 	}
 
@@ -158,7 +158,7 @@ func TestPersistLedgerSummarySnapshotChangeOnly(t *testing.T) {
 	t3 := time.Unix(1_700_003_000, 0).UTC()
 
 	// First ledger: the account is born, so its first state is emitted.
-	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", l1, t1, []AdapterLedgerWrite{summaryAt(l1, "1.5")}, nil); err != nil {
+	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", l1, t1, []AdapterLedgerWrite{summaryAt(l1, "1.5")}, nil, nil); err != nil {
 		t.Fatalf("persist l1: %v", err)
 	}
 	if got := rowCount(); got != 1 {
@@ -166,7 +166,7 @@ func TestPersistLedgerSummarySnapshotChangeOnly(t *testing.T) {
 	}
 
 	// Later ledger, identical economic state (only close time moved): no new row.
-	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", l2, t2, []AdapterLedgerWrite{summaryAt(l2, "1.5")}, nil); err != nil {
+	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", l2, t2, []AdapterLedgerWrite{summaryAt(l2, "1.5")}, nil, nil); err != nil {
 		t.Fatalf("persist l2: %v", err)
 	}
 	if got := rowCount(); got != 1 {
@@ -174,7 +174,7 @@ func TestPersistLedgerSummarySnapshotChangeOnly(t *testing.T) {
 	}
 
 	// Later ledger, changed health factor: a new row is emitted at that ledger.
-	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", l3, t3, []AdapterLedgerWrite{summaryAt(l3, "2.0")}, nil); err != nil {
+	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", l3, t3, []AdapterLedgerWrite{summaryAt(l3, "2.0")}, nil, nil); err != nil {
 		t.Fatalf("persist l3: %v", err)
 	}
 	if got := rowCount(); got != 2 {
@@ -287,7 +287,7 @@ func TestSweepOrphansReprojectVsConstructive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new reproject writer: %v", err)
 	}
-	if err := reproject.PersistLedger(ctx, "relay_blend", "event_backfill", ledger, closeTime, []AdapterLedgerWrite{write}, nil); err != nil {
+	if err := reproject.PersistLedger(ctx, "relay_blend", "event_backfill", ledger, closeTime, []AdapterLedgerWrite{write}, nil, nil); err != nil {
 		t.Fatalf("reproject persist: %v", err)
 	}
 	if rc, pc, sc := orphanCounts(); rc != 0 || pc != 0 || sc != 0 {
@@ -304,7 +304,7 @@ func TestSweepOrphansReprojectVsConstructive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new constructive writer: %v", err)
 	}
-	if err := constructive.PersistLedger(ctx, "relay_blend", "event_backfill", ledger, closeTime, []AdapterLedgerWrite{write}, nil); err != nil {
+	if err := constructive.PersistLedger(ctx, "relay_blend", "event_backfill", ledger, closeTime, []AdapterLedgerWrite{write}, nil, nil); err != nil {
 		t.Fatalf("constructive persist: %v", err)
 	}
 	if rc, pc, sc := orphanCounts(); rc != 1 || pc != 1 || sc != 1 {
@@ -356,7 +356,7 @@ func TestPersistLedgerPositionReserveSnapshotChangeOnly(t *testing.T) {
 	t3 := time.Unix(1_700_030_000, 0).UTC()
 
 	// First ledger: both keys are born, so their first state is emitted.
-	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", l1, t1, []AdapterLedgerWrite{writeAt(l1, "10", "1000")}, nil); err != nil {
+	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", l1, t1, []AdapterLedgerWrite{writeAt(l1, "10", "1000")}, nil, nil); err != nil {
 		t.Fatalf("persist l1: %v", err)
 	}
 	if pos, res := counts(); pos != 1 || res != 1 {
@@ -364,7 +364,7 @@ func TestPersistLedgerPositionReserveSnapshotChangeOnly(t *testing.T) {
 	}
 
 	// Later ledger, identical economic state (only close time moved): no new row.
-	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", l2, t2, []AdapterLedgerWrite{writeAt(l2, "10", "1000")}, nil); err != nil {
+	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", l2, t2, []AdapterLedgerWrite{writeAt(l2, "10", "1000")}, nil, nil); err != nil {
 		t.Fatalf("persist l2: %v", err)
 	}
 	if pos, res := counts(); pos != 1 || res != 1 {
@@ -372,7 +372,7 @@ func TestPersistLedgerPositionReserveSnapshotChangeOnly(t *testing.T) {
 	}
 
 	// Re-folding the same unchanged ledger is byte-identical (no extra rows).
-	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", l2, t2, []AdapterLedgerWrite{writeAt(l2, "10", "1000")}, nil); err != nil {
+	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", l2, t2, []AdapterLedgerWrite{writeAt(l2, "10", "1000")}, nil, nil); err != nil {
 		t.Fatalf("re-persist l2: %v", err)
 	}
 	if pos, res := counts(); pos != 1 || res != 1 {
@@ -380,7 +380,7 @@ func TestPersistLedgerPositionReserveSnapshotChangeOnly(t *testing.T) {
 	}
 
 	// Later ledger, changed amounts: a new row is emitted for each key.
-	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", l3, t3, []AdapterLedgerWrite{writeAt(l3, "20", "2000")}, nil); err != nil {
+	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", l3, t3, []AdapterLedgerWrite{writeAt(l3, "20", "2000")}, nil, nil); err != nil {
 		t.Fatalf("persist l3: %v", err)
 	}
 	if pos, res := counts(); pos != 2 || res != 2 {
@@ -388,7 +388,7 @@ func TestPersistLedgerPositionReserveSnapshotChangeOnly(t *testing.T) {
 	}
 
 	// Re-folding the changed ledger is idempotent (overwrites in place, no 3rd row).
-	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", l3, t3, []AdapterLedgerWrite{writeAt(l3, "20", "2000")}, nil); err != nil {
+	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", l3, t3, []AdapterLedgerWrite{writeAt(l3, "20", "2000")}, nil, nil); err != nil {
 		t.Fatalf("re-persist l3: %v", err)
 	}
 	if pos, res := counts(); pos != 2 || res != 2 {
@@ -443,7 +443,7 @@ func TestReprojectUnchangedKeyKeepsPreRangeSnapshot(t *testing.T) {
 
 	// The key is born and last changes at lPre (before the replay range).
 	store := New(pool)
-	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", lPre, tPre, []AdapterLedgerWrite{write(lPre)}, nil); err != nil {
+	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", lPre, tPre, []AdapterLedgerWrite{write(lPre)}, nil, nil); err != nil {
 		t.Fatalf("persist pre-range ledger: %v", err)
 	}
 
@@ -452,7 +452,7 @@ func TestReprojectUnchangedKeyKeepsPreRangeSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new reproject writer: %v", err)
 	}
-	if err := reproject.PersistLedger(ctx, "relay_blend", "event_backfill", lRange, tRange, []AdapterLedgerWrite{write(lRange)}, nil); err != nil {
+	if err := reproject.PersistLedger(ctx, "relay_blend", "event_backfill", lRange, tRange, []AdapterLedgerWrite{write(lRange)}, nil, nil); err != nil {
 		t.Fatalf("reproject in-range ledger: %v", err)
 	}
 
