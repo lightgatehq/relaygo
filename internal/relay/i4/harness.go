@@ -339,7 +339,7 @@ func (h *Harness) runReplay(ctx context.Context, node *pgNode) error {
 		return fmt.Errorf("build registry: %w", err)
 	}
 	router := relay.NewRouter(registry)
-	store, err := orion.NewWriter(orion.WriterConfig{Pool: gold.Pool(), Mode: orion.WriteReprojectWithSweep})
+	store, err := orion.NewWriter(orion.WriterConfig{Pool: gold.Pool(), Mode: orion.WriteReprojectWithSweep, ConfigSchemas: registry.ConfigSchemas()})
 	if err != nil {
 		return fmt.Errorf("build gold writer: %w", err)
 	}

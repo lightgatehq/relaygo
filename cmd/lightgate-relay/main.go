@@ -91,7 +91,7 @@ func runRelay(args []string) {
 	if cfg.Mode == "replay" {
 		writeMode = orion.WriteReprojectWithSweep
 	}
-	store, err := orion.NewWriter(orion.WriterConfig{Pool: gold.Pool(), Mode: writeMode})
+	store, err := orion.NewWriter(orion.WriterConfig{Pool: gold.Pool(), Mode: writeMode, ConfigSchemas: registry.ConfigSchemas()})
 	if err != nil {
 		slog.Error("create gold writer", "error", err)
 		os.Exit(1)

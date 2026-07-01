@@ -151,6 +151,23 @@ func (r *Registry) Get(adapterID string) (*AdapterRegistration, bool) {
 	return v, ok
 }
 
+// ConfigSchemas aggregates the config-table declarations of every registered
+// config-stateful adapter. The relay hands them to the gold writer (kind->table
+// routing) and renders the config migration from them, importing no protocol
+// package.
+func (r *Registry) ConfigSchemas() []contractsv1.ConfigTableSchema {
+	var out []contractsv1.ConfigTableSchema
+	for _, reg := range r.all {
+		if reg.Projector == nil {
+			continue
+		}
+		if cs, ok := reg.Projector.ConfigStateful(); ok {
+			out = append(out, cs.ConfigSchema()...)
+		}
+	}
+	return out
+}
+
 func (a *AdapterRegistration) ContractsTracked() int {
 	if a.ContractResolver != nil {
 		return a.ContractResolver.Count()

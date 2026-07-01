@@ -30,12 +30,19 @@ const (
 type Store struct {
 	pool      *pgxpool.Pool
 	writeMode WriteMode
+	// configTables routes an adapter ConfigRecord.Kind to its physical table,
+	// derived from the adapter-declared ConfigSchema. Empty when no config-stateful
+	// adapter is wired, in which case config persistence is a no-op.
+	configTables map[string]string
 }
 
 // WriterConfig is the composition-root input to NewWriter.
 type WriterConfig struct {
 	Pool *pgxpool.Pool
 	Mode WriteMode
+	// ConfigSchemas are the adapter-declared config table schemas. The writer keeps
+	// only the kind->table routing from them; it never decodes a payload.
+	ConfigSchemas []contractsv1.ConfigTableSchema
 }
 
 type AdapterLedgerWrite struct {
@@ -75,7 +82,7 @@ func NewWriter(cfg WriterConfig) (*Store, error) {
 	if mode == "" {
 		mode = WriteConstructive
 	}
-	return &Store{pool: cfg.Pool, writeMode: mode}, nil
+	return &Store{pool: cfg.Pool, writeMode: mode, configTables: configKindTables(cfg.ConfigSchemas)}, nil
 }
 
 func (s *Store) UpsertProtocolRegistration(ctx context.Context, write AdapterLedgerWrite) error {
@@ -98,6 +105,7 @@ func (s *Store) PersistLedger(
 	closeTime time.Time,
 	writes []AdapterLedgerWrite,
 	routingQuarantine []contractsv1.QuarantineEvent,
+	configRecords []contractsv1.ConfigRecord,
 ) error {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -159,6 +167,12 @@ func (s *Store) PersistLedger(
 		if err := s.SweepOrphans(ctx, tx, ledgerSeq, writes); err != nil {
 			return err
 		}
+	}
+	// Adapter config snapshots join this same tx, so a ledger's config changes and
+	// its cursor advance commit atomically — a restart can never read a cursor ahead
+	// of the config that was live at it.
+	if err := s.putConfig(ctx, tx, configRecords); err != nil {
+		return err
 	}
 	if err := upsertCursor(ctx, tx, cursorName, cursorKind, ledgerSeq); err != nil {
 		return err
