@@ -7,12 +7,13 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/daccred/lidapters/contracts"
+	"github.com/daccred/lidapters/bindings"
+	"github.com/daccred/lidapters/blend/contracts"
 	"github.com/stellar/go-stellar-sdk/network"
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
 
-// fakeAdapter is a deterministic test double for contracts.ProtocolAdapter. It
+// fakeAdapter is a deterministic test double for bindings.ProtocolAdapter. It
 // is injected at the projector's system boundary so the projector's
 // extract -> OwnsContract filter -> DecodeState threading is observable without
 // coupling the test to any real protocol decode. DecodeState is a pure function of
@@ -28,7 +29,7 @@ func (f *fakeAdapter) ID() string                  { return "fake" }
 func (f *fakeAdapter) Protocol() string            { return "fake" }
 func (f *fakeAdapter) OwnsContract(id string) bool { return f.ownAll || f.owned[id] }
 
-func (f *fakeAdapter) DecodeState(prior *contracts.LedgerState, changes []contracts.ContractDataChange, _ int64) (*contracts.LedgerState, error) {
+func (f *fakeAdapter) DecodeState(prior *bindings.LedgerState, changes []bindings.ContractDataChange, _ int64) (*bindings.LedgerState, error) {
 	seen := map[string]bool{}
 	pools := make([]contracts.PoolState, 0)
 	if prior != nil {
@@ -50,11 +51,11 @@ func (f *fakeAdapter) DecodeState(prior *contracts.LedgerState, changes []contra
 		}
 	}
 	sort.Slice(pools, func(i, j int) bool { return pools[i].ContractID < pools[j].ContractID })
-	return &contracts.LedgerState{Pools: pools}, nil
+	return &bindings.LedgerState{Pools: pools}, nil
 }
 
-func (f *fakeAdapter) Transform(input contracts.TransformInput) (*contracts.TransformOutput, error) {
-	return &contracts.TransformOutput{LedgerSeq: input.LedgerSeq}, nil
+func (f *fakeAdapter) Transform(input bindings.TransformInput) (*bindings.TransformOutput, error) {
+	return &bindings.TransformOutput{LedgerSeq: input.LedgerSeq}, nil
 }
 
 func TestProjector_FiltersToOwnedContracts(t *testing.T) {
@@ -88,7 +89,7 @@ func TestProjector_ThreadsPriorIntoNext(t *testing.T) {
 	idA := contractIDString(t, hashA)
 	priorID := contractIDString(t, xdr.Hash{0x01})
 
-	prior := &contracts.LedgerState{Pools: []contracts.PoolState{{ContractID: priorID, PoolStatus: "live"}}}
+	prior := &bindings.LedgerState{Pools: []contracts.PoolState{{ContractID: priorID, PoolStatus: "live"}}}
 	rawMeta := closeMetaV0WithChanges(t, network.TestNetworkPassphrase, 200, xdr.LedgerEntryChanges{
 		createChange(t, contractDataLedgerEntry(t, hashA, "Config", "a")),
 	})
@@ -146,7 +147,7 @@ func TestProjector_RunTwiceByteIdentical(t *testing.T) {
 	}
 }
 
-func poolIDs(state *contracts.LedgerState) []string {
+func poolIDs(state *bindings.LedgerState) []string {
 	if state == nil {
 		return nil
 	}

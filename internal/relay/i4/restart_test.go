@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/daccred/lidapters"
-	"github.com/daccred/lidapters/contracts"
+	"github.com/daccred/lidapters/bindings"
+	"github.com/daccred/lidapters/blend"
 	"github.com/shopspring/decimal"
 	"github.com/stellar/go-stellar-sdk/xdr"
 
@@ -49,9 +49,9 @@ func TestRelayRestart_ConfigReloadResolvesValuation(t *testing.T) {
 		t.Fatalf("assemble floor bronze: %v", err)
 	}
 
-	newAdapter := func() *lidapters.Adapter {
+	newAdapter := func() *blend.Adapter {
 		t.Helper()
-		a, err := lidapters.New(lidapters.Config{AllowUnknownV2: true})
+		a, err := blend.New(blend.Config{AllowUnknownV2: true})
 		if err != nil {
 			t.Fatalf("new adapter: %v", err)
 		}
@@ -101,9 +101,9 @@ func TestRelayRestart_ConfigReloadResolvesValuation(t *testing.T) {
 
 	// --- 4. GREEN: restart WITH config reload (hydrated seed) → HF resolves. ---
 	greenAdapter := newAdapter()
-	// The adapter owns hydration (it satisfies contracts.ConfigStateful); the relay
+	// The adapter owns hydration (it satisfies bindings.ConfigStateful); the relay
 	// reloads persisted records and hands them here on cold start.
-	var _ contracts.ConfigStateful = greenAdapter
+	var _ bindings.ConfigStateful = greenAdapter
 	seed, err := greenAdapter.HydrateConfig(configRecords)
 	if err != nil {
 		t.Fatalf("hydrate config: %v", err)
@@ -124,7 +124,7 @@ func TestRelayRestart_ConfigReloadResolvesValuation(t *testing.T) {
 	// skips config-only reserves, so a restart never writes a zero-valued reserve
 	// snapshot over good gold. The fixture emits full ResData (b/d rate AND supply),
 	// so a zero-valued reserve cannot slip past reserveHasFoldedData unnoticed. ---
-	greenOut, err := greenAdapter.Transform(contracts.TransformInput{LedgerSeq: restartSeq, State: greenState})
+	greenOut, err := greenAdapter.Transform(bindings.TransformInput{LedgerSeq: restartSeq, State: greenState})
 	if err != nil {
 		t.Fatalf("transform green: %v", err)
 	}
@@ -163,9 +163,9 @@ func TestRelayRestart_PriceUnavailableSuppressesSummary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("assemble floor bronze: %v", err)
 	}
-	newAdapter := func() *lidapters.Adapter {
+	newAdapter := func() *blend.Adapter {
 		t.Helper()
-		a, err := lidapters.New(lidapters.Config{AllowUnknownV2: true})
+		a, err := blend.New(blend.Config{AllowUnknownV2: true})
 		if err != nil {
 			t.Fatalf("new adapter: %v", err)
 		}
@@ -193,7 +193,7 @@ func TestRelayRestart_PriceUnavailableSuppressesSummary(t *testing.T) {
 
 	// foldWithSeed reloads the given records, folds the activity ledger, and returns
 	// the emitted summaries.
-	foldWithSeed := func(t *testing.T, records []contracts.ConfigRecord) []contracts.PositionSummary {
+	foldWithSeed := func(t *testing.T, records []bindings.ConfigRecord) []bindings.PositionSummary {
 		t.Helper()
 		adapter := newAdapter()
 		seed, err := adapter.HydrateConfig(records)
@@ -204,7 +204,7 @@ func TestRelayRestart_PriceUnavailableSuppressesSummary(t *testing.T) {
 		if err != nil {
 			t.Fatalf("project activity: %v", err)
 		}
-		out, err := adapter.Transform(contracts.TransformInput{LedgerSeq: restartSeq, State: state})
+		out, err := adapter.Transform(bindings.TransformInput{LedgerSeq: restartSeq, State: state})
 		if err != nil {
 			t.Fatalf("transform: %v", err)
 		}
@@ -213,7 +213,7 @@ func TestRelayRestart_PriceUnavailableSuppressesSummary(t *testing.T) {
 
 	// assertNoNullHF: no emitted summary carries an empty health factor, and the
 	// named cross-asset account is absent (suppressed, not written null).
-	assertNoNullHF := func(t *testing.T, summaries []contracts.PositionSummary, mustBeAbsent string) {
+	assertNoNullHF := func(t *testing.T, summaries []bindings.PositionSummary, mustBeAbsent string) {
 		t.Helper()
 		for _, s := range summaries {
 			if s.HealthFactor == "" {
@@ -254,7 +254,7 @@ func TestRelayRestart_PriceUnavailableSuppressesSummary(t *testing.T) {
 	})
 }
 
-func summaryFor(summaries []contracts.PositionSummary, address string) *contracts.PositionSummary {
+func summaryFor(summaries []bindings.PositionSummary, address string) *bindings.PositionSummary {
 	for i := range summaries {
 		if summaries[i].Address == address {
 			return &summaries[i]
@@ -265,8 +265,8 @@ func summaryFor(summaries []contracts.PositionSummary, address string) *contract
 
 // filterOutKind returns the records with every record of the given kind removed —
 // modelling config whose records for a kind were never captured/re-set.
-func filterOutKind(records []contracts.ConfigRecord, kind string) []contracts.ConfigRecord {
-	out := make([]contracts.ConfigRecord, 0, len(records))
+func filterOutKind(records []bindings.ConfigRecord, kind string) []bindings.ConfigRecord {
+	out := make([]bindings.ConfigRecord, 0, len(records))
 	for _, r := range records {
 		if r.Kind != kind {
 			out = append(out, r)
@@ -277,11 +277,11 @@ func filterOutKind(records []contracts.ConfigRecord, kind string) []contracts.Co
 
 // tombstoneEntity turns the record for (kind, entityKey) into a Removed tombstone —
 // modelling an evicted temporary entry the reload must skip.
-func tombstoneEntity(records []contracts.ConfigRecord, kind, entityKey string) []contracts.ConfigRecord {
-	out := make([]contracts.ConfigRecord, 0, len(records))
+func tombstoneEntity(records []bindings.ConfigRecord, kind, entityKey string) []bindings.ConfigRecord {
+	out := make([]bindings.ConfigRecord, 0, len(records))
 	for _, r := range records {
 		if r.Kind == kind && r.EntityKey == entityKey {
-			out = append(out, contracts.ConfigRecord{Kind: kind, EntityKey: entityKey, Ledger: r.Ledger, Removed: true})
+			out = append(out, bindings.ConfigRecord{Kind: kind, EntityKey: entityKey, Ledger: r.Ledger, Removed: true})
 			continue
 		}
 		out = append(out, r)
@@ -308,9 +308,9 @@ func firstReserveIndex(t *testing.T, gt *groundTruthFile, address string, assetI
 
 // jasonHealthFactor transforms the state and returns the cross-asset JASON wallet's
 // folded health factor ("" when null).
-func jasonHealthFactor(t *testing.T, adapter *lidapters.Adapter, state *contracts.LedgerState, ledgerSeq int64) string {
+func jasonHealthFactor(t *testing.T, adapter *blend.Adapter, state *bindings.LedgerState, ledgerSeq int64) string {
 	t.Helper()
-	out, err := adapter.Transform(contracts.TransformInput{LedgerSeq: ledgerSeq, State: state})
+	out, err := adapter.Transform(bindings.TransformInput{LedgerSeq: ledgerSeq, State: state})
 	if err != nil {
 		t.Fatalf("transform: %v", err)
 	}

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/daccred/lidapters/contracts"
+	"github.com/daccred/lidapters/bindings"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -74,8 +74,8 @@ func TestPersistLedgerAppendsReserveSnapshot(t *testing.T) {
 	write := AdapterLedgerWrite{
 		AdapterID: "blend",
 		Protocol:  "blend",
-		Output: &contracts.TransformOutput{
-			Reserves: []contracts.Reserve{{
+		Output: &bindings.TransformOutput{
+			Reserves: []bindings.Reserve{{
 				Protocol:      "blend",
 				ContractID:    "CPOOL",
 				AssetID:       "CASSET",
@@ -124,8 +124,8 @@ func TestPersistLedgerSummarySnapshotChangeOnly(t *testing.T) {
 		return AdapterLedgerWrite{
 			AdapterID: "blend",
 			Protocol:  "blend",
-			Output: &contracts.TransformOutput{
-				Summaries: []contracts.PositionSummary{{
+			Output: &bindings.TransformOutput{
+				Summaries: []bindings.PositionSummary{{
 					Address:                "GUSER",
 					Protocol:               "blend",
 					HealthFactor:           healthFactor,
@@ -234,16 +234,16 @@ func TestSweepOrphansReprojectVsConstructive(t *testing.T) {
 	write := AdapterLedgerWrite{
 		AdapterID: "blend",
 		Protocol:  "blend",
-		Output: &contracts.TransformOutput{
-			Reserves: []contracts.Reserve{{
+		Output: &bindings.TransformOutput{
+			Reserves: []bindings.Reserve{{
 				Protocol: "blend", ContractID: "CPOOL", AssetID: "CASSET",
 				TotalSupplied: "1000", TotalBorrowed: "250", LedgerSeq: ledger,
 			}},
-			Positions: []contracts.Position{{
+			Positions: []bindings.Position{{
 				Address: "GUSER", Protocol: "blend", ContractID: "CPOOL", AssetID: "CASSET",
 				PositionType: "supply", ShareAmount: "10", AssetAmount: "10", LedgerSeq: ledger,
 			}},
-			Summaries: []contracts.PositionSummary{{
+			Summaries: []bindings.PositionSummary{{
 				Address: "GUSER", Protocol: "blend", HealthFactor: "1.5", NetAPY: "0.05",
 				BorrowLimitPct: "0.40", DepositedUSD: "1000", BorrowedUSD: "250",
 				EffectiveCollateralUSD: "800", EffectiveLiabilityUSD: "250",
@@ -327,12 +327,12 @@ func TestPersistLedgerPositionReserveSnapshotChangeOnly(t *testing.T) {
 		return AdapterLedgerWrite{
 			AdapterID: "blend",
 			Protocol:  "blend",
-			Output: &contracts.TransformOutput{
-				Reserves: []contracts.Reserve{{
+			Output: &bindings.TransformOutput{
+				Reserves: []bindings.Reserve{{
 					Protocol: "blend", ContractID: "CPOOL", AssetID: "CASSET",
 					TotalSupplied: supplied, TotalBorrowed: "250", LedgerSeq: ledger,
 				}},
-				Positions: []contracts.Position{{
+				Positions: []bindings.Position{{
 					Address: "GUSER", Protocol: "blend", ContractID: "CPOOL", AssetID: "CASSET",
 					PositionType: "supply", ShareAmount: share, AssetAmount: share, LedgerSeq: ledger,
 				}},
@@ -424,12 +424,12 @@ func TestReprojectUnchangedKeyKeepsPreRangeSnapshot(t *testing.T) {
 		return AdapterLedgerWrite{
 			AdapterID: "blend",
 			Protocol:  "blend",
-			Output: &contracts.TransformOutput{
-				Reserves: []contracts.Reserve{{
+			Output: &bindings.TransformOutput{
+				Reserves: []bindings.Reserve{{
 					Protocol: "blend", ContractID: "CPOOL", AssetID: "CASSET",
 					TotalSupplied: "1000", TotalBorrowed: "250", LedgerSeq: ledger,
 				}},
-				Positions: []contracts.Position{{
+				Positions: []bindings.Position{{
 					Address: "GUSER", Protocol: "blend", ContractID: "CPOOL", AssetID: "CASSET",
 					PositionType: "supply", ShareAmount: "10", AssetAmount: "10", LedgerSeq: ledger,
 				}},
@@ -532,7 +532,7 @@ func TestAdapterHealthForWriteDegradesWhenStateProducesNoNormalizedOutput(t *tes
 	t.Parallel()
 
 	status, errText := adapterHealthForWrite(AdapterLedgerWrite{
-		Output:         &contracts.TransformOutput{},
+		Output:         &bindings.TransformOutput{},
 		StatePoolCount: 4,
 		StateUserCount: 24,
 	})
@@ -549,8 +549,8 @@ func TestAdapterHealthForWriteHealthyWithNormalizedOutput(t *testing.T) {
 	t.Parallel()
 
 	status, errText := adapterHealthForWrite(AdapterLedgerWrite{
-		Output: &contracts.TransformOutput{
-			Reserves: []contracts.Reserve{{AssetID: "CASSET"}},
+		Output: &bindings.TransformOutput{
+			Reserves: []bindings.Reserve{{AssetID: "CASSET"}},
 		},
 		StatePoolCount: 1,
 	})

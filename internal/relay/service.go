@@ -10,7 +10,7 @@ import (
 
 	"github.com/ThreeDotsLabs/watermill"
 	wmnats "github.com/ThreeDotsLabs/watermill-nats/v2/pkg/nats"
-	"github.com/daccred/lidapters/contracts"
+	"github.com/daccred/lidapters/bindings"
 	"github.com/jackc/pgx/v5"
 	"github.com/orion/lightgate-relay/internal/config"
 	"github.com/orion/lightgate-relay/internal/db"
@@ -273,7 +273,7 @@ func (s *Service) seedConfigState(ctx context.Context, cursor int64) error {
 		for _, schema := range cs.ConfigSchema() {
 			kinds[schema.Kind] = struct{}{}
 		}
-		mine := make([]contracts.ConfigRecord, 0, len(records))
+		mine := make([]bindings.ConfigRecord, 0, len(records))
 		for _, rec := range records {
 			if _, ok := kinds[rec.Kind]; ok {
 				mine = append(mine, rec)
@@ -307,7 +307,7 @@ func (s *Service) processBundle(ctx context.Context, bundle *db.RawLedgerBundle)
 	// on every ledger (independent of whether the adapter has routed events this
 	// ledger) so the eviction/TTL liveness fold and cross-ledger state stay correct;
 	// Transform below then reads the freshly-advanced state.
-	var configRecords []contracts.ConfigRecord
+	var configRecords []bindings.ConfigRecord
 	for _, reg := range s.Registry.All() {
 		if reg.Projector == nil || len(bundle.RawMeta) == 0 {
 			continue
@@ -328,7 +328,7 @@ func (s *Service) processBundle(ctx context.Context, bundle *db.RawLedgerBundle)
 			continue
 		}
 		stateSnapshot := reg.priorState
-		output, err := reg.Adapter.Transform(contracts.TransformInput{
+		output, err := reg.Adapter.Transform(bindings.TransformInput{
 			LedgerSeq: bundle.LedgerSeq,
 			CloseTime: bundle.CloseTime,
 			Events:    events,
