@@ -31,12 +31,17 @@ BEGIN
     END IF;
 END $$;
 
+-- The emptiness check is a NESTED IF on purpose: PL/pgSQL plans the whole IF
+-- expression before evaluating it, so referencing the old-name table in the
+-- same expression as its to_regclass guard fails with 42P01 once the table is
+-- gone. The inner statement is only planned when the outer guard passes.
 DO $$
 BEGIN
     IF to_regclass('discovered_contracts') IS NOT NULL
-       AND to_regclass('relay_blend_discovered_contracts') IS NOT NULL
-       AND NOT EXISTS (SELECT 1 FROM relay_blend_discovered_contracts LIMIT 1) THEN
-        DROP TABLE relay_blend_discovered_contracts;
+       AND to_regclass('relay_blend_discovered_contracts') IS NOT NULL THEN
+        IF NOT EXISTS (SELECT 1 FROM relay_blend_discovered_contracts LIMIT 1) THEN
+            DROP TABLE relay_blend_discovered_contracts;
+        END IF;
     END IF;
 END $$;
 
@@ -79,55 +84,82 @@ END $$;
 -- =============================================================================
 -- blend_ prefix -- the two DISTINCT ON current views (migration 004)
 -- =============================================================================
+-- Recreated under the new name rather than ALTER VIEW ... RENAME'd: a re-Exec'd
+-- migration 004 recreates the OLD-name view bound to a recreated stray OLD-name
+-- table, and renaming that stray would produce a blend_-named view reading the
+-- wrong (empty) table. Views hold no data, so drop-old + CREATE OR REPLACE-new
+-- (the exact 004 definition, re-based onto the renamed tables) converges to the
+-- same end state on every run.
 
-DO $$
-BEGIN
-    IF to_regclass('position_snapshots_current') IS NOT NULL
-       AND to_regclass('blend_position_snapshots_current') IS NULL THEN
-        ALTER VIEW position_snapshots_current RENAME TO blend_position_snapshots_current;
-    END IF;
-END $$;
+DROP VIEW IF EXISTS position_snapshots_current;
+DROP VIEW IF EXISTS reserve_snapshots_current;
 
-DO $$
-BEGIN
-    IF to_regclass('reserve_snapshots_current') IS NOT NULL
-       AND to_regclass('blend_reserve_snapshots_current') IS NULL THEN
-        ALTER VIEW reserve_snapshots_current RENAME TO blend_reserve_snapshots_current;
-    END IF;
-END $$;
+CREATE OR REPLACE VIEW blend_reserve_snapshots_current AS
+SELECT DISTINCT ON (protocol, contract, asset_id)
+    protocol,
+    contract,
+    asset_id,
+    total_supplied,
+    total_borrowed,
+    utilization,
+    supply_apy,
+    borrow_apy,
+    supply_cap,
+    borrow_cap,
+    c_factor,
+    l_factor,
+    b_rate,
+    d_rate,
+    oracle_contract,
+    reserve_config,
+    metadata,
+    ledger,
+    observed_at
+FROM blend_reserve_snapshots
+ORDER BY protocol, contract, asset_id, ledger DESC;
+
+CREATE OR REPLACE VIEW blend_position_snapshots_current AS
+SELECT DISTINCT ON (address, protocol, contract, asset_id, position_type)
+    address,
+    protocol,
+    contract,
+    asset_id,
+    position_type,
+    share_amount,
+    asset_amount,
+    usd_value,
+    apy,
+    ledger,
+    time,
+    metadata
+FROM blend_position_snapshots
+ORDER BY address, protocol, contract, asset_id, position_type, ledger DESC;
 
 -- =============================================================================
--- re-run stray cleanup -- old-name relations recreated by re-Exec'd 001/004.
--- Views before tables (a stray view depends on its stray table).
+-- re-run stray cleanup -- old-name TABLES recreated by re-Exec'd 001/004.
+-- (Old-name views are already dropped unconditionally above.)
 -- =============================================================================
 
-DO $$
-BEGIN
-    IF to_regclass('blend_position_snapshots_current') IS NOT NULL
-       AND to_regclass('position_snapshots_current') IS NOT NULL THEN
-        DROP VIEW position_snapshots_current;
-    END IF;
-    IF to_regclass('blend_reserve_snapshots_current') IS NOT NULL
-       AND to_regclass('reserve_snapshots_current') IS NOT NULL THEN
-        DROP VIEW reserve_snapshots_current;
-    END IF;
-END $$;
-
+-- Same nested-IF shape as the discovered_contracts stray drop above (plan-time
+-- 42P01 avoidance): the emptiness probe only plans when the stray exists.
 DO $$
 BEGIN
     IF to_regclass('blend_activities') IS NOT NULL
-       AND to_regclass('activities') IS NOT NULL
-       AND NOT EXISTS (SELECT 1 FROM activities LIMIT 1) THEN
-        DROP TABLE activities;
+       AND to_regclass('activities') IS NOT NULL THEN
+        IF NOT EXISTS (SELECT 1 FROM activities LIMIT 1) THEN
+            DROP TABLE activities;
+        END IF;
     END IF;
     IF to_regclass('blend_position_snapshots') IS NOT NULL
-       AND to_regclass('position_snapshots') IS NOT NULL
-       AND NOT EXISTS (SELECT 1 FROM position_snapshots LIMIT 1) THEN
-        DROP TABLE position_snapshots;
+       AND to_regclass('position_snapshots') IS NOT NULL THEN
+        IF NOT EXISTS (SELECT 1 FROM position_snapshots LIMIT 1) THEN
+            DROP TABLE position_snapshots;
+        END IF;
     END IF;
     IF to_regclass('blend_reserve_snapshots') IS NOT NULL
-       AND to_regclass('reserve_snapshots') IS NOT NULL
-       AND NOT EXISTS (SELECT 1 FROM reserve_snapshots LIMIT 1) THEN
-        DROP TABLE reserve_snapshots;
+       AND to_regclass('reserve_snapshots') IS NOT NULL THEN
+        IF NOT EXISTS (SELECT 1 FROM reserve_snapshots LIMIT 1) THEN
+            DROP TABLE reserve_snapshots;
+        END IF;
     END IF;
 END $$;

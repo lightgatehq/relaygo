@@ -82,7 +82,7 @@ func cloneFixtures(base map[string]entityFixture) map[string]entityFixture {
 
 func baseFixtures() map[string]entityFixture {
 	return map[string]entityFixture{
-		"positions\x1fblend\x1fpoolA":          {count: 8, sum: "1000\x1f2000", hash: "aaa"},
+		"positions\x1fblend\x1fpoolA":                {count: 8, sum: "1000\x1f2000", hash: "aaa"},
 		"blend_reserve_snapshots\x1fblend\x1fpoolA":  {count: 4, sum: "500\x1f600\x1f1000000000000\x1f1000000000000", hash: "bbb"},
 		"blend_position_snapshots\x1fblend\x1fpoolA": {count: 8, sum: "1000\x1f2000", hash: "ccc"},
 	}
