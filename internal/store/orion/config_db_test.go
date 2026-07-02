@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/daccred/lidapters"
-	"github.com/daccred/lidapters/contracts"
+	"github.com/daccred/lidapters/bindings"
+	"github.com/daccred/lidapters/blend"
 )
 
 func truncateConfig(t *testing.T, s *Store) {
@@ -18,8 +18,8 @@ func truncateConfig(t *testing.T, s *Store) {
 	}
 }
 
-func oraclePriceRec(ledger uint32, index int, priceRaw string) contracts.ConfigRecord {
-	return contracts.ConfigRecord{Kind: "blend.oracle_price", EntityKey: "CORACLE|" + itoa(index), Ledger: ledger,
+func oraclePriceRec(ledger uint32, index int, priceRaw string) bindings.ConfigRecord {
+	return bindings.ConfigRecord{Kind: "blend.oracle_price", EntityKey: "CORACLE|" + itoa(index), Ledger: ledger,
 		Payload: []byte(`{"oracle_id":"CORACLE","asset_index":` + itoa(index) + `,"price_raw":"` + priceRaw + `"}`)}
 }
 
@@ -53,20 +53,20 @@ func configWriter(t *testing.T) *Store {
 	return store
 }
 
-func oracleRec(ledger uint32) contracts.ConfigRecord {
-	return contracts.ConfigRecord{Kind: "blend.oracle", EntityKey: "CORACLE", Ledger: ledger,
+func oracleRec(ledger uint32) bindings.ConfigRecord {
+	return bindings.ConfigRecord{Kind: "blend.oracle", EntityKey: "CORACLE", Ledger: ledger,
 		Payload: []byte(`{"decimals":14,"assets":[{"asset_id":"CASSET","index":0},{"asset_id":"CASSET2","index":1}]}`)}
 }
-func poolRec(ledger uint32, status string) contracts.ConfigRecord {
-	return contracts.ConfigRecord{Kind: "blend.pool", EntityKey: "CPOOL", Ledger: ledger,
+func poolRec(ledger uint32, status string) bindings.ConfigRecord {
+	return bindings.ConfigRecord{Kind: "blend.pool", EntityKey: "CPOOL", Ledger: ledger,
 		Payload: []byte(`{"oracle":"CORACLE","backstop":"CBACKSTOP","status":"` + status + `","take_rate":"1000000","wasm_hash":"deadbeef"}`)}
 }
-func reserveRec(ledger uint32) contracts.ConfigRecord {
-	return contracts.ConfigRecord{Kind: "blend.reserve", EntityKey: "CPOOL|CASSET", Ledger: ledger,
+func reserveRec(ledger uint32) bindings.ConfigRecord {
+	return bindings.ConfigRecord{Kind: "blend.reserve", EntityKey: "CPOOL|CASSET", Ledger: ledger,
 		Payload: []byte(`{"pool_id":"CPOOL","asset_id":"CASSET","index":0,"decimals":7,"c_factor":"9000000","l_factor":"9500000","util_target":"7500000","max_util":"9500000","r_base":"100000","r_one":"400000","r_two":"2000000","r_three":"7500000","supply_cap":"0"}`)}
 }
 
-func persistConfig(t *testing.T, s *Store, ledger int64, recs ...contracts.ConfigRecord) {
+func persistConfig(t *testing.T, s *Store, ledger int64, recs ...bindings.ConfigRecord) {
 	t.Helper()
 	err := s.PersistLedger(context.Background(), "relay_blend", "event_backfill", ledger,
 		time.Unix(1_700_000_000+ledger, 0).UTC(), nil, nil, recs)
@@ -75,13 +75,13 @@ func persistConfig(t *testing.T, s *Store, ledger int64, recs ...contracts.Confi
 	}
 }
 
-func loadKinds(t *testing.T, s *Store) map[string]contracts.ConfigRecord {
+func loadKinds(t *testing.T, s *Store) map[string]bindings.ConfigRecord {
 	t.Helper()
 	recs, err := s.LoadConfig(context.Background())
 	if err != nil {
 		t.Fatalf("load config: %v", err)
 	}
-	out := map[string]contracts.ConfigRecord{}
+	out := map[string]bindings.ConfigRecord{}
 	for _, r := range recs {
 		out[r.Kind+"|"+r.EntityKey] = r
 	}
@@ -158,7 +158,7 @@ func TestConfig_RoundTripAndAnalytics(t *testing.T) {
 	}
 
 	// The adapter rehydrates a seed LedgerState from the loaded records.
-	adapter, _ := lidapters.New(lidapters.Config{AllowUnknownV2: true})
+	adapter, _ := blend.New(blend.Config{AllowUnknownV2: true})
 	recs, _ := store.LoadConfig(ctx)
 	seed, err := adapter.HydrateConfig(recs)
 	if err != nil {
@@ -207,7 +207,7 @@ func TestConfig_AppendOnChangeDeterministicAndTombstone(t *testing.T) {
 	}
 
 	// Tombstone at a later ledger removes the entity from the reload set.
-	persistConfig(t, store, 300, contracts.ConfigRecord{Kind: "blend.pool", EntityKey: "CPOOL", Ledger: 300, Removed: true})
+	persistConfig(t, store, 300, bindings.ConfigRecord{Kind: "blend.pool", EntityKey: "CPOOL", Ledger: 300, Removed: true})
 	if _, ok := loadKinds(t, store)["blend.pool|CPOOL"]; ok {
 		t.Fatal("a tombstoned entity must not appear in the reload set")
 	}

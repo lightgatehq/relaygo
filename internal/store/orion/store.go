@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/daccred/lidapters/contracts"
+	"github.com/daccred/lidapters/bindings"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -42,7 +42,7 @@ type WriterConfig struct {
 	Mode WriteMode
 	// ConfigSchemas are the adapter-declared config table schemas. The writer keeps
 	// only the kind->table routing from them; it never decodes a payload.
-	ConfigSchemas []contracts.ConfigTableSchema
+	ConfigSchemas []bindings.ConfigTableSchema
 }
 
 type AdapterLedgerWrite struct {
@@ -55,7 +55,7 @@ type AdapterLedgerWrite struct {
 	SupportedPositionTypes  []string
 	ContractsTracked        int
 	Version                 string
-	Output                  *contracts.TransformOutput
+	Output                  *bindings.TransformOutput
 	InputEventCount         int
 	StatePoolCount          int
 	StateUserCount          int
@@ -104,8 +104,8 @@ func (s *Store) PersistLedger(
 	ledgerSeq int64,
 	closeTime time.Time,
 	writes []AdapterLedgerWrite,
-	routingQuarantine []contracts.QuarantineEvent,
-	configRecords []contracts.ConfigRecord,
+	routingQuarantine []bindings.QuarantineEvent,
+	configRecords []bindings.ConfigRecord,
 ) error {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -128,8 +128,8 @@ func (s *Store) PersistLedger(
 		if err := upsertAssets(ctx, tx, write.Protocol, write.Output.Reserves); err != nil {
 			return err
 		}
-		// The per-ledger reserve_snapshots row is now the SOLE gold write for
-		// reserves — current state is served by reserve_snapshots_current, so there
+		// The per-ledger blend_reserve_snapshots row is now the SOLE gold write for
+		// reserves — current state is served by blend_reserve_snapshots_current, so there
 		// is no plain reserves table to keep in sync.
 		if err := insertReserveSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.Reserves); err != nil {
 			return err
@@ -137,8 +137,8 @@ func (s *Store) PersistLedger(
 		if err := insertActivities(ctx, tx, write.Protocol, write.Output.Activities); err != nil {
 			return err
 		}
-		// position_snapshots is the sole gold write for positions; current state is
-		// the position_snapshots_current view over this history.
+		// blend_position_snapshots is the sole gold write for positions; current state
+		// is the blend_position_snapshots_current view over this history.
 		if err := insertPositionSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.Positions); err != nil {
 			return err
 		}
@@ -198,7 +198,7 @@ type entitySweep struct {
 // row key and the Go-side produced key compare byte-for-byte.
 var snapshotSweeps = []entitySweep{
 	{
-		table:        "position_snapshots",
+		table:        "blend_position_snapshots",
 		identityCols: "address, protocol, contract, asset_id, position_type::text",
 		keys: func(w AdapterLedgerWrite) []string {
 			out := make([]string, 0, len(w.Output.Positions))
@@ -209,7 +209,7 @@ var snapshotSweeps = []entitySweep{
 		},
 	},
 	{
-		table:        "reserve_snapshots",
+		table:        "blend_reserve_snapshots",
 		identityCols: "protocol, contract, asset_id",
 		keys: func(w AdapterLedgerWrite) []string {
 			out := make([]string, 0, len(w.Output.Reserves))
@@ -269,17 +269,17 @@ func (s *Store) SweepOrphans(ctx context.Context, tx pgx.Tx, ledgerSeq int64, wr
 // produced-identity key with the same separator + column order the SweepOrphans
 // concat_ws uses, so the Go-side produced set and the SQL-side row key compare
 // byte-for-byte.
-func positionSnapshotKey(protocol string, p contracts.Position) string {
+func positionSnapshotKey(protocol string, p bindings.Position) string {
 	return strings.Join([]string{
 		p.Address, protocol, p.ContractID, p.AssetID, normalizePositionType(string(p.PositionType)),
 	}, "\x1f")
 }
 
-func reserveSnapshotKey(protocol string, r contracts.Reserve) string {
+func reserveSnapshotKey(protocol string, r bindings.Reserve) string {
 	return strings.Join([]string{protocol, r.ContractID, r.AssetID}, "\x1f")
 }
 
-func positionSummarySnapshotKey(protocol string, s contracts.PositionSummary) string {
+func positionSummarySnapshotKey(protocol string, s bindings.PositionSummary) string {
 	return strings.Join([]string{s.Address, protocol}, "\x1f")
 }
 
@@ -349,7 +349,7 @@ func upsertProtocol(ctx context.Context, tx pgx.Tx, write AdapterLedgerWrite) er
 	return err
 }
 
-func upsertContracts(ctx context.Context, tx pgx.Tx, contracts []contracts.Contract) error {
+func upsertContracts(ctx context.Context, tx pgx.Tx, contracts []bindings.Contract) error {
 	for _, c := range contracts {
 		name := c.Address
 		version := c.Metadata["scalar_version"]
@@ -386,8 +386,8 @@ func upsertContracts(ctx context.Context, tx pgx.Tx, contracts []contracts.Contr
 // upsertAssets maintains the asset registry (symbol/decimals/price) from the
 // per-ledger []Reserve. The registry is a plain current-state table, not a valued
 // snapshot entity, so it keeps its in-place upsert; the reserve economic state
-// itself is written only to reserve_snapshots (current served by the view).
-func upsertAssets(ctx context.Context, tx pgx.Tx, protocol string, reserves []contracts.Reserve) error {
+// itself is written only to blend_reserve_snapshots (current served by the view).
+func upsertAssets(ctx context.Context, tx pgx.Tx, protocol string, reserves []bindings.Reserve) error {
 	for _, r := range reserves {
 		reserveMetadata := map[string]any{}
 		for k, v := range r.Metadata {
@@ -441,14 +441,14 @@ func upsertAssets(ctx context.Context, tx pgx.Tx, protocol string, reserves []co
 	return nil
 }
 
-func insertActivities(ctx context.Context, tx pgx.Tx, protocol string, activities []contracts.Activity) error {
+func insertActivities(ctx context.Context, tx pgx.Tx, protocol string, activities []bindings.Activity) error {
 	for _, a := range activities {
 		meta := cloneMap(a.Metadata)
 		if a.Direction != "" {
 			meta["direction"] = a.Direction
 		}
 		_, err := tx.Exec(ctx, `
-			INSERT INTO activities (
+			INSERT INTO blend_activities (
 				address, protocol, activity_type, contract, asset_id, asset_symbol,
 				amount, usd_value, share_amount, share_type, counterparty,
 				metadata, tx_hash, ledger, event_index, timestamp
@@ -480,8 +480,8 @@ func insertActivities(ctx context.Context, tx pgx.Tx, protocol string, activitie
 	return nil
 }
 
-// insertPositionSnapshots appends the per-ledger position_snapshots row that now
-// backs the position_snapshots_current view — it is the sole gold write for
+// insertPositionSnapshots appends the per-ledger blend_position_snapshots row that
+// now backs the blend_position_snapshots_current view — it is the sole gold write for
 // positions. time is the ledger close time (out of the identity key) so the append
 // stays deterministic = f(ledger_range, code_version) with no time.Now() dependency.
 //
@@ -494,7 +494,7 @@ func insertActivities(ctx context.Context, tx pgx.Tx, protocol string, activitie
 // reprojection overwrites in place via ON CONFLICT; a row a later fold no longer
 // produces is removed by the scoped orphan-sweep, which only touches the swept
 // ledger, so a pre-range snapshot the current view still resolves stays intact.
-func insertPositionSnapshots(ctx context.Context, tx pgx.Tx, closeTime time.Time, protocol string, positions []contracts.Position) error {
+func insertPositionSnapshots(ctx context.Context, tx pgx.Tx, closeTime time.Time, protocol string, positions []bindings.Position) error {
 	for _, p := range positions {
 		meta := map[string]any{}
 		for k, v := range p.Metadata {
@@ -511,7 +511,7 @@ func insertPositionSnapshots(ctx context.Context, tx pgx.Tx, closeTime time.Time
 			meta["q4w_entries"] = entries
 		}
 		_, err := tx.Exec(ctx, `
-			INSERT INTO position_snapshots (
+			INSERT INTO blend_position_snapshots (
 				time, address, protocol, contract, asset_id, position_type,
 				share_amount, asset_amount, usd_value, apy, ledger, metadata
 			)
@@ -520,7 +520,7 @@ func insertPositionSnapshots(ctx context.Context, tx pgx.Tx, closeTime time.Time
 				NULLIF($7,'')::numeric, NULLIF($8,'')::numeric, NULLIF($9,'')::numeric, NULLIF($10,'')::numeric, $11, $12
 			WHERE NOT EXISTS (
 				SELECT 1 FROM (
-					SELECT * FROM position_snapshots
+					SELECT * FROM blend_position_snapshots
 					WHERE address = $2 AND protocol = $3 AND contract = $4 AND asset_id = $5
 					  AND position_type = $6::position_type AND ledger < $11
 					ORDER BY ledger DESC
@@ -546,11 +546,11 @@ func insertPositionSnapshots(ctx context.Context, tx pgx.Tx, closeTime time.Time
 }
 
 // insertReserveSnapshots is the reserve twin of insertPositionSnapshots: it appends
-// one row per reserve to the per-ledger reserve_snapshots table keyed
+// one row per reserve to the per-ledger blend_reserve_snapshots table keyed
 // (protocol, contract, asset_id, ledger), which now backs the
-// reserve_snapshots_current view — it is the sole gold write for reserves.
+// blend_reserve_snapshots_current view — it is the sole gold write for reserves.
 //
-// reserve_snapshots is the second per-ledger gold table the orphan-sweep manages.
+// blend_reserve_snapshots is the second per-ledger gold table the orphan-sweep manages.
 // observed_at is the ledger close time (out of the key) so the append stays
 // deterministic = f(ledger_range, code_version) with no time.Now() dependency.
 // b_rate/d_rate come from reserve metadata (the rate-accumulator columns) when present.
@@ -566,7 +566,7 @@ func insertPositionSnapshots(ctx context.Context, tx pgx.Tx, closeTime time.Time
 // CONFLICT; a row a later fold no longer produces is removed by the scoped
 // orphan-sweep, which only touches the swept ledger, so a pre-range snapshot the
 // current view still resolves stays intact.
-func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, protocol string, reserves []contracts.Reserve) error {
+func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, protocol string, reserves []bindings.Reserve) error {
 	for _, r := range reserves {
 		meta := map[string]any{}
 		for k, v := range r.Metadata {
@@ -579,7 +579,7 @@ func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time
 			}
 		}
 		_, err := tx.Exec(ctx, `
-			INSERT INTO reserve_snapshots (
+			INSERT INTO blend_reserve_snapshots (
 				observed_at, protocol, contract, asset_id, total_supplied, total_borrowed,
 				utilization, supply_apy, borrow_apy, supply_cap, borrow_cap,
 				c_factor, l_factor, b_rate, d_rate, oracle_contract, reserve_config, metadata, ledger
@@ -593,7 +593,7 @@ func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time
 				$17, $18, $19
 			WHERE NOT EXISTS (
 				SELECT 1 FROM (
-					SELECT * FROM reserve_snapshots
+					SELECT * FROM blend_reserve_snapshots
 					WHERE protocol = $2 AND contract = $3 AND asset_id = $4 AND ledger < $19
 					ORDER BY ledger DESC
 					LIMIT 1
@@ -654,7 +654,7 @@ func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time
 // fast and bounds growth now that retention is relaxed. A same-ledger reprojection
 // overwrites in place via ON CONFLICT; a row a later fold no longer produces for the
 // account is removed by the scoped orphan-sweep.
-func insertPositionSummarySnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, summaries []contracts.PositionSummary) error {
+func insertPositionSummarySnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, summaries []bindings.PositionSummary) error {
 	for _, s := range summaries {
 		_, err := tx.Exec(ctx, `
 			INSERT INTO position_summary_snapshots (
@@ -710,7 +710,7 @@ func insertPositionSummarySnapshots(ctx context.Context, tx pgx.Tx, observedAt t
 	return nil
 }
 
-func insertQuarantine(ctx context.Context, tx pgx.Tx, quarantined []contracts.QuarantineEvent) error {
+func insertQuarantine(ctx context.Context, tx pgx.Tx, quarantined []bindings.QuarantineEvent) error {
 	for _, q := range quarantined {
 		_, err := tx.Exec(ctx, `
 			INSERT INTO adapter_quarantine_events (

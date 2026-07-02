@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/daccred/lidapters/contracts"
+	"github.com/daccred/lidapters/bindings"
 	"github.com/orion/lightgate-relay/internal/db"
 	"github.com/orion/lightgate-relay/internal/outbox"
 )
@@ -15,8 +15,8 @@ import (
 type RoutedLedger struct {
 	LedgerSeq  int64
 	CloseTime  time.Time
-	ByAdapter  map[string][]contracts.RawEventEnvelope
-	Quarantine []contracts.QuarantineEvent
+	ByAdapter  map[string][]bindings.RawEventEnvelope
+	Quarantine []bindings.QuarantineEvent
 }
 
 type Router struct {
@@ -31,11 +31,11 @@ func (r *Router) RouteRawContractEvents(bundle *db.RawLedgerBundle) *RoutedLedge
 	out := &RoutedLedger{
 		LedgerSeq:  bundle.LedgerSeq,
 		CloseTime:  bundle.CloseTime,
-		ByAdapter:  map[string][]contracts.RawEventEnvelope{},
-		Quarantine: make([]contracts.QuarantineEvent, 0, 8),
+		ByAdapter:  map[string][]bindings.RawEventEnvelope{},
+		Quarantine: make([]bindings.QuarantineEvent, 0, 8),
 	}
 	for _, evt := range bundle.ContractEvents {
-		env := contracts.RawEventEnvelope{
+		env := bindings.RawEventEnvelope{
 			SchemaVersion: outbox.SchemaVersion,
 			MessageType:   "contract_event",
 			Subject:       outbox.SubjectContractEvent,
@@ -55,7 +55,7 @@ func (r *Router) RouteRawContractEvents(bundle *db.RawLedgerBundle) *RoutedLedge
 		reg, routeReason := r.resolveAdapter(env)
 		if reg == nil {
 			if plausibleBlendCandidate(env) {
-				out.Quarantine = append(out.Quarantine, contracts.QuarantineEvent{
+				out.Quarantine = append(out.Quarantine, bindings.QuarantineEvent{
 					ID:         stableQuarantineID("router", bundle.LedgerSeq, evt.TransactionHash, evt.EventIndex, evt.ContractID, "unregistered_blend_candidate"),
 					AdapterID:  "relay-router",
 					LedgerSeq:  bundle.LedgerSeq,
@@ -79,7 +79,7 @@ func (r *Router) RouteRawContractEvents(bundle *db.RawLedgerBundle) *RoutedLedge
 	return out
 }
 
-func plausibleBlendCandidate(evt contracts.RawEventEnvelope) bool {
+func plausibleBlendCandidate(evt bindings.RawEventEnvelope) bool {
 	text := strings.ToLower(evt.ContractID + " " + evt.Topic + " " + string(evt.RawEvent))
 	for _, token := range []string{
 		"blend", "backstop", "supply", "borrow", "repay", "withdraw", "liquid", "claim", "emission", "flash", "bad_debt",
@@ -91,7 +91,7 @@ func plausibleBlendCandidate(evt contracts.RawEventEnvelope) bool {
 	return false
 }
 
-func (r *Router) resolveAdapter(evt contracts.RawEventEnvelope) (*AdapterRegistration, string) {
+func (r *Router) resolveAdapter(evt bindings.RawEventEnvelope) (*AdapterRegistration, string) {
 	if evt.SchemaVersion != outbox.SchemaVersion {
 		return nil, ""
 	}

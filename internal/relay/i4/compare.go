@@ -32,20 +32,20 @@ type goldEntity struct {
 // snapshot history (the plain current-state tables were dropped once the views
 // took over), so the comparator reads the three current views plus the three
 // per-ledger snapshot tables the orphan-sweep manages (scoped to the replay
-// range). reserve_snapshots carries b_rate/d_rate — the per-reserve rate
+// range). blend_reserve_snapshots carries b_rate/d_rate — the per-reserve rate
 // accumulators — and the per-account summary snapshot carries the valuation/health
 // roll-up, so a value drift anywhere in the gold surface is caught.
 func defaultGoldEntities() []goldEntity {
 	return []goldEntity{
 		// Current state = the latest-ledger-per-identity views over the snapshots.
 		{
-			table:     "position_snapshots_current",
+			table:     "blend_position_snapshots_current",
 			groupCols: []string{"protocol", "contract"},
 			orderCols: []string{"address", "asset_id", "position_type"},
 			valueCols: []string{"share_amount", "asset_amount"},
 		},
 		{
-			table:     "reserve_snapshots_current",
+			table:     "blend_reserve_snapshots_current",
 			groupCols: []string{"protocol", "contract"},
 			orderCols: []string{"asset_id"},
 			valueCols: []string{"total_supplied", "total_borrowed"},
@@ -58,14 +58,14 @@ func defaultGoldEntities() []goldEntity {
 		},
 		// Per-ledger snapshot history, scoped to the replay range.
 		{
-			table:        "position_snapshots",
+			table:        "blend_position_snapshots",
 			groupCols:    []string{"protocol", "contract"},
 			orderCols:    []string{"address", "asset_id", "position_type", "ledger"},
 			valueCols:    []string{"share_amount", "asset_amount"},
 			ledgerScoped: true,
 		},
 		{
-			table:        "reserve_snapshots",
+			table:        "blend_reserve_snapshots",
 			groupCols:    []string{"protocol", "contract"},
 			orderCols:    []string{"asset_id", "ledger"},
 			valueCols:    []string{"total_supplied", "total_borrowed", "b_rate", "d_rate"},

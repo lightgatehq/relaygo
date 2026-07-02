@@ -10,7 +10,7 @@ import (
 
 	"github.com/ThreeDotsLabs/watermill"
 	wmnats "github.com/ThreeDotsLabs/watermill-nats/v2/pkg/nats"
-	"github.com/daccred/lidapters/contracts"
+	"github.com/daccred/lidapters/bindings"
 	"github.com/jackc/pgx/v5"
 	"github.com/orion/lightgate-relay/internal/config"
 	"github.com/orion/lightgate-relay/internal/db"
@@ -38,6 +38,9 @@ type Service struct {
 
 func (s *Service) Run(ctx context.Context) error {
 	if err := s.syncProtocolRegistrations(ctx); err != nil {
+		return err
+	}
+	if err := s.seedDiscoveredContracts(ctx); err != nil {
 		return err
 	}
 	s.warnIfFlooredAboveDeployPins()
@@ -273,7 +276,7 @@ func (s *Service) seedConfigState(ctx context.Context, cursor int64) error {
 		for _, schema := range cs.ConfigSchema() {
 			kinds[schema.Kind] = struct{}{}
 		}
-		mine := make([]contracts.ConfigRecord, 0, len(records))
+		mine := make([]bindings.ConfigRecord, 0, len(records))
 		for _, rec := range records {
 			if _, ok := kinds[rec.Kind]; ok {
 				mine = append(mine, rec)
@@ -297,7 +300,99 @@ func (s *Service) seedConfigState(ctx context.Context, cursor int64) error {
 	return nil
 }
 
+// seedDiscoveredContracts re-registers the already-ratified (live=true)
+// discovered contracts as adapter-owned on startup. The gold discovered_contracts
+// registry survives restarts but the adapter's in-memory owned set does not, so
+// without this a restart would silently drop every runtime-discovered pool out of
+// the projector's OwnsContract filter and its contract_data would stop folding.
+func (s *Service) seedDiscoveredContracts(ctx context.Context) error {
+	if s.Store == nil || s.Registry == nil {
+		return nil
+	}
+	for _, reg := range s.Registry.All() {
+		if reg.RegisterOwned == nil {
+			continue
+		}
+		ids, err := s.Store.LoadLiveDiscoveredContracts(ctx, reg.ProtocolID)
+		if err != nil {
+			return fmt.Errorf("load discovered contracts %s: %w", reg.ProtocolID, err)
+		}
+		if len(ids) == 0 {
+			continue
+		}
+		reg.AddPools(ids)
+		reg.RegisterOwned(ids...)
+		s.Logger.Info("seeded ratified discovered contracts as adapter-owned",
+			"protocol", reg.ProtocolID, "contracts", len(ids))
+	}
+	return nil
+}
+
+// discoverContracts is the per-ledger discovery hook (issue #8): scan this
+// ledger's bronze raw_meta for factory deploy events, record every deployed
+// contract in gold discovered_contracts (live=false, first_seen_ledger = the
+// deploy ledger), and — when the discovery.auto_ratify knob is on — ratify and
+// register it immediately. It runs BEFORE the projector fold of the same ledger
+// so a pool whose deploy and bootstrap Sets land in one ledger is already owned
+// when its contract_data is decoded. Without auto-ratify the discovery is
+// recorded and left live=false for a human to ratify; the contract resolver only
+// serves live=true rows to routing, and a late ratification needs a replay from
+// first_seen_ledger to recapture the pool's bootstrap Sets.
+func (s *Service) discoverContracts(ctx context.Context, bundle *db.RawLedgerBundle) error {
+	if s.Registry == nil || len(bundle.RawMeta) == 0 {
+		return nil
+	}
+	for _, reg := range s.Registry.All() {
+		if reg.DiscoverContracts == nil {
+			continue
+		}
+		found, err := reg.DiscoverContracts(bundle.RawMeta)
+		if err != nil {
+			return fmt.Errorf("discover contracts %s ledger %d: %w", reg.AdapterID, bundle.LedgerSeq, err)
+		}
+		if len(found) == 0 {
+			continue
+		}
+		ids := make([]string, 0, len(found))
+		writes := make([]orion.DiscoveredContractWrite, 0, len(found))
+		for _, d := range found {
+			ids = append(ids, d.ContractID)
+			writes = append(writes, orion.DiscoveredContractWrite{
+				ContractID:      d.ContractID,
+				Kind:            d.Kind,
+				FirstSeenLedger: d.LedgerSeq,
+				Metadata: map[string]string{
+					"factory_id": d.FactoryID,
+					"deploy_tx":  d.TxHash,
+				},
+			})
+		}
+		if s.Store != nil {
+			if err := s.Store.UpsertDiscoveredContracts(ctx, reg.ProtocolID, writes, reg.DiscoveryAutoRatify); err != nil {
+				return fmt.Errorf("record discovered contracts %s ledger %d: %w", reg.AdapterID, bundle.LedgerSeq, err)
+			}
+		}
+		if reg.DiscoveryAutoRatify {
+			reg.AddPools(ids)
+			if reg.RegisterOwned != nil {
+				reg.RegisterOwned(ids...)
+			}
+			s.Logger.Info("discovered contracts auto-ratified",
+				"protocol", reg.ProtocolID, "ledger", bundle.LedgerSeq, "contracts", ids)
+		} else {
+			s.Logger.Info("discovered contracts recorded; awaiting ratification",
+				"protocol", reg.ProtocolID, "ledger", bundle.LedgerSeq, "contracts", ids)
+		}
+	}
+	return nil
+}
+
 func (s *Service) processBundle(ctx context.Context, bundle *db.RawLedgerBundle) error {
+	// Discovery runs before the fold so a same-ledger deploy+bootstrap is owned
+	// before its contract_data decode.
+	if err := s.discoverContracts(ctx, bundle); err != nil {
+		return err
+	}
 	routed := s.Router.RouteRawContractEvents(bundle)
 	writes := make([]orion.AdapterLedgerWrite, 0, len(routed.ByAdapter))
 
@@ -307,7 +402,7 @@ func (s *Service) processBundle(ctx context.Context, bundle *db.RawLedgerBundle)
 	// on every ledger (independent of whether the adapter has routed events this
 	// ledger) so the eviction/TTL liveness fold and cross-ledger state stay correct;
 	// Transform below then reads the freshly-advanced state.
-	var configRecords []contracts.ConfigRecord
+	var configRecords []bindings.ConfigRecord
 	for _, reg := range s.Registry.All() {
 		if reg.Projector == nil || len(bundle.RawMeta) == 0 {
 			continue
@@ -328,7 +423,7 @@ func (s *Service) processBundle(ctx context.Context, bundle *db.RawLedgerBundle)
 			continue
 		}
 		stateSnapshot := reg.priorState
-		output, err := reg.Adapter.Transform(contracts.TransformInput{
+		output, err := reg.Adapter.Transform(bindings.TransformInput{
 			LedgerSeq: bundle.LedgerSeq,
 			CloseTime: bundle.CloseTime,
 			Events:    events,

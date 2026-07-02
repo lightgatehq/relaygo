@@ -14,8 +14,9 @@ import (
 	"os"
 	"testing"
 
-	"github.com/daccred/lidapters"
-	"github.com/daccred/lidapters/contracts"
+	"github.com/daccred/lidapters/bindings"
+	"github.com/daccred/lidapters/blend"
+	"github.com/daccred/lidapters/blend/contracts"
 	"github.com/shopspring/decimal"
 )
 
@@ -73,11 +74,11 @@ func loadGroundTruth(t *testing.T) groundTruth {
 	return gt
 }
 
-func newBlendAdapter(t *testing.T) *lidapters.Adapter {
+func newBlendAdapter(t *testing.T) *blend.Adapter {
 	t.Helper()
 	// AllowUnknownV2 lets the V2 pool resolve without pinning a wasm hash; the
 	// testnet corpus is V2-only, so the V2 rate scalar is the right normalization.
-	adapter, err := lidapters.New(lidapters.Config{AllowUnknownV2: true})
+	adapter, err := blend.New(blend.Config{AllowUnknownV2: true})
 	if err != nil {
 		t.Fatalf("new blend adapter: %v", err)
 	}
@@ -89,7 +90,7 @@ func newBlendAdapter(t *testing.T) *lidapters.Adapter {
 // summary. When doubleCollateralPrice is set, every reserve the wallet holds as
 // collateral has its oracle price doubled first, so the caller can prove the
 // health factor depends on the decoded price.
-func buildSummary(t *testing.T, adapter *lidapters.Adapter, gt groundTruth, w walletRecord, doubleCollateralPrice bool) contracts.PositionSummary {
+func buildSummary(t *testing.T, adapter *blend.Adapter, gt groundTruth, w walletRecord, doubleCollateralPrice bool) bindings.PositionSummary {
 	t.Helper()
 
 	reserves := make([]contracts.ReserveState, 0, len(w.Reserves))
@@ -134,9 +135,9 @@ func buildSummary(t *testing.T, adapter *lidapters.Adapter, gt groundTruth, w wa
 		}
 	}
 
-	out, err := adapter.Transform(contracts.TransformInput{
+	out, err := adapter.Transform(bindings.TransformInput{
 		LedgerSeq: gt.Meta.LedgerSeq,
-		State: &contracts.LedgerState{
+		State: &bindings.LedgerState{
 			Pools: []contracts.PoolState{{
 				ContractID:     gt.Meta.PoolContract,
 				OracleContract: gt.Meta.OracleContract,
@@ -154,7 +155,7 @@ func buildSummary(t *testing.T, adapter *lidapters.Adapter, gt groundTruth, w wa
 		}
 	}
 	t.Fatalf("%s: no position summary produced", w.Name)
-	return contracts.PositionSummary{}
+	return bindings.PositionSummary{}
 }
 
 // TestParityHealthFactor is the sprint gate: for every frozen wallet, the
