@@ -28,8 +28,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/daccred/lidapters"
-	"github.com/daccred/lidapters/contracts"
+	"github.com/daccred/lidapters/bindings"
+	"github.com/daccred/lidapters/blend"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	relaystate "github.com/orion/lightgate-relay/internal/relay/state"
@@ -117,7 +117,7 @@ func run(ctx context.Context, dsn, bronzePath, gtPath string) error {
 	// to gold. The pool and oracle are both registered as owned so the oracle price
 	// entries reach the decoder (what the live registry does once it discovers the
 	// pool's oracle binding).
-	adapter, err := lidapters.New(lidapters.Config{AllowUnknownV2: true})
+	adapter, err := blend.New(blend.Config{AllowUnknownV2: true})
 	if err != nil {
 		return fmt.Errorf("new blend adapter: %w", err)
 	}
@@ -128,7 +128,7 @@ func run(ctx context.Context, dsn, bronzePath, gtPath string) error {
 	if err != nil {
 		return fmt.Errorf("project bronze: %w", err)
 	}
-	output, err := adapter.Transform(contracts.TransformInput{LedgerSeq: ledgerSeq, State: ledgerState})
+	output, err := adapter.Transform(bindings.TransformInput{LedgerSeq: ledgerSeq, State: ledgerState})
 	if err != nil {
 		return fmt.Errorf("transform: %w", err)
 	}

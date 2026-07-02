@@ -6,8 +6,9 @@ import (
 	"os"
 	"testing"
 
-	"github.com/daccred/lidapters"
-	"github.com/daccred/lidapters/contracts"
+	"github.com/daccred/lidapters/bindings"
+	"github.com/daccred/lidapters/blend"
+	"github.com/daccred/lidapters/blend/contracts"
 	"github.com/shopspring/decimal"
 )
 
@@ -170,7 +171,7 @@ func TestParityDepositedUsdValueMaterialized(t *testing.T) {
 
 // transformPositions runs a wallet's nested reserves through the adapter exactly
 // as the relay write path would (zero DB) and returns the materialized positions.
-func transformPositions(t *testing.T, adapter *lidapters.Adapter, gt depositedGroundTruth, w depositedWallet) []contracts.Position {
+func transformPositions(t *testing.T, adapter *blend.Adapter, gt depositedGroundTruth, w depositedWallet) []bindings.Position {
 	t.Helper()
 
 	reserves := make([]contracts.ReserveState, 0, len(w.Reserves))
@@ -207,9 +208,9 @@ func transformPositions(t *testing.T, adapter *lidapters.Adapter, gt depositedGr
 		}
 	}
 
-	out, err := adapter.Transform(contracts.TransformInput{
+	out, err := adapter.Transform(bindings.TransformInput{
 		LedgerSeq: gt.Meta.LedgerSeq,
-		State: &contracts.LedgerState{
+		State: &bindings.LedgerState{
 			Pools: []contracts.PoolState{{
 				ContractID:     gt.Meta.PoolContract,
 				OracleContract: gt.Meta.OracleContract,
@@ -224,13 +225,13 @@ func transformPositions(t *testing.T, adapter *lidapters.Adapter, gt depositedGr
 	return out.Positions
 }
 
-func findCollateralPosition(positions []contracts.Position, address, assetID string) (contracts.Position, bool) {
+func findCollateralPosition(positions []bindings.Position, address, assetID string) (bindings.Position, bool) {
 	for _, p := range positions {
 		if p.Address == address && p.AssetID == assetID && p.PositionType == contracts.PositionTypeCollateral {
 			return p, true
 		}
 	}
-	return contracts.Position{}, false
+	return bindings.Position{}, false
 }
 
 // assertWithinRelativeTolerance fails when two decimals differ by more than a

@@ -8,7 +8,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/daccred/lidapters/contracts"
+	"github.com/daccred/lidapters/bindings"
 	"github.com/stellar/go-stellar-sdk/network"
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
@@ -92,13 +92,13 @@ func TestExtract_EvictionTTLRestore(t *testing.T) {
 	}
 }
 
-func findChange(changes []contracts.ContractDataChange, contractID string) (contracts.ContractDataChange, bool) {
+func findChange(changes []bindings.ContractDataChange, contractID string) (bindings.ContractDataChange, bool) {
 	for _, c := range changes {
 		if c.ContractID == contractID {
 			return c, true
 		}
 	}
-	return contracts.ContractDataChange{}, false
+	return bindings.ContractDataChange{}, false
 }
 
 func equalLiveUntil(got, want *uint32) bool {

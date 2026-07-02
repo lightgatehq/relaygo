@@ -10,6 +10,7 @@ import (
 
 type BlendContractResolver struct {
 	pool            *pgxpool.Pool
+	protocol        string
 	refreshInterval time.Duration
 	staticIDs       map[string]struct{}
 
@@ -18,13 +19,14 @@ type BlendContractResolver struct {
 	loadedAt   time.Time
 }
 
-func NewBlendContractResolver(pool *pgxpool.Pool, staticIDs map[string]struct{}, refreshInterval time.Duration) *BlendContractResolver {
+func NewBlendContractResolver(pool *pgxpool.Pool, protocol string, staticIDs map[string]struct{}, refreshInterval time.Duration) *BlendContractResolver {
 	clonedStatic := make(map[string]struct{}, len(staticIDs))
 	for contractID := range staticIDs {
 		clonedStatic[contractID] = struct{}{}
 	}
 	return &BlendContractResolver{
 		pool:            pool,
+		protocol:        protocol,
 		refreshInterval: refreshInterval,
 		staticIDs:       clonedStatic,
 		discovered:      map[string]struct{}{},
@@ -79,11 +81,14 @@ func (r *BlendContractResolver) refreshIfNeeded() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
+	// Only RATIFIED discoveries (live=true) reach the fold; a freshly discovered
+	// contract sits at live=false until ratified (auto on testnet, human sign-off
+	// on mainnet).
 	rows, err := r.pool.Query(ctx, `
 		SELECT contract_id
-		FROM relay_blend_discovered_contracts
-		WHERE live = true
-	`)
+		FROM discovered_contracts
+		WHERE protocol = $1 AND live = true
+	`, r.protocol)
 	if err != nil {
 		return
 	}

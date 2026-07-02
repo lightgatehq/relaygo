@@ -8,8 +8,8 @@ import (
 	"sort"
 	"time"
 
-	"github.com/daccred/lidapters"
-	"github.com/daccred/lidapters/contracts"
+	"github.com/daccred/lidapters/bindings"
+	"github.com/daccred/lidapters/blend"
 	"github.com/stellar/go-stellar-sdk/strkey"
 	"github.com/stellar/go-stellar-sdk/xdr"
 
@@ -49,18 +49,18 @@ const (
 // asset. The instance and price XDR are already valid ScVal/LedgerKey bytes, so
 // they are reused verbatim rather than re-encoded.
 type oracleLayout struct {
-	OracleContract       string `json:"oracle_contract"`
-	PoolContract         string `json:"pool_contract"`
-	CloseTime            string `json:"close_time"`
-	OracleDecimals       int32  `json:"oracle_decimals"`
-	InstanceKeyXDRB64    string `json:"instance_key_xdr_base64"`
-	InstanceValueXDRB64  string `json:"instance_value_xdr_base64"`
-	IndexToAsset         []string `json:"index_to_asset"`
-	Assets               []struct {
-		AssetID          string `json:"asset_id"`
-		AssetIndex       int64  `json:"asset_index"`
-		StoredKeyXDRB64  string `json:"stored_key_xdr_base64"`
-		StoredValXDRB64  string `json:"stored_value_xdr_base64"`
+	OracleContract      string   `json:"oracle_contract"`
+	PoolContract        string   `json:"pool_contract"`
+	CloseTime           string   `json:"close_time"`
+	OracleDecimals      int32    `json:"oracle_decimals"`
+	InstanceKeyXDRB64   string   `json:"instance_key_xdr_base64"`
+	InstanceValueXDRB64 string   `json:"instance_value_xdr_base64"`
+	IndexToAsset        []string `json:"index_to_asset"`
+	Assets              []struct {
+		AssetID         string `json:"asset_id"`
+		AssetIndex      int64  `json:"asset_index"`
+		StoredKeyXDRB64 string `json:"stored_key_xdr_base64"`
+		StoredValXDRB64 string `json:"stored_value_xdr_base64"`
 	} `json:"assets"`
 }
 
@@ -439,8 +439,8 @@ func wrapInCloseMeta(changes xdr.LedgerEntryChanges, ledgerSeq int64, closeUnix 
 // and returns the resulting position summaries. The pool and oracle are both
 // registered as owned so the oracle's price entries reach the decoder, which is
 // what the live registry does once it discovers the pool's oracle binding.
-func FoldBronzeToSummaries(rawMeta []byte, poolContract, oracleContract string, ledgerSeq int64) ([]contracts.PositionSummary, error) {
-	adapter, err := lidapters.New(lidapters.Config{AllowUnknownV2: true})
+func FoldBronzeToSummaries(rawMeta []byte, poolContract, oracleContract string, ledgerSeq int64) ([]bindings.PositionSummary, error) {
+	adapter, err := blend.New(blend.Config{AllowUnknownV2: true})
 	if err != nil {
 		return nil, fmt.Errorf("new blend adapter: %w", err)
 	}
@@ -451,7 +451,7 @@ func FoldBronzeToSummaries(rawMeta []byte, poolContract, oracleContract string, 
 	if err != nil {
 		return nil, fmt.Errorf("project synthetic bronze: %w", err)
 	}
-	output, err := adapter.Transform(contracts.TransformInput{
+	output, err := adapter.Transform(bindings.TransformInput{
 		LedgerSeq: ledgerSeq,
 		State:     ledgerState,
 	})

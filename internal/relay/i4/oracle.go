@@ -89,10 +89,10 @@ func LoadGroundTruth() (*groundTruthFile, error) {
 // asserted against the rich ground truth at the pinned ledger:
 //
 //   - Raw state (lower tier): for every wallet/reserve the ground truth references,
-//     the position's raw share count must be present in position_snapshots_current
+//     the position's raw share count must be present in blend_position_snapshots_current
 //     (the dropped plain positions table is gone — current state is the view over
 //     the snapshot history), and the reserve must be present in
-//     reserve_snapshots_current. The Blend collateral leg's share is the bToken and
+//     blend_reserve_snapshots_current. The Blend collateral leg's share is the bToken and
 //     the liability leg's share is the dToken, so per wallet/asset:
 //     collateral -> share_amount = b_tokens_raw, liability -> share_amount = d_tokens_raw.
 //   - Valuation/health (the hard gate): for every wallet, the materialized
@@ -123,10 +123,10 @@ func assertOracleMatchesGold(ctx context.Context, ref *pgxpool.Pool, gt *groundT
 			var count int
 			if err := ref.QueryRow(ctx, `
 				SELECT count(*)
-				FROM reserve_snapshots_current
+				FROM blend_reserve_snapshots_current
 				WHERE protocol = 'blend' AND asset_id = $1
 			`, r.AssetID).Scan(&count); err != nil {
-				return fmt.Errorf("query reserve_snapshots_current for %s: %w", short(r.AssetID), err)
+				return fmt.Errorf("query blend_reserve_snapshots_current for %s: %w", short(r.AssetID), err)
 			}
 			if count < 1 {
 				mismatches = append(mismatches, fmt.Sprintf(
@@ -196,13 +196,13 @@ func assertOracleMatchesGold(ctx context.Context, ref *pgxpool.Pool, gt *groundT
 }
 
 // appendPositionShareMismatch asserts the wallet's raw share count for one reserve
-// leg is present in position_snapshots_current (the current view over the snapshot
+// leg is present in blend_position_snapshots_current (the current view over the snapshot
 // history — the plain positions table was dropped) and records a mismatch otherwise.
 func appendPositionShareMismatch(ctx context.Context, ref *pgxpool.Pool, mismatches []string, w groundTruthWallet, r groundTruthReserve, positionType, shareWant string) []string {
 	var count int
 	err := ref.QueryRow(ctx, `
 		SELECT count(*)
-		FROM position_snapshots_current
+		FROM blend_position_snapshots_current
 		WHERE protocol = 'blend'
 		  AND address = $1
 		  AND asset_id = $2
@@ -211,7 +211,7 @@ func appendPositionShareMismatch(ctx context.Context, ref *pgxpool.Pool, mismatc
 	`, w.Address, r.AssetID, positionType, shareWant).Scan(&count)
 	if err != nil {
 		return append(mismatches, fmt.Sprintf(
-			"%s %s/%s: query position_snapshots_current failed: %v", w.Name, short(r.AssetID), positionType, err))
+			"%s %s/%s: query blend_position_snapshots_current failed: %v", w.Name, short(r.AssetID), positionType, err))
 	}
 	if count != 1 {
 		return append(mismatches, fmt.Sprintf(

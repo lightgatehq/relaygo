@@ -11,7 +11,7 @@ import (
 // reads, listed with the columns its src/repo/*.rs SELECT.
 //
 // Current state for the three valued entities is served by the DISTINCT ON views
-// over the snapshot history — position_snapshots_current, reserve_snapshots_current
+// over the snapshot history — blend_position_snapshots_current, blend_reserve_snapshots_current
 // and position_summary_snapshots_current — not by plain current-state tables (those
 // were dropped once the relay began writing snapshots only). to_regclass and
 // information_schema.columns resolve views as well as tables, so the same
@@ -20,12 +20,12 @@ import (
 //
 // Column lists are derived from the consumer-owned SSOT
 // (orion.lightgate.xyz/docs/orion_schema.sql) and mirror relay's own migrations.
-// The b_rate / d_rate accumulators live on reserve_snapshots (the materialized
-// per-ledger reserve table, migration 004) — the exact columns Orion's
+// The b_rate / d_rate accumulators live on blend_reserve_snapshots (the materialized
+// per-ledger reserve table, migrations 004+008) — the exact columns Orion's
 // PgProtocolsRepo and the oracle depend on; transaction_decodes carries the
 // ledger / succeeded / close_time Orion's transactions reader reads.
 var goldSchemaColumns = map[string][]string{
-	"position_snapshots_current": {
+	"blend_position_snapshots_current": {
 		"address", "protocol", "contract", "asset_id", "position_type",
 		"share_amount", "asset_amount", "usd_value", "apy", "metadata", "ledger",
 	},
@@ -35,7 +35,7 @@ var goldSchemaColumns = map[string][]string{
 		"effective_liability_usd", "net_apy_weight_usd", "liquidation_price",
 		"metadata", "ledger",
 	},
-	"position_snapshots": {
+	"blend_position_snapshots": {
 		"time", "address", "protocol", "contract", "asset_id", "position_type",
 		"share_amount", "asset_amount", "usd_value", "apy", "ledger", "metadata",
 	},
@@ -50,7 +50,7 @@ var goldSchemaColumns = map[string][]string{
 		"address", "protocol", "contract_type", "name", "version", "wasm_hash",
 		"status", "position_types", "metadata",
 	},
-	"activities": {
+	"blend_activities": {
 		"id", "address", "protocol", "activity_type", "contract", "asset_id",
 		"asset_symbol", "amount", "usd_value", "share_amount", "share_type",
 		"counterparty", "metadata", "tx_hash", "ledger", "event_index", "timestamp",
@@ -70,13 +70,13 @@ var goldSchemaColumns = map[string][]string{
 		"protocol", "resolution", "bucket_start", "tvl_usd", "ledger", "source",
 		"partial", "metadata",
 	},
-	"reserve_snapshots_current": {
+	"blend_reserve_snapshots_current": {
 		"protocol", "contract", "asset_id", "total_supplied", "total_borrowed",
 		"utilization", "supply_apy", "borrow_apy", "supply_cap", "borrow_cap",
 		"c_factor", "l_factor", "oracle_contract", "reserve_config", "metadata",
 		"ledger",
 	},
-	"reserve_snapshots": {
+	"blend_reserve_snapshots": {
 		"observed_at", "protocol", "contract", "asset_id", "total_supplied",
 		"total_borrowed", "utilization", "supply_apy", "borrow_apy", "supply_cap",
 		"borrow_cap", "c_factor", "l_factor", "b_rate", "d_rate", "oracle_contract",

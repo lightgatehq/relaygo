@@ -189,7 +189,7 @@ Calls:
 
 This single call writes:
 
-- Orion protocol/domain tables (`protocols`, `contracts`, `assets`, `reserves`, `activities`, `positions`, `position_snapshots`, `position_summaries`)
+- Orion protocol/domain tables (`protocols`, `contracts`, `assets`, `reserves`, `blend_activities`, `positions`, `blend_position_snapshots`, `position_summaries`)
 - Quarantine table (`adapter_quarantine_events`) for both:
   - adapter-generated quarantine events, and
   - router-generated quarantine events
@@ -236,7 +236,7 @@ Routing is determined by `resolveAdapter(evt)`:
 2. **Explicit or discovered contract match**:
    - For each `reg := range registry.All()`:
      - if `evt.ContractID` exists in the registration's static seed ids, route to that registration.
-     - for Blend, the registration also refreshes discovered ids from `relay_blend_discovered_contracts`; those discovered ids are treated as authoritative matches too.
+     - for Blend, the registration also refreshes discovered ids from `discovered_contracts` (renamed from `discovered_contracts` in migration 008); those discovered ids are treated as authoritative matches too.
 3. **Blend heuristic fallback** (only when `reg.ProtocolID == "blend"`):
    - Compute: `topic := strings.ToLower(evt.Topic + " " + evt.ContractID)`
    - If `topic` contains any of `blend`, `backstop`, or `pool`, route to the Blend registration.
@@ -254,7 +254,7 @@ Important: router quarantine is treated as *data-quality output*, not a hard err
   - It can pull unrelated events into Blend if they contain matching substrings.
   - Conversely, if `Topic` formatting changes and no explicit contract IDs are configured, Blend may miss events.
 - **Blend routing is authoritative through seeds + discovered ids.**
-  - `ContractTypes`, `V2WasmHashes`, and `FactoryContract` are still stored in registration, but the production path is now static seed ids plus `relay_blend_discovered_contracts`, with heuristics kept only as a compatibility fallback.
+  - `ContractTypes`, `V2WasmHashes`, and `FactoryContract` are still stored in registration, but the production path is now static seed ids plus `discovered_contracts`, with heuristics kept only as a compatibility fallback.
 
 ---
 
@@ -284,7 +284,7 @@ If `cfg.Blend.Enabled`:
    - `state_source: db` → `state.NewBlendSnapshotStateReader(pool, ttl)` (production snapshot hydration)
    - `state_source: fixture_db` → `state.NewBlendFixtureStateReader(pool, ttl)`
    - `state_source: none` → `state.NoopBlendStateReader{}`
-4. Build a DB-backed Blend contract resolver that refreshes discovered ids from `relay_blend_discovered_contracts`.
+4. Build a DB-backed Blend contract resolver that refreshes discovered ids from `discovered_contracts`.
 5. Build an `AdapterRegistration` and `r.add(reg)`
 
 ### 6.3 What is stored in `AdapterRegistration`
@@ -338,7 +338,7 @@ File: `lightgate-relay/internal/relay/state/blend_reader.go`
   - `WHERE ledger_seq = $1`
 - Caches results in memory by `ledgerSeq` with a TTL (same cache behavior as fixtures).
 
-**Operational requirement:** `relay_blend_state_snapshots` is populated by `lightgate-blend-state-sync`, which replays `raw_ledgers.raw_meta`, mirrors Soroban contract-data changes into `relay_blend_contract_data_entries`, and persists discovered Blend contracts into `relay_blend_discovered_contracts`. The relay will not populate these tables on its own.
+**Operational requirement:** `relay_blend_state_snapshots` is populated by `lightgate-blend-state-sync`, which replays `raw_ledgers.raw_meta`, mirrors Soroban contract-data changes into `relay_blend_contract_data_entries`, and persists discovered Blend contracts into `discovered_contracts`. The relay will not populate these tables on its own.
 
 For the mainnet-first live suite, this is a hard dependency: if a routed Blend event ledger has no exact snapshot row, the relay fails that ledger instead of silently reusing an older snapshot.
 
@@ -460,9 +460,9 @@ Metadata conventions you’ll see in output:
    - Upserts protocol metadata (`protocols`) using write-config (display name, indexing mode, activity feed, supported position types, status)
    - Upserts contracts (`contracts`)
    - Upserts assets + reserves (`assets`, `reserves`) using canonical price + tags + reserve config metadata when present
-   - Inserts activities (`activities`) with nullable optional fields (asset symbol, share type, counterparty)
+   - Inserts activities (`blend_activities`) with nullable optional fields (asset symbol, share type, counterparty)
    - Upserts positions (`positions`)
-   - Inserts position snapshots (`position_snapshots`)
+   - Inserts position snapshots (`blend_position_snapshots`)
    - Upserts summaries (`position_summaries`)
    - Inserts quarantines (`adapter_quarantine_events`)
    - Upserts adapter health as `healthy` (`adapter_health`), including `contracts_tracked`
@@ -481,7 +481,7 @@ Positions and snapshots persist metadata as JSON. For backstop queue entries, th
 - Adapter emits typed `Position.Q4WEntries` (`github.com/daccred/lidapters/contracts/types.go`)
 - Store writes a JSON array under metadata key `q4w_entries` (via `mapJSONAny`) in:
   - `positions.metadata`
-  - `position_snapshots.metadata`
+  - `blend_position_snapshots.metadata`
 
 This avoids double-encoding queue entries as a stringified JSON blob.
 

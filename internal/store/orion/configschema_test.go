@@ -5,19 +5,19 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/daccred/lidapters"
-	"github.com/daccred/lidapters/contracts"
+	"github.com/daccred/lidapters/bindings"
+	"github.com/daccred/lidapters/blend"
 )
 
 // blendSchemas returns the blend adapter's declared config schema — the single
 // source the migration is rendered from.
-func blendSchemas(t *testing.T) []contracts.ConfigTableSchema {
+func blendSchemas(t *testing.T) []bindings.ConfigTableSchema {
 	t.Helper()
-	adapter, err := lidapters.New(lidapters.Config{AllowUnknownV2: true})
+	adapter, err := blend.New(blend.Config{AllowUnknownV2: true})
 	if err != nil {
 		t.Fatalf("new blend adapter: %v", err)
 	}
-	cs, ok := any(adapter).(contracts.ConfigStateful)
+	cs, ok := any(adapter).(bindings.ConfigStateful)
 	if !ok {
 		t.Fatal("blend adapter is not ConfigStateful")
 	}
