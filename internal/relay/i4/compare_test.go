@@ -14,11 +14,11 @@ func TestDefaultGoldEntitiesCoverPostCollapseSurface(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		"position_snapshots_current",
-		"reserve_snapshots_current",
+		"blend_position_snapshots_current",
+		"blend_reserve_snapshots_current",
 		"position_summary_snapshots_current",
-		"position_snapshots",
-		"reserve_snapshots",
+		"blend_position_snapshots",
+		"blend_reserve_snapshots",
 		"position_summary_snapshots",
 	} {
 		if !present[want] {
@@ -83,8 +83,8 @@ func cloneFixtures(base map[string]entityFixture) map[string]entityFixture {
 func baseFixtures() map[string]entityFixture {
 	return map[string]entityFixture{
 		"positions\x1fblend\x1fpoolA":          {count: 8, sum: "1000\x1f2000", hash: "aaa"},
-		"reserve_snapshots\x1fblend\x1fpoolA":  {count: 4, sum: "500\x1f600\x1f1000000000000\x1f1000000000000", hash: "bbb"},
-		"position_snapshots\x1fblend\x1fpoolA": {count: 8, sum: "1000\x1f2000", hash: "ccc"},
+		"blend_reserve_snapshots\x1fblend\x1fpoolA":  {count: 4, sum: "500\x1f600\x1f1000000000000\x1f1000000000000", hash: "bbb"},
+		"blend_position_snapshots\x1fblend\x1fpoolA": {count: 8, sum: "1000\x1f2000", hash: "ccc"},
 	}
 }
 
@@ -139,7 +139,7 @@ func TestUnionEqualsReferencePassesWhenAllReplicasAgree(t *testing.T) {
 func TestUnionEqualsReferenceFailsWhenReplicasDisagree(t *testing.T) {
 	ref := makeSnapshot(baseFixtures())
 	diverged := cloneFixtures(baseFixtures())
-	diverged["reserve_snapshots\x1fblend\x1fpoolA"] = entityFixture{count: 4, sum: "500\x1f600\x1f1000000000000\x1f1000000000001", hash: "bbb"}
+	diverged["blend_reserve_snapshots\x1fblend\x1fpoolA"] = entityFixture{count: 4, sum: "500\x1f600\x1f1000000000000\x1f1000000000001", hash: "bbb"}
 	replicas := []*goldSnapshot{makeSnapshot(baseFixtures()), makeSnapshot(diverged)}
 	if err := assertUnionEqualsReference(replicas, ref); err == nil {
 		t.Error("assertUnionEqualsReference did not catch replicas disagreeing on an entity")

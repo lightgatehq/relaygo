@@ -54,15 +54,15 @@ func applyTestMigrations(t *testing.T, pool *pgxpool.Pool) {
 func truncateGold(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	_, err := pool.Exec(context.Background(), `
-		TRUNCATE reserve_snapshots, position_snapshots, position_summary_snapshots,
-			activities, adapter_health, protocols, contracts, assets, cursors`)
+		TRUNCATE blend_reserve_snapshots, blend_position_snapshots, position_summary_snapshots,
+			blend_activities, adapter_health, protocols, contracts, assets, cursors`)
 	if err != nil {
 		t.Fatalf("truncate gold: %v", err)
 	}
 }
 
 // TestPersistLedgerAppendsReserveSnapshot proves PersistLedger appends a
-// reserve_snapshots row (keyed protocol/contract/asset_id/ledger, carrying
+// blend_reserve_snapshots row (keyed protocol/contract/asset_id/ledger, carrying
 // b_rate/d_rate) from the same []Reserve it upserts into current-state reserves.
 func TestPersistLedgerAppendsReserveSnapshot(t *testing.T) {
 	pool := newTestPool(t)
@@ -95,11 +95,11 @@ func TestPersistLedgerAppendsReserveSnapshot(t *testing.T) {
 	var bRate, dRate string
 	err := pool.QueryRow(ctx, `
 		SELECT count(*), COALESCE(max(b_rate)::text, ''), COALESCE(max(d_rate)::text, '')
-		FROM reserve_snapshots
+		FROM blend_reserve_snapshots
 		WHERE protocol = 'blend' AND contract = 'CPOOL' AND asset_id = 'CASSET' AND ledger = $1
 	`, ledger).Scan(&count, &bRate, &dRate)
 	if err != nil {
-		t.Fatalf("query reserve_snapshots: %v", err)
+		t.Fatalf("query blend_reserve_snapshots: %v", err)
 	}
 	if count != 1 {
 		t.Fatalf("expected exactly 1 reserve_snapshot row, got %d", count)
@@ -200,7 +200,7 @@ func TestPersistLedgerSummarySnapshotChangeOnly(t *testing.T) {
 
 // TestSweepOrphansReprojectVsConstructive proves that under reproject-with-sweep,
 // PersistLedger removes per-ledger snapshot rows whose identity the ledger did not
-// produce across ALL three snapshot tables (position_snapshots, reserve_snapshots
+// produce across ALL three snapshot tables (blend_position_snapshots, blend_reserve_snapshots
 // and position_summary_snapshots — the table-driven sweep); under the constructive
 // default, the same orphans survive.
 func TestSweepOrphansReprojectVsConstructive(t *testing.T) {
@@ -213,12 +213,12 @@ func TestSweepOrphansReprojectVsConstructive(t *testing.T) {
 	seedOrphans := func() {
 		t.Helper()
 		if _, err := pool.Exec(ctx, `
-			INSERT INTO reserve_snapshots (observed_at, protocol, contract, asset_id, ledger)
+			INSERT INTO blend_reserve_snapshots (observed_at, protocol, contract, asset_id, ledger)
 			VALUES ($1, 'blend', 'CORPHAN', 'CASSET', $2)`, closeTime, ledger); err != nil {
 			t.Fatalf("seed reserve orphan: %v", err)
 		}
 		if _, err := pool.Exec(ctx, `
-			INSERT INTO position_snapshots (time, address, protocol, contract, asset_id, position_type, ledger)
+			INSERT INTO blend_position_snapshots (time, address, protocol, contract, asset_id, position_type, ledger)
 			VALUES ($1, 'GORPHAN', 'blend', 'CORPHAN', 'CASSET', 'supply', $2)`, closeTime, ledger); err != nil {
 			t.Fatalf("seed position orphan: %v", err)
 		}
@@ -254,10 +254,10 @@ func TestSweepOrphansReprojectVsConstructive(t *testing.T) {
 
 	orphanCounts := func() (reserve, position, summary int) {
 		t.Helper()
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM reserve_snapshots WHERE contract='CORPHAN' AND ledger=$1`, ledger).Scan(&reserve); err != nil {
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM blend_reserve_snapshots WHERE contract='CORPHAN' AND ledger=$1`, ledger).Scan(&reserve); err != nil {
 			t.Fatalf("count reserve orphan: %v", err)
 		}
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM position_snapshots WHERE contract='CORPHAN' AND ledger=$1`, ledger).Scan(&position); err != nil {
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM blend_position_snapshots WHERE contract='CORPHAN' AND ledger=$1`, ledger).Scan(&position); err != nil {
 			t.Fatalf("count position orphan: %v", err)
 		}
 		if err := pool.QueryRow(ctx, `SELECT count(*) FROM position_summary_snapshots WHERE address='GORPHAN' AND ledger=$1`, ledger).Scan(&summary); err != nil {
@@ -268,10 +268,10 @@ func TestSweepOrphansReprojectVsConstructive(t *testing.T) {
 	producedPresent := func() bool {
 		t.Helper()
 		var reserve, position, summary int
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM reserve_snapshots WHERE contract='CPOOL' AND ledger=$1`, ledger).Scan(&reserve); err != nil {
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM blend_reserve_snapshots WHERE contract='CPOOL' AND ledger=$1`, ledger).Scan(&reserve); err != nil {
 			t.Fatalf("count produced reserve: %v", err)
 		}
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM position_snapshots WHERE contract='CPOOL' AND ledger=$1`, ledger).Scan(&position); err != nil {
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM blend_position_snapshots WHERE contract='CPOOL' AND ledger=$1`, ledger).Scan(&position); err != nil {
 			t.Fatalf("count produced position: %v", err)
 		}
 		if err := pool.QueryRow(ctx, `SELECT count(*) FROM position_summary_snapshots WHERE address='GUSER' AND ledger=$1`, ledger).Scan(&summary); err != nil {
@@ -341,10 +341,10 @@ func TestPersistLedgerPositionReserveSnapshotChangeOnly(t *testing.T) {
 	}
 	counts := func() (pos, res int) {
 		t.Helper()
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM position_snapshots WHERE address='GUSER' AND protocol='blend'`).Scan(&pos); err != nil {
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM blend_position_snapshots WHERE address='GUSER' AND protocol='blend'`).Scan(&pos); err != nil {
 			t.Fatalf("count position snapshots: %v", err)
 		}
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM reserve_snapshots WHERE contract='CPOOL' AND asset_id='CASSET'`).Scan(&res); err != nil {
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM blend_reserve_snapshots WHERE contract='CPOOL' AND asset_id='CASSET'`).Scan(&res); err != nil {
 			t.Fatalf("count reserve snapshots: %v", err)
 		}
 		return pos, res
@@ -397,13 +397,13 @@ func TestPersistLedgerPositionReserveSnapshotChangeOnly(t *testing.T) {
 
 	var posShare, resSupplied string
 	var posLedger, resLedger int64
-	if err := pool.QueryRow(ctx, `SELECT ledger, share_amount::text FROM position_snapshots WHERE address='GUSER' ORDER BY ledger DESC LIMIT 1`).Scan(&posLedger, &posShare); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT ledger, share_amount::text FROM blend_position_snapshots WHERE address='GUSER' ORDER BY ledger DESC LIMIT 1`).Scan(&posLedger, &posShare); err != nil {
 		t.Fatalf("query latest position snapshot: %v", err)
 	}
 	if posLedger != l3 || posShare != "20" {
 		t.Fatalf("expected latest position at ledger %d share 20, got ledger %d share %q", l3, posLedger, posShare)
 	}
-	if err := pool.QueryRow(ctx, `SELECT ledger, total_supplied::text FROM reserve_snapshots WHERE contract='CPOOL' ORDER BY ledger DESC LIMIT 1`).Scan(&resLedger, &resSupplied); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT ledger, total_supplied::text FROM blend_reserve_snapshots WHERE contract='CPOOL' ORDER BY ledger DESC LIMIT 1`).Scan(&resLedger, &resSupplied); err != nil {
 		t.Fatalf("query latest reserve snapshot: %v", err)
 	}
 	if resLedger != l3 || resSupplied != "2000" {
@@ -458,10 +458,10 @@ func TestReprojectUnchangedKeyKeepsPreRangeSnapshot(t *testing.T) {
 
 	// No in-range row was produced (change-only) and the pre-range snapshot survived.
 	var posInRange, resInRange int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM position_snapshots WHERE address='GUSER' AND ledger=$1`, lRange).Scan(&posInRange); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM blend_position_snapshots WHERE address='GUSER' AND ledger=$1`, lRange).Scan(&posInRange); err != nil {
 		t.Fatalf("count in-range position: %v", err)
 	}
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM reserve_snapshots WHERE contract='CPOOL' AND ledger=$1`, lRange).Scan(&resInRange); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM blend_reserve_snapshots WHERE contract='CPOOL' AND ledger=$1`, lRange).Scan(&resInRange); err != nil {
 		t.Fatalf("count in-range reserve: %v", err)
 	}
 	if posInRange != 0 || resInRange != 0 {
@@ -470,11 +470,11 @@ func TestReprojectUnchangedKeyKeepsPreRangeSnapshot(t *testing.T) {
 
 	// The current views still resolve the key, via the intact pre-range snapshot.
 	var posCurLedger, resCurLedger int64
-	if err := pool.QueryRow(ctx, `SELECT ledger FROM position_snapshots_current WHERE address='GUSER' AND protocol='blend'`).Scan(&posCurLedger); err != nil {
-		t.Fatalf("query position_snapshots_current: %v", err)
+	if err := pool.QueryRow(ctx, `SELECT ledger FROM blend_position_snapshots_current WHERE address='GUSER' AND protocol='blend'`).Scan(&posCurLedger); err != nil {
+		t.Fatalf("query blend_position_snapshots_current: %v", err)
 	}
-	if err := pool.QueryRow(ctx, `SELECT ledger FROM reserve_snapshots_current WHERE contract='CPOOL' AND asset_id='CASSET'`).Scan(&resCurLedger); err != nil {
-		t.Fatalf("query reserve_snapshots_current: %v", err)
+	if err := pool.QueryRow(ctx, `SELECT ledger FROM blend_reserve_snapshots_current WHERE contract='CPOOL' AND asset_id='CASSET'`).Scan(&resCurLedger); err != nil {
+		t.Fatalf("query blend_reserve_snapshots_current: %v", err)
 	}
 	if posCurLedger != lPre || resCurLedger != lPre {
 		t.Fatalf("current views must resolve the key via the pre-range snapshot at %d, got pos=%d res=%d", lPre, posCurLedger, resCurLedger)

@@ -21,7 +21,7 @@ func TestValidateGoldSchemaPassesOnMigratedSchema(t *testing.T) {
 }
 
 // TestValidateGoldSchemaCatchesDroppedColumn proves the guard is COLUMN-level,
-// not table-presence: dropping reserve_snapshots.b_rate (exactly the rate
+// not table-presence: dropping blend_reserve_snapshots.b_rate (exactly the rate
 // accumulator the live reserves drift is about) makes the guard fail and name the
 // missing column. The column is restored on cleanup so the throwaway DB stays
 // usable for sibling tests.
@@ -30,23 +30,23 @@ func TestValidateGoldSchemaCatchesDroppedColumn(t *testing.T) {
 	store := New(pool)
 	ctx := context.Background()
 
-	// CASCADE: the reserve_snapshots_current view (migration 004) selects b_rate.
-	if _, err := pool.Exec(ctx, `ALTER TABLE reserve_snapshots DROP COLUMN b_rate CASCADE`); err != nil {
-		t.Fatalf("drop reserve_snapshots.b_rate: %v", err)
+	// CASCADE: the blend_reserve_snapshots_current view (migrations 004+008) selects b_rate.
+	if _, err := pool.Exec(ctx, `ALTER TABLE blend_reserve_snapshots DROP COLUMN b_rate CASCADE`); err != nil {
+		t.Fatalf("drop blend_reserve_snapshots.b_rate: %v", err)
 	}
 	t.Cleanup(func() {
 		// Restore the column so the throwaway DB stays usable for sibling tests;
 		// re-running migrations recreates the cascaded view.
-		_, _ = pool.Exec(context.Background(), `ALTER TABLE reserve_snapshots ADD COLUMN IF NOT EXISTS b_rate NUMERIC(40, 18)`)
+		_, _ = pool.Exec(context.Background(), `ALTER TABLE blend_reserve_snapshots ADD COLUMN IF NOT EXISTS b_rate NUMERIC(40, 18)`)
 		applyTestMigrations(t, pool)
 	})
 
 	err := store.ValidateGoldSchema(ctx)
 	if err == nil {
-		t.Fatal("expected ValidateGoldSchema to fail when reserve_snapshots.b_rate is missing")
+		t.Fatal("expected ValidateGoldSchema to fail when blend_reserve_snapshots.b_rate is missing")
 	}
-	if !strings.Contains(err.Error(), "reserve_snapshots.b_rate") {
-		t.Fatalf("expected the error to name reserve_snapshots.b_rate, got: %v", err)
+	if !strings.Contains(err.Error(), "blend_reserve_snapshots.b_rate") {
+		t.Fatalf("expected the error to name blend_reserve_snapshots.b_rate, got: %v", err)
 	}
 }
 
@@ -57,8 +57,8 @@ func TestGoldSchemaColumnsServesCurrentAsViews(t *testing.T) {
 	t.Parallel()
 
 	for _, view := range []string{
-		"position_snapshots_current",
-		"reserve_snapshots_current",
+		"blend_position_snapshots_current",
+		"blend_reserve_snapshots_current",
 		"position_summary_snapshots_current",
 	} {
 		if _, ok := goldSchemaColumns[view]; !ok {
