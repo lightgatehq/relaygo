@@ -6,10 +6,25 @@ import (
 
 	"github.com/daccred/lidapters/bindings"
 	"github.com/daccred/lidapters/blend"
+	"github.com/daccred/lidapters/blend/discovery"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/orion/lightgate-relay/internal/config"
 	"github.com/orion/lightgate-relay/internal/relay/state"
 )
+
+// DiscoveredContract is one contract enumerated from a factory deploy event in a
+// ledger's bronze raw_meta, in the relay's protocol-agnostic vocabulary. LedgerSeq
+// is the DEPLOY ledger — it becomes discovered_contracts.first_seen_ledger, the
+// replay floor that captures the pool's own bootstrap Sets. (It is NOT a safe
+// floor for the pool's oracle, which deploys earlier and outside the factory —
+// oracle floors stay hand-curated in lidapters deployments.toml.)
+type DiscoveredContract struct {
+	ContractID string
+	Kind       string
+	FactoryID  string
+	LedgerSeq  int64
+	TxHash     string
+}
 
 type ProtocolAdapter interface {
 	ID() string
@@ -40,6 +55,19 @@ type AdapterRegistration struct {
 	// so no locking is required.
 	priorState      *bindings.LedgerState
 	FactoryContract map[string]struct{}
+	// DiscoverContracts scans one ledger's bronze raw_meta for this protocol's
+	// factory deploy events and returns the deployed contracts. nil when discovery
+	// is not configured (no factory contracts). The protocol-specific decode stays
+	// behind this closure so the Service's per-ledger hook imports no adapter
+	// package.
+	DiscoverContracts func(rawMeta []byte) ([]DiscoveredContract, error)
+	// DiscoveryAutoRatify flips a discovery straight to live (testnet). When
+	// false, discoveries are recorded live=false and wait for a human sign-off.
+	DiscoveryAutoRatify bool
+	// RegisterOwned feeds ratified contract IDs into the adapter's owned set so
+	// the projector's OwnsContract filter folds their contract_data. Captured
+	// from the concrete adapter at registry build.
+	RegisterOwned func(ids ...string)
 }
 
 type Registry struct {
@@ -118,11 +146,43 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 			AdapterID:               cfg.Blend.AdapterID,
 			ContractTypes:           []string{"pool", "backstop", "factory"},
 			ContractIDs:             contractIDs,
-			ContractResolver:        NewBlendContractResolver(pool, contractIDs, cfg.Blend.DiscoveryRefreshInterval),
+			ContractResolver:        NewBlendContractResolver(pool, cfg.Blend.ProtocolID, contractIDs, cfg.Blend.DiscoveryRefreshInterval),
 			V2WasmHashes:            v2Hashes,
 			Adapter:                 adapter,
 			Projector:               projector,
 			FactoryContract:         map[string]struct{}{},
+			DiscoveryAutoRatify:     cfg.Blend.Discovery.AutoRatify,
+			RegisterOwned:           adapter.RegisterContracts,
+		}
+		// Event-based discovery (issue #8): Blend deploys every pool through the
+		// PoolFactory, and the factory's `deploy` contract event is the one signal
+		// emitted on both testnet and mainnet, so per-ledger enumeration scans the
+		// raw close-meta for it. The closure keeps the blend/discovery import here
+		// in the composition root; the Service hook stays protocol-agnostic.
+		factoryIDs := make(map[string]struct{}, len(cfg.Blend.Discovery.FactoryContracts))
+		for _, factoryRef := range cfg.Blend.Discovery.FactoryContracts {
+			if id := strings.TrimSpace(factoryRef.ID); id != "" {
+				factoryIDs[id] = struct{}{}
+			}
+		}
+		if len(factoryIDs) > 0 {
+			reg.DiscoverContracts = func(rawMeta []byte) ([]DiscoveredContract, error) {
+				pools, err := discovery.DiscoverPoolsFromMeta(rawMeta, factoryIDs)
+				if err != nil {
+					return nil, err
+				}
+				out := make([]DiscoveredContract, 0, len(pools))
+				for _, p := range pools {
+					out = append(out, DiscoveredContract{
+						ContractID: p.PoolID,
+						Kind:       "pool",
+						FactoryID:  p.FactoryID,
+						LedgerSeq:  p.LedgerSeq,
+						TxHash:     p.TxHash,
+					})
+				}
+				return out, nil
+			}
 		}
 		// Seed the factory-discovery set from the configured Blend contracts.
 		// Operators feed one-shot EnumeratePools output back in via the Blend

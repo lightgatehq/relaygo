@@ -95,3 +95,66 @@ func TestMatchesContractUsesDiscoveredResolver(t *testing.T) {
 		t.Fatalf("expected 2 tracked contracts with resolver, got %d", got)
 	}
 }
+
+// TestDiscoveryWiringFromConfig proves the discovery config surface reaches the
+// registration: configured factory contracts produce a non-nil per-ledger
+// DiscoverContracts hook, the auto-ratify knob is carried, and RegisterOwned
+// feeds ratified IDs into the adapter's owned set (the projector's OwnsContract
+// filter). An empty factory list leaves discovery disabled.
+func TestDiscoveryWiringFromConfig(t *testing.T) {
+	t.Parallel()
+
+	cfg := config.RelayRegistryConfig{
+		Blend: config.RelayBlendConfig{
+			Enabled:    true,
+			AdapterID:  "blend",
+			ProtocolID: "blend",
+			Discovery: config.RelayDiscoveryConfig{
+				FactoryContracts: config.ContractRefs("CBM7YM4OI436AKOAFKISA5SCIXP6LX2AC2OOUSMFG6CFVNHDIVTBAJJC"),
+				AutoRatify:       true,
+			},
+		},
+	}
+
+	reg, err := NewRegistry(cfg, nil, "Test SDF Network ; September 2015")
+	if err != nil {
+		t.Fatalf("new registry: %v", err)
+	}
+	registration, ok := reg.Get("blend")
+	if !ok {
+		t.Fatal("expected a blend adapter registration")
+	}
+	if registration.DiscoverContracts == nil {
+		t.Fatal("expected DiscoverContracts to be wired when factory_contracts is set")
+	}
+	if !registration.DiscoveryAutoRatify {
+		t.Fatal("expected DiscoveryAutoRatify to carry the auto_ratify knob")
+	}
+	if registration.RegisterOwned == nil {
+		t.Fatal("expected RegisterOwned to be captured from the adapter")
+	}
+
+	const poolID = "CANNO5MLDIANFGZBIFUAYLY2GZLMJOVQKIGBEGWYWQRCRR3QYKEKJAXU"
+	owner, ok := registration.Adapter.(interface{ OwnsContract(string) bool })
+	if !ok {
+		t.Fatal("adapter does not expose OwnsContract")
+	}
+	if owner.OwnsContract(poolID) {
+		t.Fatal("pool should not be owned before registration")
+	}
+	registration.RegisterOwned(poolID)
+	if !owner.OwnsContract(poolID) {
+		t.Fatal("expected RegisterOwned to feed the adapter's owned set")
+	}
+
+	// No factory contracts -> discovery disabled.
+	cfg.Blend.Discovery = config.RelayDiscoveryConfig{}
+	reg2, err := NewRegistry(cfg, nil, "Test SDF Network ; September 2015")
+	if err != nil {
+		t.Fatalf("new registry (no discovery): %v", err)
+	}
+	registration2, _ := reg2.Get("blend")
+	if registration2.DiscoverContracts != nil {
+		t.Fatal("expected DiscoverContracts to stay nil without factory_contracts")
+	}
+}

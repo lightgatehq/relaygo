@@ -62,6 +62,29 @@ type RelayBlendConfig struct {
 	// owns, and a reserve's USD price now comes from the oracle's stored entries, so
 	// each pool's oracle has to be an owned contract for the price to reach decode.
 	OracleContracts []ContractRef `yaml:"oracle_contracts"`
+	// Discovery wires event-based pool discovery into the live fold path.
+	Discovery RelayDiscoveryConfig `yaml:"discovery"`
+}
+
+// RelayDiscoveryConfig drives event-based contract discovery in the fold path:
+// each ledger's bronze raw_meta is scanned for factory `deploy` events, and every
+// deployed pool is recorded in gold discovered_contracts with live=false and
+// first_seen_ledger = its deploy ledger. A discovered pool serves the fold only
+// once RATIFIED (live=true).
+//
+// Oracles are deliberately NOT discoverable here: a Blend oracle deploys ~20
+// ledgers before its pool and not through the factory, so flooring an oracle at
+// its pool's deploy ledger would miss the oracle's bootstrap Sets (the null-HF
+// bug). Oracle floors stay hand-curated in lidapters deployments.toml.
+type RelayDiscoveryConfig struct {
+	// FactoryContracts are the protocol factory contracts whose deploy events
+	// enumerate new pools (Blend: the PoolFactory). Empty disables discovery.
+	FactoryContracts []ContractRef `yaml:"factory_contracts"`
+	// AutoRatify flips a discovery straight to live in the same ledger it is
+	// seen — testnet convenience. Mainnet keeps the default false so a human
+	// ratifies (UPDATE discovered_contracts SET live=true, ratified_by=...,
+	// ratified_at=now()).
+	AutoRatify bool `yaml:"auto_ratify"`
 }
 
 // ContractRef is one entry in contract_ids / oracle_contracts: a contract id plus
