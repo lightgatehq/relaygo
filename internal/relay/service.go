@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"time"
 
 	"github.com/ThreeDotsLabs/watermill"
@@ -301,10 +302,15 @@ func (s *Service) seedConfigState(ctx context.Context, cursor int64) error {
 }
 
 // seedDiscoveredContracts re-registers the already-ratified (live=true)
-// discovered contracts as adapter-owned on startup. The gold discovered_contracts
-// registry survives restarts but the adapter's in-memory owned set does not, so
-// without this a restart would silently drop every runtime-discovered pool out of
-// the projector's OwnsContract filter and its contract_data would stop folding.
+// discovered contracts as adapter-owned on startup, and — under auto-ratify —
+// re-seeds the pending work-list so the pricing floor keeps being re-evaluated
+// across restarts. The gold discovered_contracts registry survives restarts but
+// the adapter's in-memory owned set does not, so without this a restart would
+// silently drop every runtime-discovered pool out of the projector's
+// OwnsContract filter and its contract_data would stop folding. Pending pools
+// are re-owned too (their config must fold for the floor to ever hold — e.g.
+// after an operator curates their oracle) but are NOT added to the routed set:
+// owned-but-pending is folded, never served.
 func (s *Service) seedDiscoveredContracts(ctx context.Context) error {
 	if s.Store == nil || s.Registry == nil {
 		return nil
@@ -317,27 +323,47 @@ func (s *Service) seedDiscoveredContracts(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("load discovered contracts %s: %w", reg.ProtocolID, err)
 		}
-		if len(ids) == 0 {
-			continue
+		if len(ids) > 0 {
+			reg.AddPools(ids)
+			reg.RegisterOwned(ids...)
+			s.Logger.Info("seeded ratified discovered contracts as adapter-owned",
+				"protocol", reg.ProtocolID, "contracts", len(ids))
 		}
-		reg.AddPools(ids)
-		reg.RegisterOwned(ids...)
-		s.Logger.Info("seeded ratified discovered contracts as adapter-owned",
-			"protocol", reg.ProtocolID, "contracts", len(ids))
+		if reg.DiscoveryAutoRatify {
+			pending, err := s.Store.LoadPendingDiscoveredContracts(ctx, reg.ProtocolID)
+			if err != nil {
+				return fmt.Errorf("load pending discovered contracts %s: %w", reg.ProtocolID, err)
+			}
+			if len(pending) > 0 {
+				if reg.PendingRatification == nil {
+					reg.PendingRatification = map[string]struct{}{}
+				}
+				for _, id := range pending {
+					reg.PendingRatification[id] = struct{}{}
+				}
+				reg.RegisterOwned(pending...)
+				s.Logger.Info("re-seeded pending discoveries awaiting the pricing floor",
+					"protocol", reg.ProtocolID, "contracts", len(pending))
+			}
+		}
 	}
 	return nil
 }
 
 // discoverContracts is the per-ledger discovery hook (issue #8): scan this
-// ledger's bronze raw_meta for factory deploy events, record every deployed
+// ledger's bronze raw_meta for factory deploy events and record every deployed
 // contract in gold discovered_contracts (live=false, first_seen_ledger = the
-// deploy ledger), and — when the discovery.auto_ratify knob is on — ratify and
-// register it immediately. It runs BEFORE the projector fold of the same ledger
-// so a pool whose deploy and bootstrap Sets land in one ledger is already owned
-// when its contract_data is decoded. Without auto-ratify the discovery is
-// recorded and left live=false for a human to ratify; the contract resolver only
-// serves live=true rows to routing, and a late ratification needs a replay from
-// first_seen_ledger to recapture the pool's bootstrap Sets.
+// deploy ledger). It runs BEFORE the projector fold of the same ledger so a pool
+// whose deploy and bootstrap Sets land in one ledger is already owned when its
+// contract_data is decoded.
+//
+// Discovery NEVER flips a contract live. Under auto-ratify the contract is
+// registered adapter-owned (so its config folds) and queued on the pending
+// work-list; ratifyEligibleDiscoveries flips it live only once its pricing floor
+// holds. Without auto-ratify the discovery is recorded for a human to ratify;
+// the contract resolver only serves live=true rows to routing, and a late
+// ratification needs a replay from first_seen_ledger to recapture the pool's
+// bootstrap Sets.
 func (s *Service) discoverContracts(ctx context.Context, bundle *db.RawLedgerBundle) error {
 	if s.Registry == nil || len(bundle.RawMeta) == 0 {
 		return nil
@@ -368,21 +394,73 @@ func (s *Service) discoverContracts(ctx context.Context, bundle *db.RawLedgerBun
 			})
 		}
 		if s.Store != nil {
-			if err := s.Store.UpsertDiscoveredContracts(ctx, reg.ProtocolID, writes, reg.DiscoveryAutoRatify); err != nil {
+			if err := s.Store.UpsertDiscoveredContracts(ctx, reg.ProtocolID, writes); err != nil {
 				return fmt.Errorf("record discovered contracts %s ledger %d: %w", reg.AdapterID, bundle.LedgerSeq, err)
 			}
 		}
 		if reg.DiscoveryAutoRatify {
-			reg.AddPools(ids)
 			if reg.RegisterOwned != nil {
 				reg.RegisterOwned(ids...)
 			}
-			s.Logger.Info("discovered contracts auto-ratified",
+			if reg.PendingRatification == nil {
+				reg.PendingRatification = map[string]struct{}{}
+			}
+			for _, id := range ids {
+				reg.PendingRatification[id] = struct{}{}
+			}
+			s.Logger.Info("discovered contracts pending ratification (pricing floor)",
 				"protocol", reg.ProtocolID, "ledger", bundle.LedgerSeq, "contracts", ids)
 		} else {
 			s.Logger.Info("discovered contracts recorded; awaiting ratification",
 				"protocol", reg.ProtocolID, "ledger", bundle.LedgerSeq, "contracts", ids)
 		}
+	}
+	return nil
+}
+
+// ratifyEligibleDiscoveries is the post-fold half of auto-ratification: with
+// this ledger folded into priorState, every pending discovery whose pricing
+// floor now holds (its folded config names an oracle AND that oracle is
+// adapter-owned, so valuations cannot fold null) is flipped live and added to
+// the routed set. It runs AFTER the fold so a same-ledger deploy+bootstrap whose
+// oracle is already curated ratifies in its deploy ledger, and it re-runs every
+// ledger so a discovery flips live the moment its missing piece arrives (a late
+// config Set, or an operator-curated oracle after a restart).
+//
+// live=true therefore IMPLIES the pricing floor held at ratification time.
+// Contracts the store refuses to flip (operator-demoted rows keeping their
+// audit stamp) are dropped from the work-list: only a human puts those back.
+func (s *Service) ratifyEligibleDiscoveries(ctx context.Context, ledgerSeq int64) error {
+	if s.Store == nil || s.Registry == nil {
+		return nil
+	}
+	for _, reg := range s.Registry.All() {
+		if !reg.DiscoveryAutoRatify || reg.PricingFloorSatisfied == nil || len(reg.PendingRatification) == 0 {
+			continue
+		}
+		eligible := make([]string, 0)
+		for id := range reg.PendingRatification {
+			if reg.PricingFloorSatisfied(reg.priorState, id) {
+				eligible = append(eligible, id)
+			}
+		}
+		if len(eligible) == 0 {
+			continue
+		}
+		sort.Strings(eligible)
+		flipped, err := s.Store.RatifyDiscoveredContracts(ctx, reg.ProtocolID, eligible)
+		if err != nil {
+			return fmt.Errorf("ratify discovered contracts %s ledger %d: %w", reg.ProtocolID, ledgerSeq, err)
+		}
+		if len(flipped) > 0 {
+			reg.AddPools(flipped)
+		}
+		for _, id := range eligible {
+			delete(reg.PendingRatification, id)
+		}
+		s.Logger.Info("auto-ratified discovered contracts (pricing floor satisfied)",
+			"protocol", reg.ProtocolID, "ledger", ledgerSeq, "ratified", flipped,
+			"operator_demoted_skipped", len(eligible)-len(flipped))
 	}
 	return nil
 }
@@ -415,6 +493,16 @@ func (s *Service) processBundle(ctx context.Context, bundle *db.RawLedgerBundle)
 		}
 		reg.priorState = next
 		configRecords = append(configRecords, records...)
+	}
+
+	// Auto-ratification runs post-fold: the pricing floor is a property of the
+	// freshly-folded state (does the pool's config name a curated oracle?), so it
+	// can only be evaluated once this ledger's contract_data has been decoded.
+	// Routing for a just-ratified pool starts at the next ledger — routing above
+	// already ran — which is fine: a brand-new pool's deploy ledger carries its
+	// bootstrap Sets, not user events.
+	if err := s.ratifyEligibleDiscoveries(ctx, bundle.LedgerSeq); err != nil {
+		return err
 	}
 
 	for adapterID, events := range routed.ByAdapter {
