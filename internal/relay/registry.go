@@ -61,12 +61,29 @@ type AdapterRegistration struct {
 	// behind this closure so the Service's per-ledger hook imports no adapter
 	// package.
 	DiscoverContracts func(rawMeta []byte) ([]DiscoveredContract, error)
-	// DiscoveryAutoRatify flips a discovery straight to live (testnet). When
-	// false, discoveries are recorded live=false and wait for a human sign-off.
+	// DiscoveryAutoRatify auto-ratifies discoveries whose pricing floor holds
+	// (testnet). When false, discoveries are recorded live=false and wait for a
+	// human sign-off.
 	DiscoveryAutoRatify bool
-	// RegisterOwned feeds ratified contract IDs into the adapter's owned set so
-	// the projector's OwnsContract filter folds their contract_data. Captured
-	// from the concrete adapter at registry build.
+	// PendingRatification is the auto-ratify work-list: discovered contracts
+	// (live=false, no ratification stamp) whose pricing floor is re-evaluated
+	// after every ledger fold. Populated at discovery time and re-seeded from
+	// gold on cold start. Single-goroutine per Service.Run, like priorState.
+	PendingRatification map[string]struct{}
+	// PricingFloorSatisfied reports whether a discovered contract's pricing
+	// dependency is satisfiable from the folded state: its folded config names an
+	// oracle AND that oracle is adapter-owned/curated, so its prices will fold.
+	// Auto-ratification never flips a contract live before this holds — a pool
+	// that goes live with an unpriced oracle serves null valuations (the
+	// CCTYPOKC… incident). Protocol-specific, so it is a closure built in the
+	// composition root like DiscoverContracts. nil when discovery is unwired.
+	PricingFloorSatisfied func(state *bindings.LedgerState, contractID string) bool
+	// RegisterOwned feeds discovered/ratified contract IDs into the adapter's
+	// owned set so the projector's OwnsContract filter folds their contract_data.
+	// Ownership is deliberately granted at DISCOVERY (pre-fold), not ratification:
+	// the pool's bootstrap Sets must fold for the pricing floor to ever be
+	// evaluable. Owned-but-pending contracts are folded, never served — the
+	// resolver and event routing only see ratified (live=true) contracts.
 	RegisterOwned func(ids ...string)
 }
 
@@ -152,7 +169,28 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 			Projector:               projector,
 			FactoryContract:         map[string]struct{}{},
 			DiscoveryAutoRatify:     cfg.Blend.Discovery.AutoRatify,
+			PendingRatification:     map[string]struct{}{},
 			RegisterOwned:           adapter.RegisterContracts,
+		}
+		// The Blend pricing floor: the pool's folded config must name an oracle
+		// and that oracle must be adapter-owned (statically curated via
+		// oracle_contracts / deployments.toml pins) so its prices actually fold.
+		// A third-party pool's oracle is NOT curated by default — such a pool
+		// stays discovered-but-pending until an operator curates its oracle
+		// (config change + restart), at which point the next folded ledger
+		// re-evaluates and flips it live.
+		reg.PricingFloorSatisfied = func(state *bindings.LedgerState, contractID string) bool {
+			if state == nil {
+				return false
+			}
+			for _, p := range state.Pools {
+				if p.ContractID != contractID {
+					continue
+				}
+				oracle := strings.TrimSpace(p.OracleContract)
+				return oracle != "" && adapter.OwnsContract(oracle)
+			}
+			return false
 		}
 		// Event-based discovery (issue #8): Blend deploys every pool through the
 		// PoolFactory, and the factory's `deploy` contract event is the one signal

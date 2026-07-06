@@ -79,10 +79,14 @@ registry:
     # ledger. Mainnet keeps auto_ratify false — a human ratifies each discovery:
     #   UPDATE discovered_contracts SET live=true, ratified_by='<operator>',
     #     ratified_at=now() WHERE contract_id='C...';
-    # (testnet configs set auto_ratify: true). Oracles are NEVER discovered here:
-    # they deploy ~20 ledgers before their pool and outside the factory, so a
-    # pool-ledger floor would miss the oracle bootstrap (null HF) — oracle floors
-    # stay hand-curated in lidapters deployments.toml.
+    # Testnet configs set auto_ratify: true — which is GATED on the pricing
+    # floor: a discovery only flips live once its folded config names an oracle
+    # AND that oracle is curated (adapter-owned), so valuations cannot fold null;
+    # otherwise it stays pending and re-evaluates after every ledger fold.
+    # Oracles are NEVER discovered here: they deploy ~20 ledgers before their
+    # pool and outside the factory, so a pool-ledger floor would miss the oracle
+    # bootstrap (null HF) — oracle floors stay hand-curated in lidapters
+    # deployments.toml.
     discovery:
       auto_ratify: false
       factory_contracts:
