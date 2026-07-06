@@ -441,6 +441,11 @@ func upsertAssets(ctx context.Context, tx pgx.Tx, protocol string, reserves []bi
 	return nil
 }
 
+// insertActivities upserts into the blend_activities hypertable (migration 009).
+// The dedupe key is (tx_hash, event_index, timestamp): TimescaleDB requires the
+// partitioning column in every unique index, and the widened key is semantically
+// identical to the old (tx_hash, event_index) — a transaction exists in exactly
+// one ledger, so it has exactly one close timestamp.
 func insertActivities(ctx context.Context, tx pgx.Tx, protocol string, activities []bindings.Activity) error {
 	for _, a := range activities {
 		meta := cloneMap(a.Metadata)
@@ -457,7 +462,7 @@ func insertActivities(ctx context.Context, tx pgx.Tx, protocol string, activitie
 				NULLIF($7,'')::numeric, NULLIF($8,'')::numeric, NULLIF($9,'')::numeric, NULLIF($10,''), NULLIF($11,''),
 				$12, $13, $14, $15, $16
 			)
-			ON CONFLICT (tx_hash, event_index) DO UPDATE SET
+			ON CONFLICT (tx_hash, event_index, timestamp) DO UPDATE SET
 				address = EXCLUDED.address,
 				protocol = EXCLUDED.protocol,
 				activity_type = EXCLUDED.activity_type,
@@ -470,8 +475,7 @@ func insertActivities(ctx context.Context, tx pgx.Tx, protocol string, activitie
 				share_type = EXCLUDED.share_type,
 				counterparty = EXCLUDED.counterparty,
 				metadata = EXCLUDED.metadata,
-				ledger = EXCLUDED.ledger,
-				timestamp = EXCLUDED.timestamp
+				ledger = EXCLUDED.ledger
 		`, a.Address, protocol, normalizeActivityType(string(a.ActivityType)), a.ContractID, a.AssetID, a.AssetSymbol, a.AmountRaw, a.USDValue, a.ShareAmount, a.ShareType, a.Counterparty, mapJSON(meta), a.TxHash, a.LedgerSeq, a.EventIndex, a.Timestamp.UTC())
 		if err != nil {
 			return err
