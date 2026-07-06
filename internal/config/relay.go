@@ -80,10 +80,15 @@ type RelayDiscoveryConfig struct {
 	// FactoryContracts are the protocol factory contracts whose deploy events
 	// enumerate new pools (Blend: the PoolFactory). Empty disables discovery.
 	FactoryContracts []ContractRef `yaml:"factory_contracts"`
-	// AutoRatify flips a discovery straight to live in the same ledger it is
-	// seen — testnet convenience. Mainnet keeps the default false so a human
-	// ratifies (UPDATE discovered_contracts SET live=true, ratified_by=...,
-	// ratified_at=now()).
+	// AutoRatify ratifies discoveries without a human — but ONLY once a
+	// discovery's pricing floor holds: its folded config must name an oracle and
+	// that oracle must be adapter-owned/curated, so its prices will fold. A
+	// discovery failing the floor (a third-party pool with an uncurated oracle)
+	// stays discovered (live=false, no ratification stamp) and is re-evaluated
+	// after every ledger fold; curating the missing oracle flips it live on the
+	// next evaluation. live=true always implies the floor held. Mainnet keeps
+	// the default false so a human ratifies (UPDATE discovered_contracts SET
+	// live=true, ratified_by=..., ratified_at=now()).
 	AutoRatify bool `yaml:"auto_ratify"`
 }
 

@@ -3,6 +3,8 @@ package relay
 import (
 	"testing"
 
+	"github.com/daccred/lidapters/bindings"
+	"github.com/daccred/lidapters/blend/contracts"
 	"github.com/orion/lightgate-relay/internal/config"
 )
 
@@ -156,5 +158,60 @@ func TestDiscoveryWiringFromConfig(t *testing.T) {
 	registration2, _ := reg2.Get("blend")
 	if registration2.DiscoverContracts != nil {
 		t.Fatal("expected DiscoverContracts to stay nil without factory_contracts")
+	}
+}
+
+// TestPricingFloorSatisfied proves the auto-ratify gate's floor semantics: a
+// discovered pool is ratifiable ONLY when its folded config names an oracle AND
+// that oracle is adapter-owned/curated. Anything less (no state, unknown pool,
+// empty oracle_ref, uncurated oracle) keeps it pending.
+func TestPricingFloorSatisfied(t *testing.T) {
+	t.Parallel()
+
+	const (
+		poolID   = "CCTYPOKCVTKGP4OYJH4OKP7DI5Z2FH6KRLHKS67BAIMCQSHEE4YXCZCV"
+		oracleID = "CDDLN5C4AU6JLNA74S6BY6YLWUCCDUEL5LJKBAWACV4Q36AFKHOWRMLV"
+	)
+
+	cfg := config.RelayRegistryConfig{
+		Blend: config.RelayBlendConfig{
+			Enabled:    true,
+			AdapterID:  "blend",
+			ProtocolID: "blend",
+			Discovery: config.RelayDiscoveryConfig{
+				FactoryContracts: config.ContractRefs("CBM7YM4OI436AKOAFKISA5SCIXP6LX2AC2OOUSMFG6CFVNHDIVTBAJJC"),
+				AutoRatify:       true,
+			},
+		},
+	}
+	reg, err := NewRegistry(cfg, nil, "Test SDF Network ; September 2015")
+	if err != nil {
+		t.Fatalf("new registry: %v", err)
+	}
+	registration, _ := reg.Get("blend")
+	if registration.PricingFloorSatisfied == nil {
+		t.Fatal("expected PricingFloorSatisfied to be wired")
+	}
+
+	if registration.PricingFloorSatisfied(nil, poolID) {
+		t.Fatal("nil state must not satisfy the floor")
+	}
+	if registration.PricingFloorSatisfied(&bindings.LedgerState{}, poolID) {
+		t.Fatal("a pool absent from state must not satisfy the floor")
+	}
+	// Config folded but oracle_ref empty (the tombstoned/undecoded shape).
+	state := &bindings.LedgerState{Pools: []contracts.PoolState{{ContractID: poolID, OracleContract: ""}}}
+	if registration.PricingFloorSatisfied(state, poolID) {
+		t.Fatal("an empty oracle_ref must not satisfy the floor")
+	}
+	// Oracle named but not curated (the CCTYPOKC… incident shape).
+	state.Pools[0].OracleContract = oracleID
+	if registration.PricingFloorSatisfied(state, poolID) {
+		t.Fatal("an uncurated oracle must not satisfy the floor")
+	}
+	// Operator curates the oracle -> the same state now satisfies the floor.
+	registration.RegisterOwned(oracleID)
+	if !registration.PricingFloorSatisfied(state, poolID) {
+		t.Fatal("a named, curated oracle must satisfy the floor")
 	}
 }
