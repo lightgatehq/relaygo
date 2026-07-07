@@ -108,6 +108,18 @@ func (s *Service) runReplay(ctx context.Context) error {
 		}
 		if found {
 			startLedger = cursor + 1
+			// Resuming a prior pass mid-window: this fresh instance's in-memory fold
+			// accumulator (priorState) is nil while the cursor sits far past the deploy
+			// floor, so — exactly like the live cold start — hydrate the config-class
+			// state (oracle map + prices, pool + reserve config) from gold before the
+			// first fold. Without this a relay handover/crash-resume re-folds the tail
+			// with no prices and diverges from a cold one-pass run (null valuations
+			// over good gold — the restart bug, on the replay axis). An explicitly
+			// pinned start_ledger skips this: a reprojection from the floor rebuilds
+			// config from bronze itself.
+			if err := s.seedConfigState(ctx, cursor); err != nil {
+				return fmt.Errorf("seed config state on replay resume: %w", err)
+			}
 		} else {
 			startLedger = 1
 		}
