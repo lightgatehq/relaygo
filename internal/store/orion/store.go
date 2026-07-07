@@ -367,7 +367,16 @@ func upsertContracts(ctx context.Context, tx pgx.Tx, contracts []bindings.Contra
 			ON CONFLICT (address) DO UPDATE SET
 				protocol = EXCLUDED.protocol,
 				contract_type = EXCLUDED.contract_type,
-				name = EXCLUDED.name,
+				-- contracts.name feeds Orion's pool_name and has the same address
+				-- fallback as assets.symbol (in-fold pool-Name decode is lidapters#8):
+				-- keep a curated display name unless a REAL name arrives.
+				name = CASE
+					WHEN NULLIF(EXCLUDED.name, '') IS NOT NULL
+					     AND EXCLUDED.name IS DISTINCT FROM EXCLUDED.address THEN EXCLUDED.name
+					WHEN NULLIF(contracts.name, '') IS NOT NULL
+					     AND contracts.name IS DISTINCT FROM contracts.address THEN contracts.name
+					ELSE EXCLUDED.name
+				END,
 				version = EXCLUDED.version,
 				wasm_hash = EXCLUDED.wasm_hash,
 				status = EXCLUDED.status,
@@ -424,8 +433,26 @@ func upsertAssets(ctx context.Context, tx pgx.Tx, protocol string, reserves []bi
 				now(), $8, $9
 			)
 			ON CONFLICT (contract_id) DO UPDATE SET
-				symbol = EXCLUDED.symbol,
-				name = EXCLUDED.name,
+				-- Curated-enrichment preservation: the fold cannot decode a token's
+				-- symbol/name yet (full in-fold SEP-41 decode is lidapters#8), so its
+				-- symbol falls back to the raw contract address and name falls back to
+				-- symbol. An incoming value is REAL only when non-empty and distinct
+				-- from the contract id; otherwise a curated value already in gold wins.
+				-- A real decoded value (once lidapters#8 lands) still overwrites.
+				symbol = CASE
+					WHEN NULLIF(EXCLUDED.symbol, '') IS NOT NULL
+					     AND EXCLUDED.symbol IS DISTINCT FROM EXCLUDED.contract_id THEN EXCLUDED.symbol
+					WHEN NULLIF(assets.symbol, '') IS NOT NULL
+					     AND assets.symbol IS DISTINCT FROM assets.contract_id THEN assets.symbol
+					ELSE EXCLUDED.symbol
+				END,
+				name = CASE
+					WHEN NULLIF(EXCLUDED.name, '') IS NOT NULL
+					     AND EXCLUDED.name IS DISTINCT FROM EXCLUDED.contract_id THEN EXCLUDED.name
+					WHEN NULLIF(assets.name, '') IS NOT NULL
+					     AND assets.name IS DISTINCT FROM assets.contract_id THEN assets.name
+					ELSE EXCLUDED.name
+				END,
 				decimals = EXCLUDED.decimals,
 				tags = EXCLUDED.tags,
 				price_usd = EXCLUDED.price_usd,
