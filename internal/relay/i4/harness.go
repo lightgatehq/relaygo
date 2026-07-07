@@ -93,6 +93,21 @@ type BronzeLedger struct {
 	LedgerHash string
 	CloseTime  time.Time
 	RawMetaB64 string
+	// Events are optional synthetic raw contract events seeded alongside the
+	// ledger. The live replay only runs an adapter's Transform for ledgers with
+	// routed events, so a leg that must materialize gold (positions, reserves,
+	// summaries) from folded state seeds one event per ledger; the committed
+	// state-only fixture carries none.
+	Events []BronzeEvent
+}
+
+// BronzeEvent is one synthetic raw_contract_events row for a bronze ledger.
+type BronzeEvent struct {
+	TxHash     string
+	EventIndex int
+	ContractID string
+	Topic      string
+	Raw        []byte
 }
 
 // HarnessConfig is the single config knob for an I4 run — the bronze range stays
@@ -234,13 +249,21 @@ func waitReady(ctx context.Context, node *pgNode) error {
 }
 
 func prepareNode(ctx context.Context, node *pgNode, bronze []BronzeLedger) error {
-	if _, err := node.admin.Exec(ctx, bronzeDDL); err != nil {
+	return prepareDatabase(ctx, node.admin, bronze)
+}
+
+// prepareDatabase makes one database a complete shared-nothing relay node:
+// bronze schema + gold migrations + the seeded fixture range. Factored out of
+// prepareNode so the non-docker handover leg can prepare plain databases on the
+// operator's test server exactly like a harness container.
+func prepareDatabase(ctx context.Context, pool *pgxpool.Pool, bronze []BronzeLedger) error {
+	if _, err := pool.Exec(ctx, bronzeDDL); err != nil {
 		return fmt.Errorf("create bronze schema: %w", err)
 	}
-	if err := applyRelayMigrations(ctx, node.admin); err != nil {
+	if err := applyRelayMigrations(ctx, pool); err != nil {
 		return fmt.Errorf("migrate gold schema: %w", err)
 	}
-	if err := seedBronze(ctx, node.admin, bronze); err != nil {
+	if err := seedBronze(ctx, pool, bronze); err != nil {
 		return fmt.Errorf("seed bronze: %w", err)
 	}
 	return nil
@@ -288,6 +311,15 @@ func seedBronze(ctx context.Context, pool *pgxpool.Pool, bronze []BronzeLedger) 
 		`, led.LedgerSeq, hash, closeTime.UTC(), raw); err != nil {
 			return fmt.Errorf("insert raw_ledger %d: %w", led.LedgerSeq, err)
 		}
+		for _, evt := range led.Events {
+			if _, err := pool.Exec(ctx, `
+				INSERT INTO raw_contract_events (ledger_seq, tx_hash, event_index, contract_id, topic, raw_event)
+				VALUES ($1, $2, $3, $4, $5, $6)
+				ON CONFLICT (tx_hash, event_index) DO UPDATE SET raw_event = EXCLUDED.raw_event
+			`, led.LedgerSeq, evt.TxHash, evt.EventIndex, evt.ContractID, evt.Topic, evt.Raw); err != nil {
+				return fmt.Errorf("insert raw_contract_event %d/%s: %w", led.LedgerSeq, evt.TxHash, err)
+			}
+		}
 	}
 	return nil
 }
@@ -311,17 +343,67 @@ func (h *Harness) RunReplicas(ctx context.Context) error {
 }
 
 // runReplay wires and runs the relay Service in mode:replay against one node,
-// in-process. This is the same composition root main.go uses; the harness invokes
-// it directly (no spawned binary, no session) — only possible because lifecycle is
-// intrinsic to the service. Replay uses reproject-with-sweep so the
-// idempotency/orphan-sweep coverage the absent middle tier would have given lands
-// here.
+// in-process, over the harness's fixed range.
 func (h *Harness) runReplay(ctx context.Context, node *pgNode) error {
-	cfg := h.relayConfig(node)
+	return runRelayReplay(ctx, replayRun{
+		DSN:               node.dsn,
+		NetworkPassphrase: h.cfg.NetworkPassphrase,
+		CursorName:        h.cfg.CursorName,
+		ContractIDs:       h.cfg.PoolContractIDs,
+		StartLedger:       h.cfg.StartLedger,
+		EndLedger:         h.cfg.EndLedger,
+	})
+}
+
+// replayRun parameterizes one in-process replay pass: the node DSN, the range —
+// StartLedger 0 means RESUME FROM THE GOLD CURSOR, the shipped relay's own
+// resume semantics — and the identity/ownership config.
+type replayRun struct {
+	DSN               string
+	NetworkPassphrase string
+	CursorName        string
+	ContractIDs       []string
+	StartLedger       int64
+	EndLedger         int64
+}
+
+// runRelayReplay wires and runs a FRESH relay Service in mode:replay — the same
+// composition root main.go uses, invoked in-process (no spawned binary, no
+// session). Every call builds a brand-new adapter/registry/router/store, so two
+// consecutive calls against one DSN are two relay INSTANCES: exactly the
+// operational relay-replacement story (retire one, a new one resumes from the
+// cursor). Replay uses reproject-with-sweep so the idempotency/orphan-sweep
+// coverage lands here.
+func runRelayReplay(ctx context.Context, run replayRun) error {
 	// Mirror the binary's composition root: a bronze pool for raw_ledgers reads and
 	// a gold pool for the writes/cursor. The harness seeds bronze and migrates gold
 	// into one node, so cfg leaves gold_dsn unset and both pools resolve to the same
 	// node DSN — exercising the single-DB fall-back the I4 determinism legs assert.
+	cfg := &config.RelayConfig{
+		Mode:              "replay",
+		Pipeline:          "lightgate-relay-i4",
+		NetworkPassphrase: run.NetworkPassphrase,
+		Replay: config.RelayReplayConfig{
+			StartLedger: run.StartLedger,
+			EndLedger:   run.EndLedger,
+			BatchSize:   500,
+		},
+		Storage: config.StorageConfig{Postgres: config.PostgresConfig{
+			ConnectionString: run.DSN,
+			MaxConns:         8,
+			MinConns:         1,
+		}},
+		Cursor: config.RelayCursorConfig{Name: run.CursorName, Kind: "event_backfill"},
+		Registry: config.RelayRegistryConfig{Blend: config.RelayBlendConfig{
+			Enabled:                  true,
+			AdapterID:                "blend",
+			ProtocolID:               "blend",
+			AllowUnknownV2:           true,
+			ContractIDs:              config.ContractRefs(run.ContractIDs...),
+			DiscoveryRefreshInterval: time.Hour,
+		}},
+	}
+
 	bronze, err := db.New(ctx, cfg.Storage.Postgres)
 	if err != nil {
 		return fmt.Errorf("open relay bronze repo: %w", err)
@@ -351,7 +433,7 @@ func (h *Harness) runReplay(ctx context.Context, node *pgNode) error {
 		Router:               router,
 		Store:                store,
 		Metrics:              observability.NewRelayMetrics(prometheus.NewRegistry()),
-		Health:               &observability.HealthState{Pipeline: "i4", Source: "replay", SpanStartLedger: h.cfg.StartLedger, LastUpdatedAt: time.Now().UTC()},
+		Health:               &observability.HealthState{Pipeline: "i4", Source: "replay", SpanStartLedger: run.StartLedger, LastUpdatedAt: time.Now().UTC()},
 		Logger:               slog.New(slog.NewTextHandler(io.Discard, nil)),
 		RPCURL:               "",
 		CoverageRefreshEvery: time.Hour,
@@ -360,37 +442,6 @@ func (h *Harness) runReplay(ctx context.Context, node *pgNode) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	return svc.Run(runCtx)
-}
-
-// relayConfig builds the mode:replay config for one node. Mode is a config value,
-// not a code fork — every node here is a stock relay told to replay a fixed
-// range from its own bronze into its own gold, each shared-nothing (own DSN +
-// cursor name).
-func (h *Harness) relayConfig(node *pgNode) *config.RelayConfig {
-	return &config.RelayConfig{
-		Mode:              "replay",
-		Pipeline:          "lightgate-relay-i4",
-		NetworkPassphrase: h.cfg.NetworkPassphrase,
-		Replay: config.RelayReplayConfig{
-			StartLedger: h.cfg.StartLedger,
-			EndLedger:   h.cfg.EndLedger,
-			BatchSize:   500,
-		},
-		Storage: config.StorageConfig{Postgres: config.PostgresConfig{
-			ConnectionString: node.dsn,
-			MaxConns:         8,
-			MinConns:         1,
-		}},
-		Cursor: config.RelayCursorConfig{Name: h.cfg.CursorName, Kind: "event_backfill"},
-		Registry: config.RelayRegistryConfig{Blend: config.RelayBlendConfig{
-			Enabled:                  true,
-			AdapterID:                "blend",
-			ProtocolID:               "blend",
-			AllowUnknownV2:           true,
-			ContractIDs:              config.ContractRefs(h.cfg.PoolContractIDs...),
-			DiscoveryRefreshInterval: time.Hour,
-		}},
-	}
 }
 
 // ReferencePool / ReplicaPools expose the admin pools for the comparator to read
@@ -404,6 +455,18 @@ func (h *Harness) ReplicaPools() []*pgxpool.Pool {
 		pools = append(pools, node.admin)
 	}
 	return pools
+}
+
+// ReferenceDSN / ReplicaDSNs expose the node DSNs so a leg can drive its own
+// replayRun passes (explicit range or cursor-resume) against a harness node.
+func (h *Harness) ReferenceDSN() string { return h.reference.dsn }
+
+func (h *Harness) ReplicaDSNs() []string {
+	dsns := make([]string, 0, len(h.replicas))
+	for _, node := range h.replicas {
+		dsns = append(dsns, node.dsn)
+	}
+	return dsns
 }
 
 // Teardown closes every admin pool and force-removes every container the harness
