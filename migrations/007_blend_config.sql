@@ -87,8 +87,15 @@ CREATE TABLE IF NOT EXISTS blend_reserve_config (
     r_two numeric GENERATED ALWAYS AS (NULLIF(payload->>'r_two','')::numeric / 1e7) STORED,
     r_three numeric GENERATED ALWAYS AS (NULLIF(payload->>'r_three','')::numeric / 1e7) STORED,
     supply_cap numeric GENERATED ALWAYS AS (NULLIF(payload->>'supply_cap','')::numeric) STORED,
+    reactivity numeric GENERATED ALWAYS AS (NULLIF(payload->>'reactivity','')::numeric / 1e7) STORED,
+    enabled boolean GENERATED ALWAYS AS (NULLIF(payload->>'enabled','')::boolean) STORED,
+    supply_emis_eps numeric GENERATED ALWAYS AS (NULLIF(payload->>'supply_emis_eps','')::numeric) STORED,
+    supply_emis_expiration bigint GENERATED ALWAYS AS (NULLIF(payload->>'supply_emis_expiration','')::bigint) STORED,
+    borrow_emis_eps numeric GENERATED ALWAYS AS (NULLIF(payload->>'borrow_emis_eps','')::numeric) STORED,
+    borrow_emis_expiration bigint GENERATED ALWAYS AS (NULLIF(payload->>'borrow_emis_expiration','')::bigint) STORED,
     PRIMARY KEY (entity_key, ledger)
 );
 CREATE INDEX IF NOT EXISTS blend_reserve_config_reload ON blend_reserve_config (entity_key, ledger DESC);
 CREATE INDEX IF NOT EXISTS idx_blend_reserve_config_pool ON blend_reserve_config (pool_id);
 CREATE INDEX IF NOT EXISTS idx_blend_reserve_config_asset ON blend_reserve_config (asset_id);
+CREATE INDEX IF NOT EXISTS idx_blend_reserve_config_enabled ON blend_reserve_config (enabled);
