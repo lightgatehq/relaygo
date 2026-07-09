@@ -56,6 +56,12 @@ func defaultGoldEntities() []goldEntity {
 			orderCols: []string{"address"},
 			valueCols: []string{"deposited_usd", "borrowed_usd", "health_factor", "borrow_limit_pct"},
 		},
+		{
+			table:     "blend_backstop_snapshots_current",
+			groupCols: []string{"protocol", "contract"},
+			orderCols: []string{"contract"},
+			valueCols: []string{"shares", "lp_tokens", "q4w_shares"},
+		},
 		// Per-ledger snapshot history, scoped to the replay range.
 		{
 			table:        "blend_position_snapshots",
@@ -76,6 +82,13 @@ func defaultGoldEntities() []goldEntity {
 			groupCols:    []string{"protocol"},
 			orderCols:    []string{"address", "ledger"},
 			valueCols:    []string{"deposited_usd", "borrowed_usd", "health_factor", "borrow_limit_pct"},
+			ledgerScoped: true,
+		},
+		{
+			table:        "blend_backstop_snapshots",
+			groupCols:    []string{"protocol", "contract"},
+			orderCols:    []string{"ledger"},
+			valueCols:    []string{"shares", "lp_tokens", "q4w_shares"},
 			ledgerScoped: true,
 		},
 		// Adapter config snapshots. The content hash covers the opaque payload +

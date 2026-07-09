@@ -242,6 +242,75 @@ func TestPersistLedgerReserveSnapshotCarriesEnabledAndReactivity(t *testing.T) {
 	}
 }
 
+// TestPersistLedgerAppendsBackstopSnapshot proves PersistLedger appends a
+// blend_backstop_snapshots row (keyed protocol/contract/ledger, contract being
+// the pool) from the same []Backstop the fold produces — the pool-level
+// aggregate backstop total, distinct from a user's own backstop deposit on
+// blend_position_snapshots.
+func TestPersistLedgerAppendsBackstopSnapshot(t *testing.T) {
+	pool := newTestPool(t)
+	store := New(pool)
+	ctx := context.Background()
+
+	const ledger = int64(62986700)
+	closeTime := time.Unix(1_700_000_200, 0).UTC()
+	write := AdapterLedgerWrite{
+		AdapterID: "blend",
+		Protocol:  "blend",
+		Output: &bindings.TransformOutput{
+			Backstops: []bindings.Backstop{{
+				Protocol:         "blend",
+				ContractID:       "CPOOL",
+				BackstopContract: "CBACKSTOP",
+				SharesRaw:        "8000",
+				LPTokensRaw:      "10000",
+				Q4WSharesRaw:     "800",
+				Q4WPct:           "0.1",
+				LedgerSeq:        ledger,
+			}},
+		},
+	}
+
+	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", ledger, closeTime, []AdapterLedgerWrite{write}, nil, nil); err != nil {
+		t.Fatalf("persist ledger: %v", err)
+	}
+
+	var count int
+	var backstopContract, shares, lpTokens, q4wShares, q4wPct string
+	err := pool.QueryRow(ctx, `
+		SELECT count(*), max(backstop_contract), COALESCE(max(shares)::text, ''),
+		       COALESCE(max(lp_tokens)::text, ''), COALESCE(max(q4w_shares)::text, ''),
+		       COALESCE(max(q4w_pct)::text, '')
+		FROM blend_backstop_snapshots
+		WHERE protocol = 'blend' AND contract = 'CPOOL' AND ledger = $1
+	`, ledger).Scan(&count, &backstopContract, &shares, &lpTokens, &q4wShares, &q4wPct)
+	if err != nil {
+		t.Fatalf("query blend_backstop_snapshots: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("expected exactly 1 backstop_snapshot row, got %d", count)
+	}
+	if backstopContract != "CBACKSTOP" {
+		t.Fatalf("expected backstop_contract CBACKSTOP, got %q", backstopContract)
+	}
+	if shares != "8000" || lpTokens != "10000" || q4wShares != "800" {
+		t.Fatalf("unexpected totals: shares=%q lp_tokens=%q q4w_shares=%q", shares, lpTokens, q4wShares)
+	}
+	if q4wPct != "0.1000000000" {
+		t.Fatalf("expected q4w_pct 0.1000000000, got %q", q4wPct)
+	}
+
+	var currentCount int
+	if err := pool.QueryRow(ctx, `
+		SELECT count(*) FROM blend_backstop_snapshots_current WHERE protocol = 'blend' AND contract = 'CPOOL'
+	`).Scan(&currentCount); err != nil {
+		t.Fatalf("query blend_backstop_snapshots_current: %v", err)
+	}
+	if currentCount != 1 {
+		t.Fatalf("expected exactly 1 current-view row, got %d", currentCount)
+	}
+}
+
 // TestPersistLedgerSummarySnapshotChangeOnly proves the position_summary_snapshots
 // writer is change-only: an account gets a per-ledger row only when its economic
 // state changes. An unchanged summary at a later ledger writes NO new row; a
