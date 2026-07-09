@@ -497,6 +497,20 @@ func (s *Service) processBundle(ctx context.Context, bundle *db.RawLedgerBundle)
 		if reg.Projector == nil || len(bundle.RawMeta) == 0 {
 			continue
 		}
+		// Register this ledger's already-known reserve assets (lidapters#8) before
+		// folding it, off the PRIOR state — the same before-the-fold timing
+		// discoverContracts uses for pools, so a reserve asset's own deploy (which
+		// lands many ledgers after its pool's ResList names it) is never missed.
+		// Idempotent; a no-op once an asset is already registered.
+		if reg.RegisterOwnedAssets != nil && reg.priorState != nil {
+			for _, pool := range reg.priorState.Pools {
+				for _, reserve := range pool.Reserves {
+					if reserve.AssetID != "" {
+						reg.RegisterOwnedAssets(reserve.AssetID)
+					}
+				}
+			}
+		}
 		next, records, projErr := reg.Projector.ProjectWithConfig(reg.priorState, bundle.RawMeta, bundle.LedgerSeq)
 		if projErr != nil {
 			s.Metrics.AdapterFailures.WithLabelValues(reg.AdapterID).Inc()
