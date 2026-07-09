@@ -85,6 +85,11 @@ type AdapterRegistration struct {
 	// evaluable. Owned-but-pending contracts are folded, never served — the
 	// resolver and event routing only see ratified (live=true) contracts.
 	RegisterOwned func(ids ...string)
+	// RegisterOwnedAssets feeds a pool's reserve-asset contract IDs into the
+	// adapter's registered-asset set (lidapters#8) so the projector folds each
+	// reserve token's own contract_data on the SAC/SEP-41 decode path. nil when
+	// the adapter does not support asset-metadata decode.
+	RegisterOwnedAssets func(ids ...string)
 }
 
 type Registry struct {
@@ -146,6 +151,19 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 			}
 		}
 
+		// Mark each configured backstop contract as owned too. A pool's
+		// PoolBalance/UserBalance entries (the pool-level backstop total and
+		// per-user backstop positions) live on the BACKSTOP contract's own
+		// contract_data, not the pool's — so, same as oracles, an unowned
+		// backstop contract means the projector filters those entries out before
+		// decode and both stay empty forever. Static up-front registration for
+		// the same ordering reason as oracles above.
+		for _, backstopRef := range cfg.Blend.BackstopContracts {
+			if id := strings.TrimSpace(backstopRef.ID); id != "" {
+				adapter.RegisterContracts(id)
+			}
+		}
+
 		// Build the relay-owned projector around the injected adapter. The
 		// projector is the pure state core; it replaces the cross-process
 		// blend-state DB round-trip reader entirely — state is now folded
@@ -171,6 +189,7 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 			DiscoveryAutoRatify:     cfg.Blend.Discovery.AutoRatify,
 			PendingRatification:     map[string]struct{}{},
 			RegisterOwned:           adapter.RegisterContracts,
+			RegisterOwnedAssets:     adapter.RegisterAssetContracts,
 		}
 		// The Blend pricing floor: the pool's folded config must name an oracle
 		// and that oracle must be adapter-owned (statically curated via

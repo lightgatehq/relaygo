@@ -2,6 +2,7 @@ package orion
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"sort"
@@ -54,9 +55,9 @@ func applyTestMigrations(t *testing.T, pool *pgxpool.Pool) {
 func truncateGold(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	_, err := pool.Exec(context.Background(), `
-		TRUNCATE blend_reserve_snapshots, blend_position_snapshots, position_summary_snapshots,
-			blend_activities, adapter_health, protocols, contracts, assets, cursors,
-			discovered_contracts`)
+		TRUNCATE blend_reserve_snapshots, blend_reserve_emission_snapshots, blend_position_snapshots,
+			position_summary_snapshots, blend_activities, adapter_health, protocols, contracts, assets,
+			cursors, discovered_contracts`)
 	if err != nil {
 		t.Fatalf("truncate gold: %v", err)
 	}
@@ -107,6 +108,206 @@ func TestPersistLedgerAppendsReserveSnapshot(t *testing.T) {
 	}
 	if bRate == "" || dRate == "" {
 		t.Fatalf("expected b_rate/d_rate persisted, got b_rate=%q d_rate=%q", bRate, dRate)
+	}
+}
+
+// TestPersistLedgerAppendsReserveEmissionSnapshot is the relay#26 fold gate at
+// the store layer: PersistLedger appends one blend_reserve_emission_snapshots
+// row per (protocol, contract, asset_id, side) from []ReserveEmission, and a
+// side the adapter never produced (no on-chain EmisConfig) gets no row at all
+// — never a fabricated eps=0. emission_apy stays NULL (the adapter emits "").
+func TestPersistLedgerAppendsReserveEmissionSnapshot(t *testing.T) {
+	pool := newTestPool(t)
+	store := New(pool)
+	ctx := context.Background()
+
+	const ledger = int64(62986500)
+	closeTime := time.Unix(1_700_000_000, 0).UTC()
+	expiration := time.Unix(1_800_000_000, 0).UTC()
+	write := AdapterLedgerWrite{
+		AdapterID: "blend",
+		Protocol:  "blend",
+		Output: &bindings.TransformOutput{
+			ReserveEmissions: []bindings.ReserveEmission{{
+				Protocol:   "blend",
+				ContractID: "CPOOL",
+				AssetID:    "CASSET",
+				Side:       "supply",
+				EPSRaw:     "1000000",
+				Expiration: expiration,
+				APY:        "",
+				LedgerSeq:  ledger,
+			}},
+		},
+	}
+
+	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", ledger, closeTime, []AdapterLedgerWrite{write}, nil, nil); err != nil {
+		t.Fatalf("persist ledger: %v", err)
+	}
+
+	var count int
+	var eps string
+	var emissionAPY *string
+	var gotExpiration time.Time
+	err := pool.QueryRow(ctx, `
+		SELECT count(*), max(eps)::text, max(expiration)
+		FROM blend_reserve_emission_snapshots
+		WHERE protocol = 'blend' AND contract = 'CPOOL' AND asset_id = 'CASSET' AND side = 'supply' AND ledger = $1
+		GROUP BY eps, expiration
+	`, ledger).Scan(&count, &eps, &gotExpiration)
+	if err != nil {
+		t.Fatalf("query blend_reserve_emission_snapshots: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("expected exactly 1 supply-side row, got %d", count)
+	}
+	if eps != "1000000" {
+		t.Fatalf("expected eps=1000000, got %q", eps)
+	}
+	if !gotExpiration.Equal(expiration) {
+		t.Fatalf("expected expiration=%v, got %v", expiration, gotExpiration)
+	}
+
+	var borrowCount int
+	if err := pool.QueryRow(ctx, `
+		SELECT count(*) FROM blend_reserve_emission_snapshots
+		WHERE protocol = 'blend' AND contract = 'CPOOL' AND asset_id = 'CASSET' AND side = 'borrow' AND ledger = $1
+	`, ledger).Scan(&borrowCount); err != nil {
+		t.Fatalf("query borrow side: %v", err)
+	}
+	if borrowCount != 0 {
+		t.Fatalf("expected 0 borrow-side rows (adapter produced none), got %d", borrowCount)
+	}
+
+	if err := pool.QueryRow(ctx, `
+		SELECT emission_apy FROM blend_reserve_emission_snapshots
+		WHERE protocol = 'blend' AND contract = 'CPOOL' AND asset_id = 'CASSET' AND side = 'supply' AND ledger = $1
+	`, ledger).Scan(&emissionAPY); err != nil {
+		t.Fatalf("query emission_apy: %v", err)
+	}
+	if emissionAPY != nil {
+		t.Fatalf("expected emission_apy NULL (no price feed), got %v", *emissionAPY)
+	}
+}
+
+// TestPersistLedgerReserveSnapshotCarriesEnabledAndReactivity is the relay#27
+// gold-surfacing regression: the reserve's per-reserve enabled flag and
+// reactivity constant (carried on Reserve.Metadata by the adapter since
+// lidapters v0.5.3) must land in blend_reserve_snapshots.reserve_config, the
+// column the API actually reads — not just the adapter's own config-record path.
+func TestPersistLedgerReserveSnapshotCarriesEnabledAndReactivity(t *testing.T) {
+	pool := newTestPool(t)
+	store := New(pool)
+	ctx := context.Background()
+
+	const ledger = int64(62986600)
+	closeTime := time.Unix(1_700_000_100, 0).UTC()
+	write := AdapterLedgerWrite{
+		AdapterID: "blend",
+		Protocol:  "blend",
+		Output: &bindings.TransformOutput{
+			Reserves: []bindings.Reserve{{
+				Protocol:      "blend",
+				ContractID:    "CPOOL",
+				AssetID:       "CASSET",
+				TotalSupplied: "1000",
+				TotalBorrowed: "250",
+				LedgerSeq:     ledger,
+				Metadata:      map[string]string{"b_rate": "1.05", "d_rate": "1.10", "enabled": "true", "reactivity": "0.002"},
+			}},
+		},
+	}
+
+	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", ledger, closeTime, []AdapterLedgerWrite{write}, nil, nil); err != nil {
+		t.Fatalf("persist ledger: %v", err)
+	}
+
+	var reserveConfig []byte
+	err := pool.QueryRow(ctx, `
+		SELECT reserve_config FROM blend_reserve_snapshots
+		WHERE protocol = 'blend' AND contract = 'CPOOL' AND asset_id = 'CASSET' AND ledger = $1
+	`, ledger).Scan(&reserveConfig)
+	if err != nil {
+		t.Fatalf("query blend_reserve_snapshots: %v", err)
+	}
+	var decoded map[string]string
+	if err := json.Unmarshal(reserveConfig, &decoded); err != nil {
+		t.Fatalf("unmarshal reserve_config: %v", err)
+	}
+	if decoded["enabled"] != "true" {
+		t.Fatalf("expected reserve_config.enabled=true, got %q (full: %s)", decoded["enabled"], reserveConfig)
+	}
+	if decoded["reactivity"] != "0.002" {
+		t.Fatalf("expected reserve_config.reactivity=0.002, got %q (full: %s)", decoded["reactivity"], reserveConfig)
+	}
+}
+
+// TestPersistLedgerAppendsBackstopSnapshot proves PersistLedger appends a
+// blend_backstop_snapshots row (keyed protocol/contract/ledger, contract being
+// the pool) from the same []Backstop the fold produces — the pool-level
+// aggregate backstop total, distinct from a user's own backstop deposit on
+// blend_position_snapshots.
+func TestPersistLedgerAppendsBackstopSnapshot(t *testing.T) {
+	pool := newTestPool(t)
+	store := New(pool)
+	ctx := context.Background()
+
+	const ledger = int64(62986700)
+	closeTime := time.Unix(1_700_000_200, 0).UTC()
+	write := AdapterLedgerWrite{
+		AdapterID: "blend",
+		Protocol:  "blend",
+		Output: &bindings.TransformOutput{
+			Backstops: []bindings.Backstop{{
+				Protocol:         "blend",
+				ContractID:       "CPOOL",
+				BackstopContract: "CBACKSTOP",
+				SharesRaw:        "8000",
+				LPTokensRaw:      "10000",
+				Q4WSharesRaw:     "800",
+				Q4WPct:           "0.1",
+				LedgerSeq:        ledger,
+			}},
+		},
+	}
+
+	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", ledger, closeTime, []AdapterLedgerWrite{write}, nil, nil); err != nil {
+		t.Fatalf("persist ledger: %v", err)
+	}
+
+	var count int
+	var backstopContract, shares, lpTokens, q4wShares, q4wPct string
+	err := pool.QueryRow(ctx, `
+		SELECT count(*), max(backstop_contract), COALESCE(max(shares)::text, ''),
+		       COALESCE(max(lp_tokens)::text, ''), COALESCE(max(q4w_shares)::text, ''),
+		       COALESCE(max(q4w_pct)::text, '')
+		FROM blend_backstop_snapshots
+		WHERE protocol = 'blend' AND contract = 'CPOOL' AND ledger = $1
+	`, ledger).Scan(&count, &backstopContract, &shares, &lpTokens, &q4wShares, &q4wPct)
+	if err != nil {
+		t.Fatalf("query blend_backstop_snapshots: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("expected exactly 1 backstop_snapshot row, got %d", count)
+	}
+	if backstopContract != "CBACKSTOP" {
+		t.Fatalf("expected backstop_contract CBACKSTOP, got %q", backstopContract)
+	}
+	if shares != "8000" || lpTokens != "10000" || q4wShares != "800" {
+		t.Fatalf("unexpected totals: shares=%q lp_tokens=%q q4w_shares=%q", shares, lpTokens, q4wShares)
+	}
+	if q4wPct != "0.1000000000" {
+		t.Fatalf("expected q4w_pct 0.1000000000, got %q", q4wPct)
+	}
+
+	var currentCount int
+	if err := pool.QueryRow(ctx, `
+		SELECT count(*) FROM blend_backstop_snapshots_current WHERE protocol = 'blend' AND contract = 'CPOOL'
+	`).Scan(&currentCount); err != nil {
+		t.Fatalf("query blend_backstop_snapshots_current: %v", err)
+	}
+	if currentCount != 1 {
+		t.Fatalf("expected exactly 1 current-view row, got %d", currentCount)
 	}
 }
 
@@ -310,6 +511,74 @@ func TestSweepOrphansReprojectVsConstructive(t *testing.T) {
 	}
 	if rc, pc, sc := orphanCounts(); rc != 1 || pc != 1 || sc != 1 {
 		t.Fatalf("constructive mode swept orphans it should keep: reserve=%d position=%d summary=%d", rc, pc, sc)
+	}
+}
+
+// TestSweepOrphansReserveEmissions is the emission-table twin of
+// TestSweepOrphansReprojectVsConstructive: a reproject-with-sweep removes a
+// side no longer produced at this ledger (e.g. an emission config that
+// expired between folds) while keeping the side still produced; a
+// constructive write leaves both alone.
+func TestSweepOrphansReserveEmissions(t *testing.T) {
+	pool := newTestPool(t)
+	ctx := context.Background()
+
+	const ledger = int64(62986700)
+	closeTime := time.Unix(1_700_000_600, 0).UTC()
+
+	seedOrphan := func() {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO blend_reserve_emission_snapshots (observed_at, protocol, contract, asset_id, side, eps, ledger)
+			VALUES ($1, 'blend', 'CPOOL', 'CASSET', 'borrow', 500000, $2)`, closeTime, ledger); err != nil {
+			t.Fatalf("seed emission orphan: %v", err)
+		}
+	}
+	write := AdapterLedgerWrite{
+		AdapterID: "blend",
+		Protocol:  "blend",
+		Output: &bindings.TransformOutput{
+			ReserveEmissions: []bindings.ReserveEmission{{
+				Protocol: "blend", ContractID: "CPOOL", AssetID: "CASSET",
+				Side: "supply", EPSRaw: "1000000", LedgerSeq: ledger,
+			}},
+		},
+	}
+	counts := func() (supply, borrow int) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM blend_reserve_emission_snapshots WHERE contract='CPOOL' AND side='supply' AND ledger=$1`, ledger).Scan(&supply); err != nil {
+			t.Fatalf("count supply: %v", err)
+		}
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM blend_reserve_emission_snapshots WHERE contract='CPOOL' AND side='borrow' AND ledger=$1`, ledger).Scan(&borrow); err != nil {
+			t.Fatalf("count borrow: %v", err)
+		}
+		return supply, borrow
+	}
+
+	truncateGold(t, pool)
+	seedOrphan()
+	reproject, err := NewWriter(WriterConfig{Pool: pool, Mode: WriteReprojectWithSweep})
+	if err != nil {
+		t.Fatalf("new reproject writer: %v", err)
+	}
+	if err := reproject.PersistLedger(ctx, "relay_blend", "event_backfill", ledger, closeTime, []AdapterLedgerWrite{write}, nil, nil); err != nil {
+		t.Fatalf("reproject persist: %v", err)
+	}
+	if supply, borrow := counts(); supply != 1 || borrow != 0 {
+		t.Fatalf("reproject-with-sweep: expected supply=1 borrow=0, got supply=%d borrow=%d", supply, borrow)
+	}
+
+	truncateGold(t, pool)
+	seedOrphan()
+	constructive, err := NewWriter(WriterConfig{Pool: pool, Mode: WriteConstructive})
+	if err != nil {
+		t.Fatalf("new constructive writer: %v", err)
+	}
+	if err := constructive.PersistLedger(ctx, "relay_blend", "event_backfill", ledger, closeTime, []AdapterLedgerWrite{write}, nil, nil); err != nil {
+		t.Fatalf("constructive persist: %v", err)
+	}
+	if supply, borrow := counts(); supply != 1 || borrow != 1 {
+		t.Fatalf("constructive: expected supply=1 borrow=1 (orphan kept), got supply=%d borrow=%d", supply, borrow)
 	}
 }
 

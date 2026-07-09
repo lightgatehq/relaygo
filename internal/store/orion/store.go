@@ -134,6 +134,16 @@ func (s *Store) PersistLedger(
 		if err := insertReserveSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.Reserves); err != nil {
 			return err
 		}
+		// blend_reserve_emission_snapshots is the sole gold write for per-reserve-side
+		// emission config; current state is blend_reserve_emission_snapshots_current.
+		if err := insertReserveEmissionSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.ReserveEmissions); err != nil {
+			return err
+		}
+		// blend_backstop_snapshots is the pool-level twin of blend_reserve_snapshots:
+		// the sole gold write for a pool's aggregate backstop total.
+		if err := insertBackstopSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.Backstops); err != nil {
+			return err
+		}
 		if err := insertActivities(ctx, tx, write.Protocol, write.Output.Activities); err != nil {
 			return err
 		}
@@ -220,12 +230,34 @@ var snapshotSweeps = []entitySweep{
 		},
 	},
 	{
+		table:        "blend_reserve_emission_snapshots",
+		identityCols: "protocol, contract, asset_id, side",
+		keys: func(w AdapterLedgerWrite) []string {
+			out := make([]string, 0, len(w.Output.ReserveEmissions))
+			for _, e := range w.Output.ReserveEmissions {
+				out = append(out, reserveEmissionSnapshotKey(w.Protocol, e))
+			}
+			return out
+		},
+	},
+	{
 		table:        "position_summary_snapshots",
 		identityCols: "address, protocol",
 		keys: func(w AdapterLedgerWrite) []string {
 			out := make([]string, 0, len(w.Output.Summaries))
 			for _, sum := range w.Output.Summaries {
 				out = append(out, positionSummarySnapshotKey(w.Protocol, sum))
+			}
+			return out
+		},
+	},
+	{
+		table:        "blend_backstop_snapshots",
+		identityCols: "protocol, contract",
+		keys: func(w AdapterLedgerWrite) []string {
+			out := make([]string, 0, len(w.Output.Backstops))
+			for _, b := range w.Output.Backstops {
+				out = append(out, backstopSnapshotKey(w.Protocol, b))
 			}
 			return out
 		},
@@ -279,8 +311,16 @@ func reserveSnapshotKey(protocol string, r bindings.Reserve) string {
 	return strings.Join([]string{protocol, r.ContractID, r.AssetID}, "\x1f")
 }
 
+func reserveEmissionSnapshotKey(protocol string, e bindings.ReserveEmission) string {
+	return strings.Join([]string{protocol, e.ContractID, e.AssetID, e.Side}, "\x1f")
+}
+
 func positionSummarySnapshotKey(protocol string, s bindings.PositionSummary) string {
 	return strings.Join([]string{s.Address, protocol}, "\x1f")
+}
+
+func backstopSnapshotKey(protocol string, b bindings.Backstop) string {
+	return strings.Join([]string{protocol, b.ContractID}, "\x1f")
 }
 
 func adapterHealthForWrite(write AdapterLedgerWrite) (string, string) {
@@ -604,7 +644,7 @@ func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time
 			meta[k] = v
 		}
 		reserveConfig := map[string]string{}
-		for _, key := range []string{"util_target", "max_util", "r_base", "r_one", "r_two", "r_three", "rate_modifier"} {
+		for _, key := range []string{"util_target", "max_util", "r_base", "r_one", "r_two", "r_three", "rate_modifier", "reactivity", "enabled"} {
 			if value := r.Metadata[key]; value != "" {
 				reserveConfig[key] = value
 			}
@@ -663,6 +703,130 @@ func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time
 			r.Utilization, r.SupplyAPY, r.BorrowAPY, r.SupplyCap, r.BorrowCap,
 			r.CFactor, r.LFactor, r.Metadata["b_rate"], r.Metadata["d_rate"], r.OracleContract,
 			mapJSON(reserveConfig), mapJSONAny(meta), r.LedgerSeq)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// insertReserveEmissionSnapshots is the emission twin of insertReserveSnapshots:
+// one row per (protocol, contract, asset_id, side) into the per-ledger
+// blend_reserve_emission_snapshots table, backing
+// blend_reserve_emission_snapshots_current. A side absent from the decoded
+// state (no on-chain EmisConfig for it) simply produces no row here — never a
+// fabricated eps=0 — since ReserveEmissions only carries sides that actually
+// have an active config (see the blend adapter's computeState).
+//
+// Change-only like its siblings: a side only gets a new row when its
+// eps/expiration/emission_apy differ from its latest snapshot at an earlier
+// ledger, so an unchanged emission config does not accumulate a redundant row
+// every ledger. emission_apy is "" today (no emitted-token price feed exists
+// yet) and lands as NULL, never a fabricated rate.
+func insertReserveEmissionSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, protocol string, emissions []bindings.ReserveEmission) error {
+	for _, e := range emissions {
+		meta := map[string]any{}
+		for k, v := range e.Metadata {
+			meta[k] = v
+		}
+		var expiration *time.Time
+		if !e.Expiration.IsZero() {
+			t := e.Expiration.UTC()
+			expiration = &t
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO blend_reserve_emission_snapshots (
+				observed_at, protocol, contract, asset_id, side, eps, expiration, emission_apy, metadata, ledger
+			)
+			SELECT
+				$1, $2, $3, $4, $5, NULLIF($6,'')::numeric, $7, NULLIF($8,'')::numeric, $9, $10
+			WHERE NOT EXISTS (
+				SELECT 1 FROM (
+					SELECT * FROM blend_reserve_emission_snapshots
+					WHERE protocol = $2 AND contract = $3 AND asset_id = $4 AND side = $5 AND ledger < $10
+					ORDER BY ledger DESC
+					LIMIT 1
+				) prev
+				WHERE prev.eps          IS NOT DISTINCT FROM NULLIF($6,'')::numeric
+				  AND prev.expiration   IS NOT DISTINCT FROM $7
+				  AND prev.emission_apy IS NOT DISTINCT FROM NULLIF($8,'')::numeric
+			)
+			ON CONFLICT (protocol, contract, asset_id, side, ledger) DO UPDATE SET
+				observed_at  = EXCLUDED.observed_at,
+				eps          = EXCLUDED.eps,
+				expiration   = EXCLUDED.expiration,
+				emission_apy = EXCLUDED.emission_apy,
+				metadata     = EXCLUDED.metadata
+		`, observedAt.UTC(), protocol, e.ContractID, e.AssetID, e.Side, e.EPSRaw, expiration, e.APY, mapJSONAny(meta), e.LedgerSeq)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// insertBackstopSnapshots is the pool-level twin of insertReserveSnapshots: it
+// appends one row per pool's aggregate backstop total to the per-ledger
+// blend_backstop_snapshots table keyed (protocol, contract, ledger) — contract
+// being the POOL the backstop protects, not the backstop contract itself (which
+// rides in its own column) — which backs the blend_backstop_snapshots_current
+// view. It is the sole gold write for pool-level backstop totals, distinct from
+// a user's own backstop deposit (position_type = 'backstop' on
+// blend_position_snapshots).
+//
+// blend_backstop_snapshots is the third per-ledger gold table the orphan-sweep
+// manages. observed_at is the ledger close time (out of the key) so the append
+// stays deterministic = f(ledger_range, code_version) with no time.Now()
+// dependency.
+//
+// The writer is change-only: a pool's backstop total gets a new row at this
+// ledger only when it differs from the pool's latest snapshot at an EARLIER
+// ledger — same convention as every other snapshot writer, keeping the
+// DISTINCT ON current view fast and bounding growth.
+func insertBackstopSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, protocol string, backstops []bindings.Backstop) error {
+	for _, b := range backstops {
+		meta := map[string]any{}
+		for k, v := range b.Metadata {
+			meta[k] = v
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO blend_backstop_snapshots (
+				observed_at, protocol, contract, backstop_contract, shares, lp_tokens,
+				q4w_shares, q4w_pct, blnd_amount, usdc_amount, usd_value, metadata, ledger
+			)
+			SELECT
+				$1, $2, $3, $4, NULLIF($5,'')::numeric, NULLIF($6,'')::numeric,
+				NULLIF($7,'')::numeric, NULLIF($8,'')::numeric, NULLIF($9,'')::numeric,
+				NULLIF($10,'')::numeric, NULLIF($11,'')::numeric, $12, $13
+			WHERE NOT EXISTS (
+				SELECT 1 FROM (
+					SELECT * FROM blend_backstop_snapshots
+					WHERE protocol = $2 AND contract = $3 AND ledger < $13
+					ORDER BY ledger DESC
+					LIMIT 1
+				) prev
+				WHERE prev.backstop_contract IS NOT DISTINCT FROM $4
+				  AND prev.shares      IS NOT DISTINCT FROM NULLIF($5,'')::numeric
+				  AND prev.lp_tokens   IS NOT DISTINCT FROM NULLIF($6,'')::numeric
+				  AND prev.q4w_shares  IS NOT DISTINCT FROM NULLIF($7,'')::numeric
+				  AND prev.q4w_pct     IS NOT DISTINCT FROM NULLIF($8,'')::numeric
+				  AND prev.blnd_amount IS NOT DISTINCT FROM NULLIF($9,'')::numeric
+				  AND prev.usdc_amount IS NOT DISTINCT FROM NULLIF($10,'')::numeric
+				  AND prev.usd_value   IS NOT DISTINCT FROM NULLIF($11,'')::numeric
+			)
+			ON CONFLICT (protocol, contract, ledger) DO UPDATE SET
+				observed_at = EXCLUDED.observed_at,
+				backstop_contract = EXCLUDED.backstop_contract,
+				shares = EXCLUDED.shares,
+				lp_tokens = EXCLUDED.lp_tokens,
+				q4w_shares = EXCLUDED.q4w_shares,
+				q4w_pct = EXCLUDED.q4w_pct,
+				blnd_amount = EXCLUDED.blnd_amount,
+				usdc_amount = EXCLUDED.usdc_amount,
+				usd_value = EXCLUDED.usd_value,
+				metadata = EXCLUDED.metadata
+		`, observedAt.UTC(), protocol, b.ContractID, b.BackstopContract, b.SharesRaw, b.LPTokensRaw,
+			b.Q4WSharesRaw, b.Q4WPct, b.BLNDAmountRaw, b.USDCAmountRaw, b.USDValue, mapJSONAny(meta), b.LedgerSeq)
 		if err != nil {
 			return err
 		}

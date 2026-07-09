@@ -48,6 +48,93 @@ func TestOracleContractsRegisteredAsOwned(t *testing.T) {
 	}
 }
 
+// TestReserveAssetRegisteredViaRegisterOwnedAssets proves the relay-side wire
+// lidapters#8 needs: RegisterOwnedAssets is populated on the registration and
+// wired to the adapter's registered-asset set, so calling it (as processBundle
+// does per ledger, off each pool's already-folded reserve list) makes the
+// projector's OwnsContract filter fold that reserve asset's own contract_data
+// on the SAC/SEP-41 decode path.
+func TestReserveAssetRegisteredViaRegisterOwnedAssets(t *testing.T) {
+	t.Parallel()
+
+	const assetID = "CD27OKO3KMPQRSV4QCUQYGI5MF2LXZYJMGPR4YD7OY5OM5YZHEEEJIB3"
+
+	cfg := config.RelayRegistryConfig{
+		Blend: config.RelayBlendConfig{
+			Enabled:     true,
+			AdapterID:   "blend",
+			ProtocolID:  "blend",
+			ContractIDs: config.ContractRefs("CANNO5MLDIANFGZBIFUAYLY2GZLMJOVQKIGBEGWYWQRCRR3QYKEKJAXU"),
+		},
+	}
+
+	reg, err := NewRegistry(cfg, nil, "Test SDF Network ; September 2015")
+	if err != nil {
+		t.Fatalf("new registry: %v", err)
+	}
+	registration, ok := reg.Get("blend")
+	if !ok {
+		t.Fatal("expected a blend adapter registration")
+	}
+	if registration.RegisterOwnedAssets == nil {
+		t.Fatal("expected RegisterOwnedAssets to be wired on the registration")
+	}
+
+	owner, ok := registration.Adapter.(interface{ OwnsContract(string) bool })
+	if !ok {
+		t.Fatal("adapter does not expose OwnsContract")
+	}
+	if owner.OwnsContract(assetID) {
+		t.Fatalf("asset %s should not be owned before registration", assetID)
+	}
+
+	registration.RegisterOwnedAssets(assetID)
+
+	if !owner.OwnsContract(assetID) {
+		t.Fatalf("expected asset %s to be owned by the adapter after RegisterOwnedAssets", assetID)
+	}
+}
+
+// TestBackstopContractsRegisteredAsOwned is the backstop twin of
+// TestOracleContractsRegisteredAsOwned: a backstop contract listed in
+// backstop_contracts must be seeded into the adapter's owned set at registry
+// build, or its PoolBalance/UserBalance contract_data never survives the
+// projector's OwnsContract filter and the pool-level backstop total (and
+// per-user backstop positions) stay empty forever.
+func TestBackstopContractsRegisteredAsOwned(t *testing.T) {
+	t.Parallel()
+
+	const backstopID = "CAYHGTDRE5KVG6XOEMPWFSTTK2IUF3QXTVCNC4D4YZ6SKBMGORC2UHRA"
+
+	cfg := config.RelayRegistryConfig{
+		Blend: config.RelayBlendConfig{
+			Enabled:           true,
+			AdapterID:         "blend",
+			ProtocolID:        "blend",
+			ContractIDs:       config.ContractRefs("CANNO5MLDIANFGZBIFUAYLY2GZLMJOVQKIGBEGWYWQRCRR3QYKEKJAXU"),
+			BackstopContracts: config.ContractRefs(backstopID),
+		},
+	}
+
+	reg, err := NewRegistry(cfg, nil, "Test SDF Network ; September 2015")
+	if err != nil {
+		t.Fatalf("new registry: %v", err)
+	}
+
+	registration, ok := reg.Get("blend")
+	if !ok {
+		t.Fatal("expected a blend adapter registration")
+	}
+
+	owner, ok := registration.Adapter.(interface{ OwnsContract(string) bool })
+	if !ok {
+		t.Fatal("adapter does not expose OwnsContract")
+	}
+	if !owner.OwnsContract(backstopID) {
+		t.Fatalf("expected backstop %s to be owned by the adapter after registration", backstopID)
+	}
+}
+
 func TestContractsTrackedCountsUniqueContracts(t *testing.T) {
 	t.Parallel()
 
