@@ -85,6 +85,11 @@ type AdapterRegistration struct {
 	// evaluable. Owned-but-pending contracts are folded, never served — the
 	// resolver and event routing only see ratified (live=true) contracts.
 	RegisterOwned func(ids ...string)
+	// RegisterOwnedAssets feeds a pool's reserve-asset contract IDs into the
+	// adapter's registered-asset set (lidapters#8) so the projector folds each
+	// reserve token's own contract_data on the SAC/SEP-41 decode path. nil when
+	// the adapter does not support asset-metadata decode.
+	RegisterOwnedAssets func(ids ...string)
 }
 
 type Registry struct {
@@ -171,6 +176,7 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 			DiscoveryAutoRatify:     cfg.Blend.Discovery.AutoRatify,
 			PendingRatification:     map[string]struct{}{},
 			RegisterOwned:           adapter.RegisterContracts,
+			RegisterOwnedAssets:     adapter.RegisterAssetContracts,
 		}
 		// The Blend pricing floor: the pool's folded config must name an oracle
 		// and that oracle must be adapter-owned (statically curated via
