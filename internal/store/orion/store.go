@@ -134,6 +134,11 @@ func (s *Store) PersistLedger(
 		if err := insertReserveSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.Reserves); err != nil {
 			return err
 		}
+		// blend_reserve_emission_snapshots is the sole gold write for per-reserve-side
+		// emission config; current state is blend_reserve_emission_snapshots_current.
+		if err := insertReserveEmissionSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.ReserveEmissions); err != nil {
+			return err
+		}
 		if err := insertActivities(ctx, tx, write.Protocol, write.Output.Activities); err != nil {
 			return err
 		}
@@ -220,6 +225,17 @@ var snapshotSweeps = []entitySweep{
 		},
 	},
 	{
+		table:        "blend_reserve_emission_snapshots",
+		identityCols: "protocol, contract, asset_id, side",
+		keys: func(w AdapterLedgerWrite) []string {
+			out := make([]string, 0, len(w.Output.ReserveEmissions))
+			for _, e := range w.Output.ReserveEmissions {
+				out = append(out, reserveEmissionSnapshotKey(w.Protocol, e))
+			}
+			return out
+		},
+	},
+	{
 		table:        "position_summary_snapshots",
 		identityCols: "address, protocol",
 		keys: func(w AdapterLedgerWrite) []string {
@@ -277,6 +293,10 @@ func positionSnapshotKey(protocol string, p bindings.Position) string {
 
 func reserveSnapshotKey(protocol string, r bindings.Reserve) string {
 	return strings.Join([]string{protocol, r.ContractID, r.AssetID}, "\x1f")
+}
+
+func reserveEmissionSnapshotKey(protocol string, e bindings.ReserveEmission) string {
+	return strings.Join([]string{protocol, e.ContractID, e.AssetID, e.Side}, "\x1f")
 }
 
 func positionSummarySnapshotKey(protocol string, s bindings.PositionSummary) string {
@@ -663,6 +683,61 @@ func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time
 			r.Utilization, r.SupplyAPY, r.BorrowAPY, r.SupplyCap, r.BorrowCap,
 			r.CFactor, r.LFactor, r.Metadata["b_rate"], r.Metadata["d_rate"], r.OracleContract,
 			mapJSON(reserveConfig), mapJSONAny(meta), r.LedgerSeq)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// insertReserveEmissionSnapshots is the emission twin of insertReserveSnapshots:
+// one row per (protocol, contract, asset_id, side) into the per-ledger
+// blend_reserve_emission_snapshots table, backing
+// blend_reserve_emission_snapshots_current. A side absent from the decoded
+// state (no on-chain EmisConfig for it) simply produces no row here — never a
+// fabricated eps=0 — since ReserveEmissions only carries sides that actually
+// have an active config (see the blend adapter's computeState).
+//
+// Change-only like its siblings: a side only gets a new row when its
+// eps/expiration/emission_apy differ from its latest snapshot at an earlier
+// ledger, so an unchanged emission config does not accumulate a redundant row
+// every ledger. emission_apy is "" today (no emitted-token price feed exists
+// yet) and lands as NULL, never a fabricated rate.
+func insertReserveEmissionSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, protocol string, emissions []bindings.ReserveEmission) error {
+	for _, e := range emissions {
+		meta := map[string]any{}
+		for k, v := range e.Metadata {
+			meta[k] = v
+		}
+		var expiration *time.Time
+		if !e.Expiration.IsZero() {
+			t := e.Expiration.UTC()
+			expiration = &t
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO blend_reserve_emission_snapshots (
+				observed_at, protocol, contract, asset_id, side, eps, expiration, emission_apy, metadata, ledger
+			)
+			SELECT
+				$1, $2, $3, $4, $5, NULLIF($6,'')::numeric, $7, NULLIF($8,'')::numeric, $9, $10
+			WHERE NOT EXISTS (
+				SELECT 1 FROM (
+					SELECT * FROM blend_reserve_emission_snapshots
+					WHERE protocol = $2 AND contract = $3 AND asset_id = $4 AND side = $5 AND ledger < $10
+					ORDER BY ledger DESC
+					LIMIT 1
+				) prev
+				WHERE prev.eps          IS NOT DISTINCT FROM NULLIF($6,'')::numeric
+				  AND prev.expiration   IS NOT DISTINCT FROM $7
+				  AND prev.emission_apy IS NOT DISTINCT FROM NULLIF($8,'')::numeric
+			)
+			ON CONFLICT (protocol, contract, asset_id, side, ledger) DO UPDATE SET
+				observed_at  = EXCLUDED.observed_at,
+				eps          = EXCLUDED.eps,
+				expiration   = EXCLUDED.expiration,
+				emission_apy = EXCLUDED.emission_apy,
+				metadata     = EXCLUDED.metadata
+		`, observedAt.UTC(), protocol, e.ContractID, e.AssetID, e.Side, e.EPSRaw, expiration, e.APY, mapJSONAny(meta), e.LedgerSeq)
 		if err != nil {
 			return err
 		}
