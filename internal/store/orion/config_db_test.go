@@ -63,7 +63,7 @@ func poolRec(ledger uint32, status string) bindings.ConfigRecord {
 }
 func reserveRec(ledger uint32) bindings.ConfigRecord {
 	return bindings.ConfigRecord{Kind: "blend.reserve", EntityKey: "CPOOL|CASSET", Ledger: ledger,
-		Payload: []byte(`{"pool_id":"CPOOL","asset_id":"CASSET","index":0,"decimals":7,"c_factor":"9000000","l_factor":"9500000","util_target":"7500000","max_util":"9500000","r_base":"100000","r_one":"400000","r_two":"2000000","r_three":"7500000","supply_cap":"0"}`)}
+		Payload: []byte(`{"pool_id":"CPOOL","asset_id":"CASSET","index":0,"decimals":7,"c_factor":"9000000","l_factor":"9500000","util_target":"7500000","max_util":"9500000","r_base":"100000","r_one":"400000","r_two":"2000000","r_three":"7500000","supply_cap":"0","reactivity":"20000","enabled":true}`)}
 }
 
 func persistConfig(t *testing.T, s *Store, ledger int64, recs ...bindings.ConfigRecord) {
@@ -135,14 +135,21 @@ func TestConfig_RoundTripAndAnalytics(t *testing.T) {
 	// (/1e7) is applied by the generated-column expression, so the raw 9000000 reads
 	// back as 0.9. Compare the numeric value (round to a fixed scale) rather than the
 	// full-precision text.
-	var cFactor, takeRate string
+	var cFactor, takeRate, reactivity string
 	var decimals, assetCount, reserveIndex int
 	var status, poolID string
-	if err := store.pool.QueryRow(ctx, `SELECT round(c_factor, 4)::text, reserve_index, pool_id FROM blend_reserve_config WHERE entity_key='CPOOL|CASSET'`).Scan(&cFactor, &reserveIndex, &poolID); err != nil {
+	var enabled bool
+	if err := store.pool.QueryRow(ctx, `SELECT round(c_factor, 4)::text, reserve_index, pool_id, round(reactivity, 4)::text, enabled FROM blend_reserve_config WHERE entity_key='CPOOL|CASSET'`).Scan(&cFactor, &reserveIndex, &poolID, &reactivity, &enabled); err != nil {
 		t.Fatalf("query reserve generated cols: %v", err)
 	}
 	if cFactor != "0.9000" || reserveIndex != 0 || poolID != "CPOOL" {
 		t.Fatalf("reserve generated cols wrong: c_factor=%s index=%d pool_id=%s", cFactor, reserveIndex, poolID)
+	}
+	// reactivity (relay#27): the IR-curve reactivity constant, factor-scaled like
+	// c_factor. enabled: the per-reserve "can act right now" flag — the concrete
+	// field this issue exists to surface.
+	if reactivity != "0.0020" || !enabled {
+		t.Fatalf("reserve config gap-audit cols wrong: reactivity=%s enabled=%v", reactivity, enabled)
 	}
 	if err := store.pool.QueryRow(ctx, `SELECT status, round(backstop_take_rate, 4)::text FROM blend_pool_config WHERE entity_key='CPOOL'`).Scan(&status, &takeRate); err != nil {
 		t.Fatalf("query pool generated cols: %v", err)
