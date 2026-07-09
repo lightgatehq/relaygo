@@ -62,6 +62,15 @@ type RelayBlendConfig struct {
 	// owns, and a reserve's USD price now comes from the oracle's stored entries, so
 	// each pool's oracle has to be an owned contract for the price to reach decode.
 	OracleContracts []ContractRef `yaml:"oracle_contracts"`
+	// BackstopContracts lists the Blend backstop contracts the relay must fold.
+	// A pool's backstop pool/user balances (PoolBalance/UserBalance entries) live
+	// on the BACKSTOP contract's own contract_data, not the pool's — so, same as
+	// OracleContracts, an unowned backstop contract means those entries never
+	// reach decode and both the pool-level backstop total and per-user backstop
+	// positions stay empty. A pool's backstop address is read off its folded
+	// config (backstop_ref); this list is the static, up-front registration
+	// (mirrors OracleContracts, for the same ordering reasons).
+	BackstopContracts []ContractRef `yaml:"backstop_contracts"`
 	// Discovery wires event-based pool discovery into the live fold path.
 	Discovery RelayDiscoveryConfig `yaml:"discovery"`
 }
@@ -139,10 +148,11 @@ func ContractRefs(ids ...string) []ContractRef {
 }
 
 // MinDeployLedgerPin returns the smallest positive deploy_ledger_pin across the
-// pool and oracle contract refs, or 0 when none is pinned. This is the derived
-// bronze ingest floor: ingesting from this ledger captures each pinned contract's
-// deploy/bootstrap Sets in-window so the in-process fold (and the oracle
-// price-index carry) can mirror them forward instead of surfacing null prices.
+// pool, oracle, and backstop contract refs, or 0 when none is pinned. This is the
+// derived bronze ingest floor: ingesting from this ledger captures each pinned
+// contract's deploy/bootstrap Sets in-window so the in-process fold (and the
+// oracle price-index carry) can mirror them forward instead of surfacing null
+// prices.
 func (b RelayBlendConfig) MinDeployLedgerPin() int64 {
 	var min int64
 	consider := func(refs []ContractRef) {
@@ -154,6 +164,7 @@ func (b RelayBlendConfig) MinDeployLedgerPin() int64 {
 	}
 	consider(b.ContractIDs)
 	consider(b.OracleContracts)
+	consider(b.BackstopContracts)
 	return min
 }
 

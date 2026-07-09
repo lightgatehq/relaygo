@@ -151,6 +151,19 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 			}
 		}
 
+		// Mark each configured backstop contract as owned too. A pool's
+		// PoolBalance/UserBalance entries (the pool-level backstop total and
+		// per-user backstop positions) live on the BACKSTOP contract's own
+		// contract_data, not the pool's — so, same as oracles, an unowned
+		// backstop contract means the projector filters those entries out before
+		// decode and both stay empty forever. Static up-front registration for
+		// the same ordering reason as oracles above.
+		for _, backstopRef := range cfg.Blend.BackstopContracts {
+			if id := strings.TrimSpace(backstopRef.ID); id != "" {
+				adapter.RegisterContracts(id)
+			}
+		}
+
 		// Build the relay-owned projector around the injected adapter. The
 		// projector is the pure state core; it replaces the cross-process
 		// blend-state DB round-trip reader entirely — state is now folded
