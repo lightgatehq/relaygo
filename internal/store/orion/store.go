@@ -624,7 +624,7 @@ func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time
 			meta[k] = v
 		}
 		reserveConfig := map[string]string{}
-		for _, key := range []string{"util_target", "max_util", "r_base", "r_one", "r_two", "r_three", "rate_modifier"} {
+		for _, key := range []string{"util_target", "max_util", "r_base", "r_one", "r_two", "r_three", "rate_modifier", "reactivity", "enabled"} {
 			if value := r.Metadata[key]; value != "" {
 				reserveConfig[key] = value
 			}

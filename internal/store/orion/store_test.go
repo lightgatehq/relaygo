@@ -2,6 +2,7 @@ package orion
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"sort"
@@ -186,6 +187,58 @@ func TestPersistLedgerAppendsReserveEmissionSnapshot(t *testing.T) {
 	}
 	if emissionAPY != nil {
 		t.Fatalf("expected emission_apy NULL (no price feed), got %v", *emissionAPY)
+	}
+}
+
+// TestPersistLedgerReserveSnapshotCarriesEnabledAndReactivity is the relay#27
+// gold-surfacing regression: the reserve's per-reserve enabled flag and
+// reactivity constant (carried on Reserve.Metadata by the adapter since
+// lidapters v0.5.3) must land in blend_reserve_snapshots.reserve_config, the
+// column the API actually reads — not just the adapter's own config-record path.
+func TestPersistLedgerReserveSnapshotCarriesEnabledAndReactivity(t *testing.T) {
+	pool := newTestPool(t)
+	store := New(pool)
+	ctx := context.Background()
+
+	const ledger = int64(62986600)
+	closeTime := time.Unix(1_700_000_100, 0).UTC()
+	write := AdapterLedgerWrite{
+		AdapterID: "blend",
+		Protocol:  "blend",
+		Output: &bindings.TransformOutput{
+			Reserves: []bindings.Reserve{{
+				Protocol:      "blend",
+				ContractID:    "CPOOL",
+				AssetID:       "CASSET",
+				TotalSupplied: "1000",
+				TotalBorrowed: "250",
+				LedgerSeq:     ledger,
+				Metadata:      map[string]string{"b_rate": "1.05", "d_rate": "1.10", "enabled": "true", "reactivity": "0.002"},
+			}},
+		},
+	}
+
+	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", ledger, closeTime, []AdapterLedgerWrite{write}, nil, nil); err != nil {
+		t.Fatalf("persist ledger: %v", err)
+	}
+
+	var reserveConfig []byte
+	err := pool.QueryRow(ctx, `
+		SELECT reserve_config FROM blend_reserve_snapshots
+		WHERE protocol = 'blend' AND contract = 'CPOOL' AND asset_id = 'CASSET' AND ledger = $1
+	`, ledger).Scan(&reserveConfig)
+	if err != nil {
+		t.Fatalf("query blend_reserve_snapshots: %v", err)
+	}
+	var decoded map[string]string
+	if err := json.Unmarshal(reserveConfig, &decoded); err != nil {
+		t.Fatalf("unmarshal reserve_config: %v", err)
+	}
+	if decoded["enabled"] != "true" {
+		t.Fatalf("expected reserve_config.enabled=true, got %q (full: %s)", decoded["enabled"], reserveConfig)
+	}
+	if decoded["reactivity"] != "0.002" {
+		t.Fatalf("expected reserve_config.reactivity=0.002, got %q (full: %s)", decoded["reactivity"], reserveConfig)
 	}
 }
 
