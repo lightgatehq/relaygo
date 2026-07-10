@@ -601,6 +601,12 @@ func (s *Service) processBundle(ctx context.Context, bundle *db.RawLedgerBundle)
 		h.LatestLedger = bundle.LedgerSeq
 		h.LastUpdatedAt = time.Now().UTC()
 	})
+
+	// The silver dump fires after this ledger is fully folded AND persisted, so
+	// the file always corresponds to a gold-committed cursor position.
+	if err := s.maybeDumpSilverSnapshot(bundle.LedgerSeq); err != nil {
+		return err
+	}
 	return nil
 }
 
