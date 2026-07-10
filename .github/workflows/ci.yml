@@ -43,11 +43,11 @@ jobs:
           go-version-file: go.mod
           cache: true
       - run: go vet ./...
-      - uses: golangci/golangci-lint-action@v6
+      - uses: golangci/golangci-lint-action@v8
         # advisory until the lint backlog is triaged (repo has no prior lint history)
         continue-on-error: true
         with:
-          version: v1.63.4
+          version: v2.12.2
 
   tidy:
     name: go mod tidy
