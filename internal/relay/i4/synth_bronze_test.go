@@ -59,7 +59,7 @@ func TestSynthBronzeRoundTrip(t *testing.T) {
 		t.Fatalf("close meta ledger seq = %d, want %d", got, bronze.LedgerSeq)
 	}
 
-	changes, err := relaystate.ExtractContractDataChanges(networkPassphrase(), bronze.RawMeta)
+	changes, _, err := relaystate.ExtractContractDataChanges(networkPassphrase(), bronze.RawMeta)
 	if err != nil {
 		t.Fatalf("extract contract_data changes: %v", err)
 	}

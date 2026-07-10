@@ -47,7 +47,7 @@ func (p *Projector) Project(prior *bindings.LedgerState, rawMeta []byte, ledgerS
 // relay host then PERSISTS them — no I/O happens here, so the fold stays run-twice
 // byte-identical. Adapters that do not implement ConfigStateful yield no records.
 func (p *Projector) ProjectWithConfig(prior *bindings.LedgerState, rawMeta []byte, ledgerSeq int64) (*bindings.LedgerState, []bindings.ConfigRecord, error) {
-	changes, err := ExtractContractDataChanges(p.networkPassphrase, rawMeta)
+	changes, closeTime, err := ExtractContractDataChanges(p.networkPassphrase, rawMeta)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -59,7 +59,18 @@ func (p *Projector) ProjectWithConfig(prior *bindings.LedgerState, rawMeta []byt
 		}
 	}
 
-	next, err := p.adapter.DecodeState(prior, owned, ledgerSeq)
+	// Prefer the close-time-aware decode when the adapter offers it. The close
+	// time is decoded from the same raw meta as the changes (fold input, not a
+	// clock), so the pure-reducer / run-twice property is intact; it is what
+	// lets a time-dependent decode — the mainnet oracle-aggregators' MaxAge
+	// staleness window — age a silent price feed out instead of serving its
+	// last price forever.
+	var next *bindings.LedgerState
+	if decoder, ok := p.adapter.(bindings.CloseTimeStateDecoder); ok {
+		next, err = decoder.DecodeStateAt(prior, owned, ledgerSeq, closeTime)
+	} else {
+		next, err = p.adapter.DecodeState(prior, owned, ledgerSeq)
+	}
 	if err != nil {
 		return nil, nil, err
 	}

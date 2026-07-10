@@ -151,6 +151,18 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 			}
 		}
 
+		// Register each configured Reflector price feed. On mainnet the pools'
+		// oracles (above) are aggregator VIEW contracts that never write a price;
+		// the on-ledger writes live in the feed contracts, decoded on a dedicated
+		// Reflector path in the adapter (round entries + the feed instance's asset
+		// list). Static up-front registration for the same ordering reason as
+		// oracles: a feed's round can land in the fold's very first ledger.
+		for _, feedRef := range cfg.Blend.PriceFeeds {
+			if id := strings.TrimSpace(feedRef.ID); id != "" {
+				adapter.RegisterPriceFeeds(id)
+			}
+		}
+
 		// Mark each configured backstop contract as owned too. A pool's
 		// PoolBalance/UserBalance entries (the pool-level backstop total and
 		// per-user backstop positions) live on the BACKSTOP contract's own
