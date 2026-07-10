@@ -9,10 +9,9 @@ import (
 	"sort"
 	"time"
 
-	"github.com/ThreeDotsLabs/watermill"
-	wmnats "github.com/ThreeDotsLabs/watermill-nats/v2/pkg/nats"
 	"github.com/daccred/lidapters/bindings"
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 	"github.com/orion/lightgate-relay/internal/config"
 	"github.com/orion/lightgate-relay/internal/db"
 	"github.com/orion/lightgate-relay/internal/observability"
@@ -201,62 +200,85 @@ func (s *Service) runLive(ctx context.Context) error {
 	s.refreshCoverage(ctx, currentCursor)
 	go s.watchCoverage(ctx, 1)
 
-	sub, err := wmnats.NewSubscriber(wmnats.SubscriberConfig{
-		URL:              s.Config.Queue.NATS.URL,
-		QueueGroupPrefix: s.Config.Queue.QueueGroupPrefix,
-		SubscribersCount: s.Config.Queue.Subscribers,
-		CloseTimeout:     s.Config.Queue.CloseTimeout,
-		AckWaitTimeout:   s.Config.Queue.AckWait,
-		SubscribeTimeout: 10 * time.Second,
-		JetStream: wmnats.JetStreamConfig{
-			DurablePrefix: s.Config.Queue.DurablePrefix,
-		},
-	}, watermill.NewStdLogger(false, false))
+	conn, err := nats.Connect(s.Config.Queue.NATS.URL)
 	if err != nil {
-		return fmt.Errorf("create relay subscriber: %w", err)
+		return fmt.Errorf("connect relay nats subscriber: %w", err)
 	}
-	defer sub.Close()
+	defer conn.Close()
+
+	js, err := conn.JetStream()
+	if err != nil {
+		return fmt.Errorf("open relay jetstream context: %w", err)
+	}
 
 	ledgerSubject := outbox.NATSSubject(s.Config.Queue.NATS.SubjectPrefix, outbox.SubjectLedgerClosed)
-	ch, err := sub.Subscribe(ctx, ledgerSubject)
+	msgCh := make(chan *nats.Msg, 4096)
+	subscribeOpts := []nats.SubOpt{
+		nats.ManualAck(),
+		nats.AckWait(s.Config.Queue.AckWait),
+	}
+	if stream := s.Config.Queue.NATS.Stream; stream != "" {
+		subscribeOpts = append(subscribeOpts, nats.BindStream(stream))
+	}
+	if durable := s.Config.Queue.DurablePrefix; durable != "" {
+		subscribeOpts = append(subscribeOpts, nats.Durable(durable))
+	}
+	sub, err := js.ChanQueueSubscribe(ledgerSubject, s.Config.Queue.QueueGroupPrefix, msgCh, subscribeOpts...)
 	if err != nil {
 		return fmt.Errorf("subscribe ledger topic: %w", err)
 	}
+	defer func() {
+		if err := sub.Unsubscribe(); err != nil {
+			s.Logger.Warn("unsubscribe relay live subscription", "error", err)
+		}
+	}()
 
 	s.Logger.Info("relay live mode started", "subject", ledgerSubject)
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case msg, ok := <-ch:
+		case msg, ok := <-msgCh:
 			if !ok {
 				return nil
 			}
 			var env outbox.Envelope
-			if err := json.Unmarshal(msg.Payload, &env); err != nil {
+			if err := json.Unmarshal(msg.Data, &env); err != nil {
 				s.Metrics.QueueConsumeError.Inc()
 				s.Logger.Error("decode live message", "error", err)
-				msg.Nack()
+				if err := msg.Nak(); err != nil {
+					s.Logger.Warn("nack malformed live message", "error", err)
+				}
 				continue
 			}
 			if env.LedgerSeq <= currentCursor {
-				msg.Ack()
+				if err := msg.Ack(); err != nil {
+					s.Logger.Warn("ack skipped live message", "ledger", env.LedgerSeq, "error", err)
+				}
 				continue
 			}
 			bundle, err := s.Repo.GetRawLedgerBundle(ctx, env.LedgerSeq)
 			if err != nil {
 				s.Metrics.QueueConsumeError.Inc()
 				s.Logger.Error("fetch raw ledger bundle", "ledger", env.LedgerSeq, "error", err)
-				msg.Nack()
+				if err := msg.Nak(); err != nil {
+					s.Logger.Warn("nack live message after fetch failure", "ledger", env.LedgerSeq, "error", err)
+				}
 				continue
 			}
 			if err := s.processBundle(ctx, bundle); err != nil {
 				s.Metrics.QueueConsumeError.Inc()
 				s.Logger.Error("process live bundle", "ledger", env.LedgerSeq, "error", err)
-				msg.Nack()
+				if err := msg.Nak(); err != nil {
+					s.Logger.Warn("nack live message after process failure", "ledger", env.LedgerSeq, "error", err)
+				}
 				continue
 			}
-			msg.Ack()
+			if err := msg.Ack(); err != nil {
+				s.Metrics.QueueConsumeError.Inc()
+				s.Logger.Error("ack live message", "ledger", env.LedgerSeq, "error", err)
+				continue
+			}
 			currentCursor = env.LedgerSeq
 			s.refreshCoverage(ctx, currentCursor)
 		}

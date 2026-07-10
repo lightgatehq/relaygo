@@ -265,9 +265,6 @@ func applyRelayDefaults(cfg *RelayConfig) {
 	if cfg.Registry.Blend.StateSource == "" {
 		cfg.Registry.Blend.StateSource = "db"
 	}
-	if cfg.Registry.Blend.StateSource == "db" && cfg.Registry.Blend.StateSyncPipeline == "" {
-		cfg.Registry.Blend.StateSyncPipeline = "lightgate-blend-state-sync"
-	}
 	if cfg.Registry.Blend.StateCacheTTL == 0 {
 		cfg.Registry.Blend.StateCacheTTL = 60 * time.Second
 	}
