@@ -16,8 +16,6 @@ cloud.google.com/go/pubsub v1.38.0/go.mod h1:IPMJSWSus/cu57UyR01Jqa/bNOQA+XnPF6Z
 cloud.google.com/go/storage v1.42.0 h1:4QtGpplCVt1wz6g5o1ifXd656P5z+yNgzdw1tVfp0cU=
 cloud.google.com/go/storage v1.42.0/go.mod h1:HjMXRFq65pGKFn6hxj6x3HCyR41uSB72Z0SO/Vn6JFQ=
 github.com/BurntSushi/toml v0.3.1/go.mod h1:xHWCNGjB5oqiDr8zfno3MHue2Ht5sIBksp03qcyfWMU=
-github.com/BurntSushi/toml v1.6.0 h1:dRaEfpa2VI55EwlIW72hMRHdWouJeRF7TPYhI+AUQjk=
-github.com/BurntSushi/toml v1.6.0/go.mod h1:ukJfTF/6rtPPRCnwkur4qwRxa8vTRFBF0uk2lLoLwho=
 github.com/Microsoft/go-winio v0.6.1 h1:9/kr64B9VUZrLm5YYwbGtUJnMgqWVOdUAXu6Migciow=
 github.com/Microsoft/go-winio v0.6.1/go.mod h1:LRdKpFKfdobln8UmuiYcKPot9D2v6svN5+sAH+4kjUM=
 github.com/ThreeDotsLabs/watermill v1.5.2 h1:0ES33Eq1jEsP/pWvtE4n8bE0bs+9Jq7boT7wGBCVY6Q=
@@ -81,12 +79,8 @@ github.com/creachadair/jrpc2 v1.2.0 h1:SXr0OgnwM0X18P+HccJP0uT3KGSDk/BCSRlJBvE2b
 github.com/creachadair/jrpc2 v1.2.0/go.mod h1:66uKSdr6tR5ZeNvkIjDSbbVUtOv0UhjS/vcd8ECP7Iw=
 github.com/creachadair/mds v0.13.4 h1:RgU0MhiVqkzp6/xtNWhK6Pw7tDeaVuGFtA0UA2RBYvY=
 github.com/creachadair/mds v0.13.4/go.mod h1:4vrFYUzTXMJpMBU+OA292I6IUxKWCCfZkgXg+/kBZMo=
-github.com/daccred/lidapters v0.4.2 h1:ZzPKvGmOYME9o6wjFX82D/wnXOHAvYUtCHf+Ty0xDEU=
-github.com/daccred/lidapters v0.4.2/go.mod h1:bmhrnPKeBJDYuFf7vLRFp3vN+TnWd2pdqIfvTcfrv+s=
-github.com/daccred/lidapters v0.5.4 h1:cB1gflICeGMmppql56VbseRN0oYERn25pUKpvYYNRto=
-github.com/daccred/lidapters v0.5.4/go.mod h1:bmhrnPKeBJDYuFf7vLRFp3vN+TnWd2pdqIfvTcfrv+s=
-github.com/daccred/lidapters v0.5.5-0.20260710163959-c4169de74d66 h1:fNDfB7KbRhdDzEAwxOW3Csdnvmq9WItXaV32VLzBShY=
-github.com/daccred/lidapters v0.5.5-0.20260710163959-c4169de74d66/go.mod h1:bmhrnPKeBJDYuFf7vLRFp3vN+TnWd2pdqIfvTcfrv+s=
+github.com/daccred/lidapters v0.6.0 h1:LQpbjRxE7KcR3xktYLMlDzmebsZar06B812aOHvreT8=
+github.com/daccred/lidapters v0.6.0/go.mod h1:bmhrnPKeBJDYuFf7vLRFp3vN+TnWd2pdqIfvTcfrv+s=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc h1:U9qPSI2PIWSS1VwoXQT9A3Wy9MM3WgvqSxFWenqJduM=
