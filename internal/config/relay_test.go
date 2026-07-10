@@ -30,8 +30,8 @@ storage:
 	if cfg.Registry.Blend.StateSource != "db" {
 		t.Fatalf("expected default blend state source db, got %q", cfg.Registry.Blend.StateSource)
 	}
-	if cfg.Registry.Blend.StateSyncPipeline != "lightgate-blend-state-sync" {
-		t.Fatalf("expected default blend state sync pipeline, got %q", cfg.Registry.Blend.StateSyncPipeline)
+	if cfg.Registry.Blend.StateSyncPipeline != "" {
+		t.Fatalf("expected no default blend state sync pipeline, got %q", cfg.Registry.Blend.StateSyncPipeline)
 	}
 	if cfg.Registry.Blend.DiscoveryRefreshInterval != 30*time.Second {
 		t.Fatalf("expected default discovery refresh interval 30s, got %s", cfg.Registry.Blend.DiscoveryRefreshInterval)

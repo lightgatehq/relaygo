@@ -19,10 +19,23 @@ import (
 // The two frozen inputs the synthetic bronze is assembled from. Paths are
 // relative to this package directory.
 const (
-	oracleLayoutPath = "../../../../lidapters/blend/testdata/oracle_stored_layout.json"
 	groundTruthPath  = "../../../testdata/testnet_ground_truth.json"
 	syntheticOutPath = "testdata/bronze_synthetic_v2.json"
 )
+
+var oracleLayoutPath = firstExistingPath(
+	"../../../../lightgate-adapters/blend/testdata/oracle_stored_layout.json",
+	"../../../../lidapters/blend/testdata/oracle_stored_layout.json",
+)
+
+func firstExistingPath(paths ...string) string {
+	for _, path := range paths {
+		if _, err := os.Stat(path); err == nil {
+			return path
+		}
+	}
+	return paths[0]
+}
 
 // jasonAddress is the cross-asset wallet (XLM collateral, USDC borrow) whose
 // folded health factor is the primary gate for this fixture.

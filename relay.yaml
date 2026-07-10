@@ -1,4 +1,4 @@
-mode: replay
+mode: live
 pipeline: lightgate-relay
 
 replay:
@@ -29,19 +29,17 @@ queue:
 
 cursor:
   name: relay_blend
-  kind: event_backfill
+  kind: event_tail
 
 registry:
   blend:
     enabled: true
     adapter_id: blend
     protocol_id: blend
-    # Ledger-pinned state (D-06): read Blend pool/reserve/oracle state from the
-    # mirror-forward built off the backfilled raw_ledgers.raw_meta by
-    # lightgate-blend-state-sync (bootstrap-at-window-start + mirror-forward), NOT
-    # current-state Soroban RPC. This is the canonical "db" state source.
+    # Ledger-pinned state (D-06): fold Blend pool/reserve/oracle state in-process
+    # from bronze raw_ledgers.raw_meta, NOT current-state Soroban RPC. This is the
+    # canonical "db" state source.
     state_source: db
-    state_sync_pipeline: lightgate-blend-state-sync
     state_cache_ttl: 60s
     # The mainnet pools are real V2 contracts whose WASM hash comes from the
     # contract instance in the meta; allow unknown V2 so a hash not in the list

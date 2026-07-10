@@ -55,6 +55,9 @@ func RenderConfigDDL(schemas []bindings.ConfigTableSchema) string {
 		}
 		b.WriteString(",\n    PRIMARY KEY (entity_key, ledger)\n")
 		b.WriteString(");\n")
+		for _, col := range schema.Generated {
+			fmt.Fprintf(&b, "ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s GENERATED ALWAYS AS (%s) STORED;\n", schema.Table, col.Name, col.SQLType, col.Expr)
+		}
 		fmt.Fprintf(&b, "CREATE INDEX IF NOT EXISTS %s_reload ON %s (entity_key, ledger DESC);\n", schema.Table, schema.Table)
 		for _, idx := range schema.Indexes {
 			fmt.Fprintf(&b, "CREATE INDEX IF NOT EXISTS %s ON %s (%s);\n", idx.Name, schema.Table, strings.Join(idx.Columns, ", "))
