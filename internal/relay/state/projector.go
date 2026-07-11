@@ -1,6 +1,8 @@
 package state
 
 import (
+	"time"
+
 	"github.com/daccred/lidapters/bindings"
 )
 
@@ -51,7 +53,19 @@ func (p *Projector) ProjectWithConfig(prior *bindings.LedgerState, rawMeta []byt
 	if err != nil {
 		return nil, nil, err
 	}
+	return p.ProjectExtractedWithConfig(prior, changes, closeTime, ledgerSeq)
+}
 
+// ProjectExtractedWithConfig is ProjectWithConfig with the extraction already
+// done — the seam decode-ahead replay feeds. The split line is deliberate: the
+// extraction above (LCM unmarshal + change/TTL/eviction fold) is stateless and
+// safe to run concurrently ahead of the fold cursor, but the OwnsContract
+// filter below is NOT — discovery registers ownership mid-fold, so filtering
+// at decode time could drop a pool's changes in the window between its factory
+// deploy and its ledger being folded. Everything from the filter down stays on
+// the single fold thread.
+func (p *Projector) ProjectExtractedWithConfig(prior *bindings.LedgerState, changes []bindings.ContractDataChange, closeTime time.Time, ledgerSeq int64) (*bindings.LedgerState, []bindings.ConfigRecord, error) {
+	var err error
 	owned := make([]bindings.ContractDataChange, 0, len(changes))
 	for _, change := range changes {
 		if p.adapter.OwnsContract(change.ContractID) {
