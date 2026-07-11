@@ -62,6 +62,15 @@ type AdapterLedgerWrite struct {
 	StateBackstopCount      int
 }
 
+type FoldCheckpoint struct {
+	AdapterID         string
+	LedgerSeq         int64
+	StateVersion      int
+	ConfigFingerprint string
+	StateJSON         []byte
+	StateChecksum     string
+}
+
 func New(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
 }
@@ -105,6 +114,7 @@ type LedgerPersist struct {
 	Writes            []AdapterLedgerWrite
 	RoutingQuarantine []bindings.QuarantineEvent
 	ConfigRecords     []bindings.ConfigRecord
+	FoldCheckpoints   []FoldCheckpoint
 }
 
 func (s *Store) PersistLedger(
@@ -141,14 +151,55 @@ func (s *Store) PersistLedgers(
 	cursorLedger int64,
 	batch []LedgerPersist,
 ) error {
+	if cursorLedger <= 0 {
+		return fmt.Errorf("gold cursor ledger must be > 0")
+	}
+	if len(batch) > 1000 {
+		return fmt.Errorf("gold transaction contains %d ledgers; maximum is 1000", len(batch))
+	}
+	for i := range batch {
+		if batch[i].LedgerSeq <= 0 {
+			return fmt.Errorf("gold transaction ledger must be > 0")
+		}
+		if batch[i].LedgerSeq > cursorLedger {
+			return fmt.Errorf("gold transaction ledger %d is ahead of cursor %d", batch[i].LedgerSeq, cursorLedger)
+		}
+		if i > 0 && batch[i].LedgerSeq <= batch[i-1].LedgerSeq {
+			return fmt.Errorf("gold transaction is not ordered: got ledger %d after %d", batch[i].LedgerSeq, batch[i-1].LedgerSeq)
+		}
+	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
 
-	for _, lp := range batch {
-		if err := s.persistLedgerInTx(ctx, tx, lp); err != nil {
+	if s.writeMode == WriteReprojectWithSweep {
+		// The corrective reprojection path keeps the row-wise writers: its
+		// per-ledger orphan sweep is interleaved with per-ledger writes by
+		// design. It is the rare path, not the bulk one.
+		for _, lp := range batch {
+			if err := s.persistLedgerInTx(ctx, tx, cursorName, lp); err != nil {
+				return err
+			}
+		}
+	} else {
+		// Constructive default: the low-cardinality per-ledger writes (protocol,
+		// contract, asset and health upserts, config records, fold checkpoints)
+		// keep their order, while the seven high-volume tables are collected
+		// across the whole batch and flushed set-based — COPY into TEMP staging
+		// plus one INSERT ... SELECT per table (vector_persist.go). Same
+		// transaction, same atomic checkpoint+cursor+gold-write contract; the
+		// tables carry no cross-references, so deferring them within the
+		// transaction is unobservable at commit.
+		rows := &vectorRows{}
+		for _, lp := range batch {
+			if err := s.persistLedgerLightInTx(ctx, tx, cursorName, lp); err != nil {
+				return err
+			}
+			rows.collectLedger(lp)
+		}
+		if err := persistVectorized(ctx, tx, rows); err != nil {
 			return err
 		}
 	}
@@ -158,15 +209,54 @@ func (s *Store) PersistLedgers(
 	return tx.Commit(ctx)
 }
 
+// persistLedgerLightInTx is persistLedgerInTx minus the seven high-volume
+// tables the vectorized path flushes set-based for the whole batch — exactly
+// the per-adapter/per-key writes whose relative order matters.
+func (s *Store) persistLedgerLightInTx(ctx context.Context, tx pgx.Tx, cursorName string, lp LedgerPersist) error {
+	ledgerSeq := lp.LedgerSeq
+	for _, checkpoint := range lp.FoldCheckpoints {
+		if checkpoint.LedgerSeq != ledgerSeq {
+			return fmt.Errorf("fold checkpoint ledger %d does not match gold ledger %d", checkpoint.LedgerSeq, ledgerSeq)
+		}
+	}
+	for _, write := range lp.Writes {
+		if write.Output == nil {
+			continue
+		}
+		if err := upsertProtocol(ctx, tx, write); err != nil {
+			return err
+		}
+		if err := upsertContracts(ctx, tx, write.Output.Contracts); err != nil {
+			return err
+		}
+		if err := upsertAssets(ctx, tx, write.Protocol, write.Output.Reserves); err != nil {
+			return err
+		}
+		status, errText := adapterHealthForWrite(write)
+		if err := upsertAdapterHealth(ctx, tx, write.AdapterID, status, write.ContractsTracked, write.Version, ledgerSeq, errText); err != nil {
+			return err
+		}
+	}
+	if err := s.putConfig(ctx, tx, lp.ConfigRecords); err != nil {
+		return err
+	}
+	return putFoldCheckpoints(ctx, tx, cursorName, lp.FoldCheckpoints)
+}
+
 // persistLedgerInTx applies one ledger's gold writes inside the caller's
 // transaction — the shared body of the per-ledger and batched commit paths, so
 // batching cannot drift from the single-ledger semantics.
-func (s *Store) persistLedgerInTx(ctx context.Context, tx pgx.Tx, lp LedgerPersist) error {
+func (s *Store) persistLedgerInTx(ctx context.Context, tx pgx.Tx, cursorName string, lp LedgerPersist) error {
 	ledgerSeq := lp.LedgerSeq
 	closeTime := lp.CloseTime
 	writes := lp.Writes
 	routingQuarantine := lp.RoutingQuarantine
 	configRecords := lp.ConfigRecords
+	for _, checkpoint := range lp.FoldCheckpoints {
+		if checkpoint.LedgerSeq != ledgerSeq {
+			return fmt.Errorf("fold checkpoint ledger %d does not match gold ledger %d", checkpoint.LedgerSeq, ledgerSeq)
+		}
+	}
 
 	for _, write := range writes {
 		if write.Output == nil {
@@ -237,6 +327,9 @@ func (s *Store) persistLedgerInTx(ctx context.Context, tx pgx.Tx, lp LedgerPersi
 	// its cursor advance commit atomically — a restart can never read a cursor ahead
 	// of the config that was live at it.
 	if err := s.putConfig(ctx, tx, configRecords); err != nil {
+		return err
+	}
+	if err := putFoldCheckpoints(ctx, tx, cursorName, lp.FoldCheckpoints); err != nil {
 		return err
 	}
 	return nil

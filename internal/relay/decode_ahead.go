@@ -45,6 +45,7 @@ import (
 
 	"github.com/orion/lightgate-relay/internal/db"
 	"github.com/orion/lightgate-relay/internal/relay/state"
+	"github.com/stellar/go-stellar-sdk/xdr"
 )
 
 // defaultDecodeLookahead is the backpressure window when decode_workers is set
@@ -71,11 +72,22 @@ func (s *Service) decodeAhead(bundle *db.RawLedgerBundle) (*predecodedLedger, er
 	if len(bundle.RawMeta) == 0 {
 		return &predecodedLedger{}, nil
 	}
-	changes, closeTime, err := state.ExtractContractDataChanges(s.Config.NetworkPassphrase, bundle.RawMeta)
+	var meta xdr.LedgerCloseMeta
+	if err := xdr.SafeUnmarshal(bundle.RawMeta, &meta); err != nil {
+		return nil, fmt.Errorf("decode LedgerCloseMeta: %w", err)
+	}
+	if s.usesRawMetaEvents() {
+		events, err := rawContractEventsFromLedgerCloseMeta(meta)
+		if err != nil {
+			return nil, fmt.Errorf("extract contract events: %w", err)
+		}
+		bundle.ContractEvents = events
+	}
+	changes, closeTime, err := state.ExtractContractDataChangesFromLedgerCloseMeta(s.Config.NetworkPassphrase, meta)
 	if err != nil {
 		return nil, fmt.Errorf("extract contract data: %w", err)
 	}
-	discovered, err := s.scanDiscoveries(bundle)
+	discovered, err := s.scanDiscoveriesFromMeta(bundle.LedgerSeq, meta)
 	if err != nil {
 		return nil, err
 	}
@@ -126,10 +138,7 @@ func (s *Service) runReplayDecodeAhead(ctx context.Context, startLedger, endLedg
 		defer close(futures)
 		current := startLedger
 		for current <= endLedger {
-			bundles, err := s.Repo.ListRawLedgerBundlesWithOptions(pctx, current, endLedger, s.Config.Replay.BatchSize, db.RawLedgerBundleOptions{
-				IncludeTransactions: s.Config.Replay.IncludeTransactions,
-				IncludeOperations:   s.Config.Replay.IncludeOperations,
-			})
+			bundles, err := s.readContiguousBatch(pctx, current, endLedger, s.Config.Replay.WaitForBronze)
 			if err != nil {
 				fetchErr <- err
 				return

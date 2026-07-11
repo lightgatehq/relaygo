@@ -28,7 +28,10 @@ CREATE OR REPLACE VIEW blend_oracle_asset AS
 SELECT entity_key AS oracle_id, ledger, removed,
        (asset->>'asset_id') AS asset_id,
        NULLIF(asset->>'index','')::int AS asset_index
-FROM blend_oracle_config, jsonb_array_elements(payload->'assets') AS asset;
+FROM blend_oracle_config
+CROSS JOIN LATERAL jsonb_array_elements(
+  CASE WHEN jsonb_typeof(payload->'assets')='array' THEN payload->'assets' ELSE '[]'::jsonb END
+) AS asset;
 
 CREATE TABLE IF NOT EXISTS blend_oracle_price (
     entity_key TEXT NOT NULL,

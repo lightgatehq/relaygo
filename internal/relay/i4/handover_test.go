@@ -21,7 +21,8 @@ import (
 // replacement (spin up a new relay, retire the old, everything computationally
 // identical).
 //
-// The window (4 sparse ledgers, K mid-window so state carry crosses the handover):
+// The window is contiguous, with four state-bearing ledgers and no-op ledgers
+// between them. K is mid-window so every state class crosses the handover:
 //
 //	floor      — the committed synthetic floor: oracle instance (asset->index
 //	             map, decimals) + oracle PRICES + pool Config/ResList/ResConfig
@@ -100,32 +101,52 @@ func buildHandoverBronze(t *testing.T) handoverWindow {
 	perturbed := scaleGroundTruthTokens(t, gt, 2)
 	perturbedMeta := buildActivityLedger(t, layout, perturbed, assetIndex, perturbedSeq, false)
 
-	mkLedger := func(seq int64, rawMeta []byte) BronzeLedger {
-		return BronzeLedger{
+	mkLedger := func(seq int64, rawMeta []byte, withEvent bool) BronzeLedger {
+		ledger := BronzeLedger{
 			LedgerSeq:  seq,
 			LedgerHash: fmt.Sprintf("i4-handover-%d", seq),
 			CloseTime:  time.Unix(1_700_000_000+seq, 0).UTC(),
 			RawMetaB64: base64.StdEncoding.EncodeToString(rawMeta),
-			Events: []BronzeEvent{{
+		}
+		if withEvent {
+			ledger.Events = []BronzeEvent{{
 				TxHash:     fmt.Sprintf("i4-handover-evt-%d", seq),
 				EventIndex: 0,
 				ContractID: floorBronze.PoolContract,
 				Topic:      "i4_synthetic",
 				Raw:        []byte("i4-handover"),
-			}},
+			}}
 		}
+		return ledger
 	}
 
-	floorLedger := mkLedger(floor, floorBronze.RawMeta)
+	floorLedger := mkLedger(floor, floorBronze.RawMeta, true)
 	floorLedger.CloseTime = time.Unix(floorBronze.CloseTimeUnix, 0).UTC()
+	special := map[int64]BronzeLedger{
+		floor:        floorLedger,
+		activitySeq:  mkLedger(activitySeq, activityMeta, true),
+		evictionSeq:  mkLedger(evictionSeq, evictionMeta, true),
+		perturbedSeq: mkLedger(perturbedSeq, perturbedMeta, true),
+	}
+	bronze := make([]BronzeLedger, 0, perturbedSeq-floor+1)
+	for seq := floor; seq <= perturbedSeq; seq++ {
+		if ledger, ok := special[seq]; ok {
+			bronze = append(bronze, ledger)
+			continue
+		}
+		meta, err := wrapInCloseMeta(nil, seq, 1_700_000_000+seq)
+		if err != nil {
+			t.Fatalf("build no-op close meta %d: %v", seq, err)
+		}
+		raw, err := meta.MarshalBinary()
+		if err != nil {
+			t.Fatalf("marshal no-op close meta %d: %v", seq, err)
+		}
+		bronze = append(bronze, mkLedger(seq, raw, false))
+	}
 
 	return handoverWindow{
-		Bronze: []BronzeLedger{
-			floorLedger,
-			mkLedger(activitySeq, activityMeta),
-			mkLedger(evictionSeq, evictionMeta),
-			mkLedger(perturbedSeq, perturbedMeta),
-		},
+		Bronze:         bronze,
 		Floor:          floor,
 		K:              evictionSeq,
 		End:            perturbedSeq,
@@ -273,7 +294,7 @@ func scaleGroundTruthTokens(t *testing.T, gt *groundTruthFile, factor int64) *gr
 //	X (handover):  relay 1 folds [floor..K] and returns (retirement);
 //	               relay 2 — a FRESH instance, same config — is started with NO
 //	               start ledger, so it takes the REAL resume path (gold cursor
-//	               read + config-state reload) and folds (K..end].
+//	               read + complete fold-checkpoint restore) and folds (K..end].
 //
 // It asserts X ≡ Y with the harness comparator (counts + exact decimal sums +
 // content hashes per entity), plus two bite guards: post-K valued rows exist
@@ -297,6 +318,23 @@ func runHandoverScenario(ctx context.Context, t *testing.T, w handoverWindow, xD
 		ContractIDs: ownedIDs, StartLedger: w.Floor, EndLedger: w.K,
 	}); err != nil {
 		t.Fatalf("relay 1 [%d..%d]: %v", w.Floor, w.K, err)
+	}
+	var checkpointJSON []byte
+	if err := xPool.QueryRow(ctx, `
+		SELECT state_json
+		FROM relay_fold_checkpoints
+		WHERE cursor_name = 'relay_blend_i4' AND adapter_id = 'blend' AND ledger = $1
+	`, w.K).Scan(&checkpointJSON); err != nil {
+		t.Fatalf("read handover fold checkpoint at K=%d: %v", w.K, err)
+	}
+	var checkpointShape map[string]json.RawMessage
+	if err := json.Unmarshal(checkpointJSON, &checkpointShape); err != nil {
+		t.Fatalf("decode handover fold checkpoint: %v", err)
+	}
+	for _, field := range []string{"Pools", "Users", "Backstops", "PendingUserPositions", "Oracles", "PriceFeeds", "OracleAggregators", "Assets"} {
+		if _, ok := checkpointShape[field]; !ok {
+			t.Fatalf("handover fold checkpoint omitted complete-state field %s", field)
+		}
 	}
 	if err := runRelayReplay(ctx, replayRun{
 		DSN: xDSN, NetworkPassphrase: networkPassphrase(), CursorName: "relay_blend_i4",

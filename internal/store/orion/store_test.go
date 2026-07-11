@@ -56,8 +56,9 @@ func truncateGold(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	_, err := pool.Exec(context.Background(), `
 		TRUNCATE blend_reserve_snapshots, blend_reserve_emission_snapshots, blend_position_snapshots,
-			position_summary_snapshots, blend_activities, adapter_health, protocols, contracts, assets,
-			cursors, discovered_contracts`)
+			position_summary_snapshots, blend_activities, blend_backstop_snapshots,
+			adapter_quarantine_events, adapter_health, protocols, contracts, assets,
+			cursors, discovered_contracts, relay_fold_checkpoints`)
 	if err != nil {
 		t.Fatalf("truncate gold: %v", err)
 	}

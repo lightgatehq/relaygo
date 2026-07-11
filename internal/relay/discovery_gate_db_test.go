@@ -110,11 +110,6 @@ func TestAutoRatifyGatedOnPricingFloor(t *testing.T) {
 			t.Fatalf("new registry: %v", err)
 		}
 		registration, _ := registry.Get("blend")
-		// Stub the XDR decode: the deploy event content is proven elsewhere; this
-		// test exercises the lifecycle around it.
-		registration.DiscoverContracts = func([]byte) ([]DiscoveredContract, error) {
-			return []DiscoveredContract{{ContractID: poolID, Kind: "pool", FactoryID: factoryID, LedgerSeq: 500, TxHash: "tx"}}, nil
-		}
 		return &Service{Registry: registry, Store: orion.New(pool), Logger: slog.Default()}, registration
 	}
 
@@ -129,7 +124,9 @@ func TestAutoRatifyGatedOnPricingFloor(t *testing.T) {
 	}
 
 	// Ledger 500: deploy discovered pre-fold; config folds with an UNCURATED oracle.
-	if err := svc.discoverContracts(ctx, &db.RawLedgerBundle{LedgerSeq: 500, RawMeta: []byte{0x1}}); err != nil {
+	if err := svc.persistDiscoveredContracts(ctx, &db.RawLedgerBundle{LedgerSeq: 500}, map[string][]DiscoveredContract{
+		registration.AdapterID: {{ContractID: poolID, Kind: "pool", LedgerSeq: 500}},
+	}); err != nil {
 		t.Fatalf("discover: %v", err)
 	}
 	registration.priorState = &bindings.LedgerState{Pools: []contracts.PoolState{{ContractID: poolID, OracleContract: oracleID}}}

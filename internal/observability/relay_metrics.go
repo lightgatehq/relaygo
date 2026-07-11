@@ -10,6 +10,12 @@ type RelayMetrics struct {
 	MainnetLagLedgers   prometheus.Gauge
 	SpanGapLedgers      prometheus.Gauge
 	RawGapLedgers       prometheus.Gauge
+	PredecodeDuration   prometheus.Gauge
+	FoldDuration        prometheus.Gauge
+	GoldWriteDuration   prometheus.Gauge
+	PredecodeHistogram  prometheus.Histogram
+	FoldHistogram       prometheus.Histogram
+	GoldWriteHistogram  prometheus.Histogram
 	ProcessedLedgers    prometheus.Counter
 	BatchesProcessed    prometheus.Counter
 	AdapterFailures     *prometheus.CounterVec
@@ -47,6 +53,33 @@ func NewRelayMetrics(reg prometheus.Registerer) *RelayMetrics {
 			Name: "lightgate_relay_raw_gap_ledgers",
 			Help: "Missing ledgers in raw_ledgers up to the latest processed relay ledger",
 		}),
+		PredecodeDuration: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "lightgate_relay_predecode_duration_seconds",
+			Help: "Duration of the latest protocol-agnostic parallel predecode batch",
+		}),
+		FoldDuration: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "lightgate_relay_fold_duration_seconds",
+			Help: "Duration of the latest ordered state-fold batch",
+		}),
+		GoldWriteDuration: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "lightgate_relay_gold_write_duration_seconds",
+			Help: "Duration of the latest atomic gold write batch",
+		}),
+		PredecodeHistogram: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:    "lightgate_relay_predecode_duration_seconds_bucketed",
+			Help:    "Histogram of parallel predecode batch durations",
+			Buckets: prometheus.DefBuckets,
+		}),
+		FoldHistogram: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:    "lightgate_relay_fold_duration_seconds_bucketed",
+			Help:    "Histogram of ordered fold batch durations",
+			Buckets: prometheus.DefBuckets,
+		}),
+		GoldWriteHistogram: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:    "lightgate_relay_gold_write_duration_seconds_bucketed",
+			Help:    "Histogram of atomic gold write batch durations",
+			Buckets: prometheus.DefBuckets,
+		}),
 		ProcessedLedgers: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "lightgate_relay_processed_ledgers_total",
 			Help: "Total processed ledgers by relay",
@@ -76,6 +109,12 @@ func NewRelayMetrics(reg prometheus.Registerer) *RelayMetrics {
 		m.MainnetLagLedgers,
 		m.SpanGapLedgers,
 		m.RawGapLedgers,
+		m.PredecodeDuration,
+		m.FoldDuration,
+		m.GoldWriteDuration,
+		m.PredecodeHistogram,
+		m.FoldHistogram,
+		m.GoldWriteHistogram,
 		m.ProcessedLedgers,
 		m.BatchesProcessed,
 		m.AdapterFailures,

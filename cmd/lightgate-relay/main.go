@@ -73,6 +73,21 @@ func runRelay(args []string) {
 	}
 	defer gold.Close()
 
+	cursorLock, acquired, err := gold.TryRelayCursorLock(ctx, cfg.Cursor.Name)
+	if err != nil {
+		slog.Error("acquire relay cursor lock", "cursor", cfg.Cursor.Name, "error", err)
+		os.Exit(1)
+	}
+	if !acquired {
+		slog.Error("relay cursor is already owned by another writer", "cursor", cfg.Cursor.Name, "mode", cfg.Mode)
+		os.Exit(1)
+	}
+	defer func() {
+		if err := cursorLock.Release(context.Background()); err != nil {
+			slog.Warn("release relay cursor lock", "cursor", cfg.Cursor.Name, "error", err)
+		}
+	}()
+
 	// The registry's contract resolver reads relay_blend_discovered_contracts, a
 	// gold table, so it binds to the gold pool.
 	registry, err := relay.NewRegistry(cfg.Registry, gold.Pool(), cfg.NetworkPassphrase)

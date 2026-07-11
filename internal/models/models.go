@@ -9,6 +9,10 @@ type LedgerEnvelope struct {
 	Raw       []byte
 	Source    string
 
+	TransactionCount   int
+	OperationCount     int
+	ContractEventCount int
+
 	Transactions   []RawTransaction
 	Operations     []RawOperation
 	ContractEvents []RawContractEvent

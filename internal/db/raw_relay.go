@@ -2,10 +2,12 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/orion/lightgate-relay/internal/models"
 )
 
@@ -25,15 +27,88 @@ type RawLedgerBundle struct {
 }
 
 type RawLedgerBundleOptions struct {
-	IncludeTransactions bool
-	IncludeOperations   bool
+	IncludeTransactions   bool
+	IncludeOperations     bool
+	IncludeContractEvents bool
+}
+
+func (r *Repository) CatchupChunkState(ctx context.Context, ledgerSeq int64) (found bool, bronzeVerified bool, err error) {
+	var status string
+	err = r.pool.QueryRow(ctx, `
+		SELECT status
+		FROM ingest_catchup_chunks
+		WHERE $1 BETWEEN start_ledger AND end_ledger
+		ORDER BY updated_at DESC
+		LIMIT 1
+	`, ledgerSeq).Scan(&status)
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			return false, false, nil
+		}
+		return false, false, err
+	}
+	switch status {
+	case "bronze_verified", "replaying", "checkpointed", "prune_safe", "pruning", "pruned":
+		bronzeVerified = true
+	}
+	return true, bronzeVerified, nil
+}
+
+func (r *Repository) RecordCatchupRelayBatch(ctx context.Context, firstLedger, lastLedger int64, predecode, fold, goldWrite time.Duration) error {
+	if firstLedger <= 0 || lastLedger < firstLedger {
+		return fmt.Errorf("invalid relay batch range %d-%d", firstLedger, lastLedger)
+	}
+	_, err := r.pool.Exec(ctx, `
+		WITH overlapping AS (
+			SELECT c.catchup_id, c.chunk_index,
+			       GREATEST(c.start_ledger, $1) AS first_ledger,
+			       LEAST(c.end_ledger, $2) AS last_ledger
+			FROM ingest_catchup_chunks c
+			JOIN ingest_catchup_runs r USING (catchup_id)
+			WHERE r.status = 'running'
+			  AND c.status IN ('bronze_verified','replaying','checkpointed','prune_safe')
+			  AND c.start_ledger <= $2 AND c.end_ledger >= $1
+		), apportioned AS (
+			SELECT *, (last_ledger-first_ledger+1)::double precision / ($2-$1+1)::double precision AS fraction
+			FROM overlapping
+		)
+		INSERT INTO ingest_catchup_relay_batches (
+			catchup_id, chunk_index, first_ledger, last_ledger, ledgers,
+			predecode_ms, ordered_fold_ms, gold_write_ms
+		)
+		SELECT catchup_id, chunk_index, first_ledger, last_ledger,
+		       (last_ledger-first_ledger+1)::int,
+		       $3::double precision*fraction,
+		       $4::double precision*fraction,
+		       $5::double precision*fraction
+		FROM apportioned
+		ON CONFLICT (catchup_id, chunk_index, first_ledger, last_ledger) DO UPDATE SET
+			ledgers = EXCLUDED.ledgers,
+			predecode_ms = EXCLUDED.predecode_ms,
+			ordered_fold_ms = EXCLUDED.ordered_fold_ms,
+			gold_write_ms = EXCLUDED.gold_write_ms,
+			recorded_at = now()
+	`, firstLedger, lastLedger,
+		float64(predecode)/float64(time.Millisecond),
+		float64(fold)/float64(time.Millisecond),
+		float64(goldWrite)/float64(time.Millisecond))
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "42P01" {
+		return nil
+	}
+	return err
 }
 
 func (r *Repository) GetRawLedgerBundle(ctx context.Context, ledgerSeq int64) (*RawLedgerBundle, error) {
-	bundles, err := r.ListRawLedgerBundlesWithOptions(ctx, ledgerSeq, ledgerSeq, 1, RawLedgerBundleOptions{
-		IncludeTransactions: true,
-		IncludeOperations:   true,
+	return r.GetRawLedgerBundleWithOptions(ctx, ledgerSeq, RawLedgerBundleOptions{
+		IncludeTransactions:   true,
+		IncludeOperations:     true,
+		IncludeContractEvents: true,
 	})
+}
+
+func (r *Repository) GetRawLedgerBundleWithOptions(ctx context.Context, ledgerSeq int64, opts RawLedgerBundleOptions) (*RawLedgerBundle, error) {
+	bundles, err := r.ListRawLedgerBundlesWithOptions(ctx, ledgerSeq, ledgerSeq, 1, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -45,8 +120,9 @@ func (r *Repository) GetRawLedgerBundle(ctx context.Context, ledgerSeq int64) (*
 
 func (r *Repository) ListRawLedgerBundles(ctx context.Context, fromLedger, toLedger int64, limit int) ([]*RawLedgerBundle, error) {
 	return r.ListRawLedgerBundlesWithOptions(ctx, fromLedger, toLedger, limit, RawLedgerBundleOptions{
-		IncludeTransactions: true,
-		IncludeOperations:   true,
+		IncludeTransactions:   true,
+		IncludeOperations:     true,
+		IncludeContractEvents: true,
 	})
 }
 
@@ -155,28 +231,30 @@ func (r *Repository) ListRawLedgerBundlesWithOptions(ctx context.Context, fromLe
 		}
 	}
 
-	evtRows, err := r.pool.Query(ctx, `
-		SELECT ledger_seq, tx_hash, event_index, coalesce(contract_id,''), coalesce(topic,''), raw_event
-		FROM raw_contract_events
-		WHERE ledger_seq >= $1 AND ledger_seq <= $2
-		ORDER BY ledger_seq ASC, tx_hash ASC, event_index ASC
-	`, start, end)
-	if err != nil {
-		return nil, err
-	}
-	defer evtRows.Close()
-	for evtRows.Next() {
-		var ledgerSeq int64
-		var evt models.RawContractEvent
-		if err := evtRows.Scan(&ledgerSeq, &evt.TransactionHash, &evt.EventIndex, &evt.ContractID, &evt.Topic, &evt.Raw); err != nil {
+	if opts.IncludeContractEvents {
+		evtRows, err := r.pool.Query(ctx, `
+			SELECT ledger_seq, tx_hash, event_index, coalesce(contract_id,''), coalesce(topic,''), raw_event
+			FROM raw_contract_events
+			WHERE ledger_seq >= $1 AND ledger_seq <= $2
+			ORDER BY ledger_seq ASC, tx_hash ASC, event_index ASC
+		`, start, end)
+		if err != nil {
 			return nil, err
 		}
-		if b, ok := byLedger[ledgerSeq]; ok {
-			b.ContractEvents = append(b.ContractEvents, evt)
+		defer evtRows.Close()
+		for evtRows.Next() {
+			var ledgerSeq int64
+			var evt models.RawContractEvent
+			if err := evtRows.Scan(&ledgerSeq, &evt.TransactionHash, &evt.EventIndex, &evt.ContractID, &evt.Topic, &evt.Raw); err != nil {
+				return nil, err
+			}
+			if b, ok := byLedger[ledgerSeq]; ok {
+				b.ContractEvents = append(b.ContractEvents, evt)
+			}
 		}
-	}
-	if err := evtRows.Err(); err != nil {
-		return nil, err
+		if err := evtRows.Err(); err != nil {
+			return nil, err
+		}
 	}
 
 	return out, nil

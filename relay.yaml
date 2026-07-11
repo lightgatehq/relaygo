@@ -5,6 +5,15 @@ replay:
   start_ledger: 62986500
   end_ledger: 62988500
   batch_size: 250
+  event_source: raw_meta
+  include_transactions: false
+  include_operations: false
+  decode_workers: 8
+  decode_lookahead: 256
+  persist_batch_ledgers: 64
+  wait_for_bronze: false
+  wait_poll_interval: 2s
+  checkpoint_interval_ledgers: 50000
 
 storage:
   postgres:
@@ -61,8 +70,9 @@ registry:
     # sourced. (Plain strings still parse — the schema is back-compatible.)
     contract_ids:
       - id: CCCCIQSDILITHMM7PBSLVDT5MISSY7R26MNZXCX4H7J5JQ5FPIYOGYFS  # YieldBloxV2 pool
+        deploy_ledger_pin: 56658268
       - id: CAJJZSGMMM3PD7N33TAPHGBUGTB43OC73HVIK2L2G6BNGGGYOSSYBXBD  # FixedV2 pool
-      - id: CAQQR5SWBXKIGZKPBZDH3KM5GQ5GUTPKB7JAFCINLZBC5WXPJKRG3IM7  # backstopV2
+        deploy_ledger_pin: 56615475
     # Each pool's price oracle must be an owned contract: the in-process projector
     # only decodes contract_data for owned contracts, and a reserve's USD price is
     # read from its oracle's stored price entries, so an unlisted oracle has its
@@ -70,7 +80,9 @@ registry:
     # health factor / USD value. The two mainnet V2 pools use distinct oracles.
     oracle_contracts:
       - id: CD74A3C54EKUVEGUC6WNTUPOTHB624WFKXN3IYTFJGX3EHXDXHCYMXXR  # YieldBloxV2 oracle
+        deploy_ledger_pin: 56647972
       - id: CCVTVW2CVA7JLH4ROQGP3CU4T3EXVCK66AZGSM4MUQPXAI4QHCZPOATS  # FixedV2 oracle
+        deploy_ledger_pin: 56569289
     # The two mainnet oracles above are oracle-aggregator VIEW contracts — they
     # never write a price on-ledger (their lastprice is computed on call from
     # Reflector feeds). The on-ledger price writes live in these Reflector feed
@@ -85,6 +97,9 @@ registry:
     price_feeds:
       - id: CAFJZQWSED6YAWZU3GWRTOCNPPCGBN32L7QV43XX5LZLFTK6JLN34DLN  # Reflector External CEXs & DEXs (backs FixedV2 oracle; base fiat USD)
       - id: CALI2BYU2JE6WVRUFYTS6MSBNEHGJ35P4AVCZYF3B6QOE3QKOB2PLE6M  # Reflector Stellar DEX (backs YieldBloxV2 oracle; base USDC token)
+    backstop_contracts:
+      - id: CAQQR5SWBXKIGZKPBZDH3KM5GQ5GUTPKB7JAFCINLZBC5WXPJKRG3IM7
+        deploy_ledger_pin: 56615429
     # Event-based pool discovery (issue #8): every ledger's raw close-meta is
     # scanned for PoolFactory `deploy` events; a deployed pool is recorded in gold
     # discovered_contracts with live=false and first_seen_ledger = its deploy

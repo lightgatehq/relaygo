@@ -63,6 +63,10 @@ func (f *fakeBronzeRepo) GetRawLedgerBundle(ctx context.Context, ledgerSeq int64
 	return nil, pgx.ErrNoRows
 }
 
+func (f *fakeBronzeRepo) CatchupChunkState(ctx context.Context, ledgerSeq int64) (bool, bool, error) {
+	return false, false, nil
+}
+
 func (f *fakeBronzeRepo) Pool() *pgxpool.Pool { return nil }
 
 // TestReplayDoesNotRefreshCoveragePerLedger pins the fix for the fold-side
