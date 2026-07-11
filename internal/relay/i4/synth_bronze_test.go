@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/daccred/lidapters/blend"
 	"github.com/shopspring/decimal"
 	"github.com/stellar/go-stellar-sdk/xdr"
 
@@ -23,18 +25,29 @@ const (
 	syntheticOutPath = "testdata/bronze_synthetic_v2.json"
 )
 
-var oracleLayoutPath = firstExistingPath(
-	"../../../../lightgate-adapters/blend/testdata/oracle_stored_layout.json",
-	"../../../../lidapters/blend/testdata/oracle_stored_layout.json",
-)
+// oracleLayoutPath is the captured oracle storage layout the synthetic bronze is
+// assembled from. It is the embedded fixture exported by the blend adapter module
+// (blend.OracleStoredLayoutFixture) — the single source — materialized to a temp
+// file in TestMain so the file-based assembler reads it with no cross-repo path.
+var oracleLayoutPath string
 
-func firstExistingPath(paths ...string) string {
-	for _, path := range paths {
-		if _, err := os.Stat(path); err == nil {
-			return path
-		}
+// TestMain writes the module's embedded oracle-layout fixture to a temp file and
+// points oracleLayoutPath at it, so every i4 test folds from the same in-module
+// bytes without reaching across repos.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "i4-oracle-layout")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "i4: temp dir for oracle layout fixture: %v\n", err)
+		os.Exit(1)
 	}
-	return paths[0]
+	oracleLayoutPath = filepath.Join(dir, "oracle_stored_layout.json")
+	if err := os.WriteFile(oracleLayoutPath, blend.OracleStoredLayoutFixture(), 0o644); err != nil {
+		fmt.Fprintf(os.Stderr, "i4: write oracle layout fixture: %v\n", err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
 }
 
 // jasonAddress is the cross-asset wallet (XLM collateral, USDC borrow) whose
