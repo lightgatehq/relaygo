@@ -48,6 +48,26 @@ func TestOracleContractsRegisteredAsOwned(t *testing.T) {
 	}
 }
 
+func TestPriceFeedContractsRegisteredAsOwned(t *testing.T) {
+	t.Parallel()
+	const feedID = "CAFJZQWSED6YAWZU3GWRTOCNPPCGBN32L7QV43XX5LZLFTK6JLN34DLN"
+	cfg := config.RelayRegistryConfig{Blend: config.RelayBlendConfig{
+		Enabled:    true,
+		AdapterID:  "blend",
+		ProtocolID: "blend",
+		PriceFeeds: config.ContractRefs(feedID),
+	}}
+	registry, err := NewRegistry(cfg, nil, "Test SDF Network ; September 2015")
+	if err != nil {
+		t.Fatalf("new registry: %v", err)
+	}
+	registration, _ := registry.Get("blend")
+	owner := registration.Adapter.(interface{ OwnsContract(string) bool })
+	if !owner.OwnsContract(feedID) {
+		t.Fatalf("expected Reflector feed %s to be owned", feedID)
+	}
+}
+
 // TestReserveAssetRegisteredViaRegisterOwnedAssets proves the relay-side wire
 // lidapters#8 needs: RegisterOwnedAssets is populated on the registration and
 // wired to the adapter's registered-asset set, so calling it (as processBundle
