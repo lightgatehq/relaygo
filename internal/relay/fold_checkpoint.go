@@ -1,0 +1,150 @@
+package relay
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+
+	"github.com/daccred/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/config"
+	"github.com/orion/lightgate-relay/internal/store/orion"
+)
+
+const foldStateSchemaVersion = 1
+
+func RelayStateConfigFingerprint(cfg *config.RelayConfig) (string, error) {
+	identity := struct {
+		SchemaVersion     int                        `json:"schema_version"`
+		NetworkPassphrase string                     `json:"network_passphrase"`
+		Registry          config.RelayRegistryConfig `json:"registry"`
+	}{
+		SchemaVersion:     foldStateSchemaVersion,
+		NetworkPassphrase: cfg.NetworkPassphrase,
+		Registry:          cfg.Registry,
+	}
+	b, err := json.Marshal(identity)
+	if err != nil {
+		return "", fmt.Errorf("marshal relay state identity: %w", err)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(b)), nil
+}
+
+func encodeLedgerState(adapterID string, ledgerSeq int64, fingerprint string, state *bindings.LedgerState) (orion.FoldCheckpoint, error) {
+	if state == nil {
+		state = &bindings.LedgerState{}
+	}
+	b, err := json.Marshal(state)
+	if err != nil {
+		return orion.FoldCheckpoint{}, fmt.Errorf("marshal fold state %s: %w", adapterID, err)
+	}
+	return orion.FoldCheckpoint{
+		AdapterID:         adapterID,
+		LedgerSeq:         ledgerSeq,
+		StateVersion:      foldStateSchemaVersion,
+		ConfigFingerprint: fingerprint,
+		StateJSON:         b,
+		StateChecksum:     fmt.Sprintf("%x", sha256.Sum256(b)),
+	}, nil
+}
+
+func decodeLedgerState(checkpoint orion.LoadedFoldCheckpoint, fingerprint string) (*bindings.LedgerState, error) {
+	if checkpoint.StateVersion != foldStateSchemaVersion {
+		return nil, fmt.Errorf("checkpoint %s/%d state version %d is incompatible with %d", checkpoint.AdapterID, checkpoint.LedgerSeq, checkpoint.StateVersion, foldStateSchemaVersion)
+	}
+	if checkpoint.ConfigFingerprint != fingerprint {
+		return nil, fmt.Errorf("checkpoint %s/%d configuration fingerprint mismatch", checkpoint.AdapterID, checkpoint.LedgerSeq)
+	}
+	checksum := fmt.Sprintf("%x", sha256.Sum256(checkpoint.StateJSON))
+	if checksum != checkpoint.StateChecksum {
+		return nil, fmt.Errorf("checkpoint %s/%d checksum mismatch", checkpoint.AdapterID, checkpoint.LedgerSeq)
+	}
+	var state bindings.LedgerState
+	if err := json.Unmarshal(checkpoint.StateJSON, &state); err != nil {
+		return nil, fmt.Errorf("decode checkpoint %s/%d: %w", checkpoint.AdapterID, checkpoint.LedgerSeq, err)
+	}
+	return &state, nil
+}
+
+func (s *Service) buildFoldCheckpoints(ledgerSeq int64) ([]orion.FoldCheckpoint, error) {
+	fingerprint, err := RelayStateConfigFingerprint(s.Config)
+	if err != nil {
+		return nil, err
+	}
+	var checkpoints []orion.FoldCheckpoint
+	for _, reg := range s.Registry.All() {
+		if reg.Projector == nil {
+			continue
+		}
+		checkpoint, err := encodeLedgerState(reg.AdapterID, ledgerSeq, fingerprint, reg.priorState)
+		if err != nil {
+			return nil, err
+		}
+		checkpoints = append(checkpoints, checkpoint)
+	}
+	return checkpoints, nil
+}
+
+func (s *Service) restoreFoldCheckpoint(ctx context.Context, atOrBefore int64) (int64, bool, error) {
+	fingerprint, err := RelayStateConfigFingerprint(s.Config)
+	if err != nil {
+		return 0, false, err
+	}
+	checkpoints, err := s.Store.LoadLatestFoldCheckpoints(ctx, s.Config.Cursor.Name, atOrBefore)
+	if err != nil {
+		return 0, false, err
+	}
+	if len(checkpoints) == 0 {
+		return 0, false, nil
+	}
+	expected := map[string]*AdapterRegistration{}
+	for _, reg := range s.Registry.All() {
+		if reg.Projector != nil {
+			expected[reg.AdapterID] = reg
+		}
+	}
+	if len(checkpoints) != len(expected) {
+		return 0, false, fmt.Errorf("latest fold checkpoint at ledger %d is incomplete: got %d adapters, want %d", checkpoints[0].LedgerSeq, len(checkpoints), len(expected))
+	}
+	ledger := checkpoints[0].LedgerSeq
+	for _, checkpoint := range checkpoints {
+		reg, ok := expected[checkpoint.AdapterID]
+		if !ok {
+			return 0, false, fmt.Errorf("checkpoint contains unknown adapter %q", checkpoint.AdapterID)
+		}
+		if checkpoint.LedgerSeq != ledger {
+			return 0, false, fmt.Errorf("checkpoint set is not atomic: ledgers %d and %d", ledger, checkpoint.LedgerSeq)
+		}
+		state, err := decodeLedgerState(checkpoint, fingerprint)
+		if err != nil {
+			return 0, false, err
+		}
+		reg.priorState = state
+		delete(expected, checkpoint.AdapterID)
+	}
+	if len(expected) != 0 {
+		return 0, false, fmt.Errorf("checkpoint set is missing %d registered adapters", len(expected))
+	}
+	return ledger, true, nil
+}
+
+func (s *Service) shouldCheckpoint(ledgerSeq, replayEnd int64) bool {
+	if s.Config == nil || s.Registry == nil {
+		return false
+	}
+	if s.Config.Mode != "replay" {
+		return false
+	}
+	if replayEnd > 0 && ledgerSeq == replayEnd {
+		return true
+	}
+	interval := s.Config.Replay.CheckpointIntervalLedgers
+	if interval <= 0 {
+		return false
+	}
+	anchor := s.Config.Replay.StartLedger
+	if anchor <= 0 {
+		anchor = s.Config.Registry.Blend.MinDeployLedgerPin()
+	}
+	return anchor > 0 && ledgerSeq >= anchor && (ledgerSeq-anchor+1)%interval == 0
+}

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/orion/lightgate-relay/internal/config"
 	"github.com/orion/lightgate-relay/internal/relay/state"
+	"github.com/stellar/go-stellar-sdk/xdr"
 )
 
 // DiscoveredContract is one contract enumerated from a factory deploy event in a
@@ -60,7 +61,7 @@ type AdapterRegistration struct {
 	// is not configured (no factory contracts). The protocol-specific decode stays
 	// behind this closure so the Service's per-ledger hook imports no adapter
 	// package.
-	DiscoverContracts func(rawMeta []byte) ([]DiscoveredContract, error)
+	DiscoverContracts func(meta xdr.LedgerCloseMeta) ([]DiscoveredContract, error)
 	// DiscoveryAutoRatify auto-ratifies discoveries whose pricing floor holds
 	// (testnet). When false, discoveries are recorded live=false and wait for a
 	// human sign-off.
@@ -235,8 +236,8 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 			}
 		}
 		if len(factoryIDs) > 0 {
-			reg.DiscoverContracts = func(rawMeta []byte) ([]DiscoveredContract, error) {
-				pools, err := discovery.DiscoverPoolsFromMeta(rawMeta, factoryIDs)
+			reg.DiscoverContracts = func(meta xdr.LedgerCloseMeta) ([]DiscoveredContract, error) {
+				pools, err := discovery.DiscoverPoolsFromLedgerCloseMeta(meta, factoryIDs)
 				if err != nil {
 					return nil, err
 				}

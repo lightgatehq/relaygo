@@ -38,11 +38,12 @@ type RelaySnapshotConfig struct {
 }
 
 type RelayReplayConfig struct {
-	StartLedger         int64 `yaml:"start_ledger"`
-	EndLedger           int64 `yaml:"end_ledger"`
-	BatchSize           int   `yaml:"batch_size"`
-	IncludeTransactions bool  `yaml:"include_transactions"`
-	IncludeOperations   bool  `yaml:"include_operations"`
+	StartLedger         int64  `yaml:"start_ledger"`
+	EndLedger           int64  `yaml:"end_ledger"`
+	BatchSize           int    `yaml:"batch_size"`
+	EventSource         string `yaml:"event_source"`
+	IncludeTransactions bool   `yaml:"include_transactions"`
+	IncludeOperations   bool   `yaml:"include_operations"`
 	// DecodeWorkers > 0 turns on decode-ahead replay: a bounded worker pool runs
 	// the stateless per-ledger decode (LCM unmarshal + contract-data extraction +
 	// factory-event discovery scan) AHEAD of the fold cursor, while the fold
@@ -71,7 +72,12 @@ type RelayReplayConfig struct {
 	// cursor. Applies to replay only; live mode keeps per-ledger commits (its
 	// ack/redelivery semantics assume them). <= 1 (the default) is today's
 	// behavior.
-	PersistBatchLedgers int `yaml:"persist_batch_ledgers"`
+	PersistBatchLedgers int           `yaml:"persist_batch_ledgers"`
+	WaitForBronze       bool          `yaml:"wait_for_bronze"`
+	WaitPollInterval    time.Duration `yaml:"wait_poll_interval"`
+	// CheckpointIntervalLedgers stores full fold checkpoints every N replay
+	// ledgers, plus always at replay end. <= 0 disables periodic checkpoints.
+	CheckpointIntervalLedgers int64 `yaml:"checkpoint_interval_ledgers"`
 }
 
 type RelayQueueConfig struct {
@@ -247,6 +253,15 @@ func LoadRelay(path string) (*RelayConfig, error) {
 	if cfg.Mode != "replay" && cfg.Mode != "live" {
 		return nil, fmt.Errorf("mode must be replay or live")
 	}
+	if cfg.Replay.EventSource != "table" && cfg.Replay.EventSource != "raw_meta" {
+		return nil, fmt.Errorf("replay.event_source must be table or raw_meta")
+	}
+	if cfg.Replay.BatchSize > 1000 {
+		return nil, fmt.Errorf("replay.batch_size must be <= 1000 for bounded gold transactions")
+	}
+	if cfg.Mode == "replay" && cfg.Replay.WaitForBronze && cfg.Replay.EndLedger <= 0 {
+		return nil, fmt.Errorf("replay.end_ledger must be fixed when wait_for_bronze is enabled")
+	}
 	return &cfg, nil
 }
 
@@ -277,6 +292,15 @@ func applyRelayDefaults(cfg *RelayConfig) {
 	}
 	if cfg.Replay.BatchSize <= 0 {
 		cfg.Replay.BatchSize = 250
+	}
+	if strings.TrimSpace(cfg.Replay.EventSource) == "" {
+		cfg.Replay.EventSource = "table"
+	}
+	if cfg.Replay.WaitPollInterval <= 0 {
+		cfg.Replay.WaitPollInterval = 2 * time.Second
+	}
+	if cfg.Replay.CheckpointIntervalLedgers <= 0 {
+		cfg.Replay.CheckpointIntervalLedgers = 200_000
 	}
 	if strings.TrimSpace(cfg.Queue.NATS.URL) == "" {
 		cfg.Queue.NATS.URL = "nats://127.0.0.1:4222"
