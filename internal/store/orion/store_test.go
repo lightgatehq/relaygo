@@ -395,7 +395,9 @@ func TestPersistLedgerSummarySnapshotChangeOnly(t *testing.T) {
 	if latestLedger != l3 {
 		t.Fatalf("expected latest snapshot at ledger %d, got %d", l3, latestLedger)
 	}
-	if latestHF != "2.00000000" {
+	// Plain NUMERIC (migration 011) stores the value at exactly the scale the
+	// fold emitted — no typmod padding to 8 dp, no clamping.
+	if latestHF != "2.0" {
 		t.Fatalf("expected latest health_factor 2.0, got %q", latestHF)
 	}
 }
@@ -873,5 +875,64 @@ func TestSanitizeBlendPositionMetadataNullsZeroSentinels(t *testing.T) {
 		if meta[key] != nil {
 			t.Fatalf("expected %s to be null, got %#v", key, meta[key])
 		}
+	}
+}
+
+// TestPersistLedgerAcceptsUnboundedRatios is the numeric-overflow regression
+// (SQLSTATE 22003): the fold's ratio outputs are mathematically unbounded — a
+// dust-liability position makes health_factor = collateral/liability arbitrarily
+// large — and the pre-011 NUMERIC(12,8) columns killed the fold at the first
+// such position (testnet ledger 151,878 twice; mainnet cursor 56,721,239).
+// Persisting ratios far beyond the old 10^4 cap must succeed and round-trip
+// unclamped.
+func TestPersistLedgerAcceptsUnboundedRatios(t *testing.T) {
+	pool := newTestPool(t)
+	store := New(pool)
+	ctx := context.Background()
+
+	const ledger = int64(56721239)
+	// The measured failure class, then some: HF ~10^12 at 18 dp, APYs and
+	// borrow-limit ratios past the old precision on every widened column.
+	const hugeHF = "1873421906154.732818113355129381"
+	write := AdapterLedgerWrite{
+		AdapterID: "blend",
+		Protocol:  "blend",
+		Output: &bindings.TransformOutput{
+			Reserves: []bindings.Reserve{{
+				Protocol: "blend", ContractID: "CPOOL", AssetID: "CASSET",
+				TotalSupplied: "1", TotalBorrowed: "1000000000000",
+				Utilization: "1000000000000", SupplyAPY: "123456.789", BorrowAPY: "987654.321",
+				LedgerSeq: ledger,
+				Metadata:  map[string]string{"b_rate": "1.05", "d_rate": "1.10"},
+			}},
+			ReserveEmissions: []bindings.ReserveEmission{{
+				Protocol: "blend", ContractID: "CPOOL", AssetID: "CASSET", Side: "supply",
+				EPSRaw: "1000000", APY: "50000000.25", LedgerSeq: ledger,
+			}},
+			Positions: []bindings.Position{{
+				Address: "GUSER", Protocol: "blend", ContractID: "CPOOL", AssetID: "CASSET",
+				PositionType: "supply", ShareAmount: "10", AssetAmount: "10",
+				APY: "99999.99999999", LedgerSeq: ledger,
+			}},
+			Summaries: []bindings.PositionSummary{{
+				Address: "GUSER", Protocol: "blend",
+				HealthFactor: hugeHF, NetAPY: "12345.6789", BorrowLimitPct: "1000000.5",
+				DepositedUSD: "1000", BorrowedUSD: "0.0000001",
+				EffectiveCollateralUSD: "800", EffectiveLiabilityUSD: "0.0000001",
+				NetAPYWeightUSD: "1000", LedgerSeq: ledger,
+			}},
+		},
+	}
+
+	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", ledger, time.Unix(1_700_000_000, 0).UTC(), []AdapterLedgerWrite{write}, nil, nil); err != nil {
+		t.Fatalf("persist ledger with unbounded ratios: %v (pre-011 this was SQLSTATE 22003)", err)
+	}
+
+	var hf string
+	if err := pool.QueryRow(ctx, `SELECT health_factor::text FROM position_summary_snapshots WHERE address='GUSER' AND protocol='blend' AND ledger=$1`, ledger).Scan(&hf); err != nil {
+		t.Fatalf("read back health factor: %v", err)
+	}
+	if hf != hugeHF {
+		t.Fatalf("health_factor round-trip = %q, want %q unclamped and unrounded", hf, hugeHF)
 	}
 }
