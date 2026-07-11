@@ -174,8 +174,32 @@ func (s *Store) PersistLedgers(
 	}
 	defer tx.Rollback(ctx)
 
-	for _, lp := range batch {
-		if err := s.persistLedgerInTx(ctx, tx, cursorName, lp); err != nil {
+	if s.writeMode == WriteReprojectWithSweep {
+		// The corrective reprojection path keeps the row-wise writers: its
+		// per-ledger orphan sweep is interleaved with per-ledger writes by
+		// design. It is the rare path, not the bulk one.
+		for _, lp := range batch {
+			if err := s.persistLedgerInTx(ctx, tx, cursorName, lp); err != nil {
+				return err
+			}
+		}
+	} else {
+		// Constructive default: the low-cardinality per-ledger writes (protocol,
+		// contract, asset and health upserts, config records, fold checkpoints)
+		// keep their order, while the seven high-volume tables are collected
+		// across the whole batch and flushed set-based — COPY into TEMP staging
+		// plus one INSERT ... SELECT per table (vector_persist.go). Same
+		// transaction, same atomic checkpoint+cursor+gold-write contract; the
+		// tables carry no cross-references, so deferring them within the
+		// transaction is unobservable at commit.
+		rows := &vectorRows{}
+		for _, lp := range batch {
+			if err := s.persistLedgerLightInTx(ctx, tx, cursorName, lp); err != nil {
+				return err
+			}
+			rows.collectLedger(lp)
+		}
+		if err := persistVectorized(ctx, tx, rows); err != nil {
 			return err
 		}
 	}
@@ -183,6 +207,40 @@ func (s *Store) PersistLedgers(
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// persistLedgerLightInTx is persistLedgerInTx minus the seven high-volume
+// tables the vectorized path flushes set-based for the whole batch — exactly
+// the per-adapter/per-key writes whose relative order matters.
+func (s *Store) persistLedgerLightInTx(ctx context.Context, tx pgx.Tx, cursorName string, lp LedgerPersist) error {
+	ledgerSeq := lp.LedgerSeq
+	for _, checkpoint := range lp.FoldCheckpoints {
+		if checkpoint.LedgerSeq != ledgerSeq {
+			return fmt.Errorf("fold checkpoint ledger %d does not match gold ledger %d", checkpoint.LedgerSeq, ledgerSeq)
+		}
+	}
+	for _, write := range lp.Writes {
+		if write.Output == nil {
+			continue
+		}
+		if err := upsertProtocol(ctx, tx, write); err != nil {
+			return err
+		}
+		if err := upsertContracts(ctx, tx, write.Output.Contracts); err != nil {
+			return err
+		}
+		if err := upsertAssets(ctx, tx, write.Protocol, write.Output.Reserves); err != nil {
+			return err
+		}
+		status, errText := adapterHealthForWrite(write)
+		if err := upsertAdapterHealth(ctx, tx, write.AdapterID, status, write.ContractsTracked, write.Version, ledgerSeq, errText); err != nil {
+			return err
+		}
+	}
+	if err := s.putConfig(ctx, tx, lp.ConfigRecords); err != nil {
+		return err
+	}
+	return putFoldCheckpoints(ctx, tx, cursorName, lp.FoldCheckpoints)
 }
 
 // persistLedgerInTx applies one ledger's gold writes inside the caller's
