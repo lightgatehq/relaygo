@@ -2,16 +2,16 @@ mode: live
 pipeline: lightgate-relay
 
 replay:
-  start_ledger: 56569289
-  end_ledger: 56669288
-  batch_size: 1000
+  start_ledger: 62986500
+  end_ledger: 62988500
+  batch_size: 250
   event_source: raw_meta
   include_transactions: false
   include_operations: false
   decode_workers: 8
   decode_lookahead: 256
-  persist_batch_ledgers: 1000
-  wait_for_bronze: true
+  persist_batch_ledgers: 64
+  wait_for_bronze: false
   wait_poll_interval: 2s
   checkpoint_interval_ledgers: 50000
 
