@@ -136,6 +136,11 @@ func runRelay(args []string) {
 		Logger:               slog.Default(),
 		RPCURL:               os.Getenv("LIGHTGATE_RPC_URL"),
 		CoverageRefreshEvery: 30 * time.Second,
+		// Chunked replay builds one fresh registry per chunk child (adapters
+		// carry mutable owned-sets) — same inputs as the registry above.
+		RegistryFactory: func() (*relay.Registry, error) {
+			return relay.NewRegistry(cfg.Registry, gold.Pool(), cfg.NetworkPassphrase)
+		},
 	}
 	if err := svc.Run(ctx); err != nil {
 		slog.Error("run relay", "error", err)

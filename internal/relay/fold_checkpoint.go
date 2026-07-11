@@ -86,11 +86,20 @@ func (s *Service) buildFoldCheckpoints(ledgerSeq int64) ([]orion.FoldCheckpoint,
 }
 
 func (s *Service) restoreFoldCheckpoint(ctx context.Context, atOrBefore int64) (int64, bool, error) {
+	return s.restoreFoldCheckpointNamed(ctx, s.Config.Cursor.Name, atOrBefore)
+}
+
+// restoreFoldCheckpointNamed is restoreFoldCheckpoint with the checkpoint
+// cursor name explicit: a chunk child restores under the PARENT's cursor name
+// (the sprint wrote the lattice there) while folding under its own chunk
+// cursor. Everything else — fingerprint, atomicity, and adapter-set
+// completeness checks — is identical.
+func (s *Service) restoreFoldCheckpointNamed(ctx context.Context, cursorName string, atOrBefore int64) (int64, bool, error) {
 	fingerprint, err := RelayStateConfigFingerprint(s.Config)
 	if err != nil {
 		return 0, false, err
 	}
-	checkpoints, err := s.Store.LoadLatestFoldCheckpoints(ctx, s.Config.Cursor.Name, atOrBefore)
+	checkpoints, err := s.Store.LoadLatestFoldCheckpoints(ctx, cursorName, atOrBefore)
 	if err != nil {
 		return 0, false, err
 	}
