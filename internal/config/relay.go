@@ -43,6 +43,22 @@ type RelayReplayConfig struct {
 	BatchSize           int   `yaml:"batch_size"`
 	IncludeTransactions bool  `yaml:"include_transactions"`
 	IncludeOperations   bool  `yaml:"include_operations"`
+	// DecodeWorkers > 0 turns on decode-ahead replay: a bounded worker pool runs
+	// the stateless per-ledger decode (LCM unmarshal + contract-data extraction +
+	// factory-event discovery scan) AHEAD of the fold cursor, while the fold
+	// thread consumes decoded ledgers strictly in order and applies state
+	// sequentially — ordering, cursor, and snapshot semantics are unchanged. The
+	// decode is where a replay's CPU time goes (a dense mainnet ledger carries
+	// ~272 transactions; the serial loop measured 31.6 l/s with one core busy
+	// and the rest idle), so overlapping it is the fold-side analog of the
+	// ingest's hot-path fix. 0 (the default) keeps the serial loop unchanged.
+	DecodeWorkers int `yaml:"decode_workers"`
+	// DecodeLookahead bounds how many ledgers may sit decoded (or decoding)
+	// ahead of the fold cursor — the backpressure window and the memory
+	// ceiling: ~lookahead x (raw meta + decoded changes), roughly 2-5 MB per
+	// dense mainnet ledger, so the default of 256 stays around a gigabyte.
+	// <= 0 means 256 when decode-ahead is on; ignored when DecodeWorkers is 0.
+	DecodeLookahead int `yaml:"decode_lookahead"`
 }
 
 type RelayQueueConfig struct {
