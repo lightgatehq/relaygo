@@ -59,6 +59,19 @@ type RelayReplayConfig struct {
 	// dense mainnet ledger, so the default of 256 stays around a gigabyte.
 	// <= 0 means 256 when decode-ahead is on; ignored when DecodeWorkers is 0.
 	DecodeLookahead int `yaml:"decode_lookahead"`
+	// PersistBatchLedgers > 1 commits gold writes and the cursor every N folded
+	// ledgers in ONE transaction instead of one transaction per ledger. Each
+	// buffered ledger's writes apply in ledger order inside the batch
+	// transaction, so gold never holds a partially-applied ledger and a crash
+	// resumes at the last committed batch boundary — kill-safety identical to
+	// today, just a coarser checkpoint (the gold cursor trails the fold by at
+	// most N-1 ledgers between commits). Event-empty ledgers buffer nothing;
+	// they only ride the batch's single cursor advance. The silver snapshot pin
+	// flushes the open batch first, so the dump still lands on a gold-committed
+	// cursor. Applies to replay only; live mode keeps per-ledger commits (its
+	// ack/redelivery semantics assume them). <= 1 (the default) is today's
+	// behavior.
+	PersistBatchLedgers int `yaml:"persist_batch_ledgers"`
 }
 
 type RelayQueueConfig struct {

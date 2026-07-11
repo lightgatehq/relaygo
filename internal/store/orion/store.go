@@ -97,6 +97,16 @@ func (s *Store) UpsertProtocolRegistration(ctx context.Context, write AdapterLed
 	return tx.Commit(ctx)
 }
 
+// LedgerPersist is one folded ledger's complete gold write set — the unit the
+// relay's persist batching buffers between commits.
+type LedgerPersist struct {
+	LedgerSeq         int64
+	CloseTime         time.Time
+	Writes            []AdapterLedgerWrite
+	RoutingQuarantine []bindings.QuarantineEvent
+	ConfigRecords     []bindings.ConfigRecord
+}
+
 func (s *Store) PersistLedger(
 	ctx context.Context,
 	cursorName string,
@@ -107,11 +117,56 @@ func (s *Store) PersistLedger(
 	routingQuarantine []bindings.QuarantineEvent,
 	configRecords []bindings.ConfigRecord,
 ) error {
+	return s.PersistLedgers(ctx, cursorName, cursorKind, ledgerSeq, []LedgerPersist{{
+		LedgerSeq:         ledgerSeq,
+		CloseTime:         closeTime,
+		Writes:            writes,
+		RoutingQuarantine: routingQuarantine,
+		ConfigRecords:     configRecords,
+	}})
+}
+
+// PersistLedgers commits a run of folded ledgers' gold writes AND the cursor
+// advance to cursorLedger in ONE transaction. Each ledger's writes are applied
+// in ledger order inside the transaction, so gold can never hold a
+// partially-applied ledger and a restart resumes at the last committed batch
+// boundary — kill-safety semantics identical to the per-ledger commit, just a
+// coarser checkpoint. cursorLedger is explicit (not derived from the batch)
+// because event-empty ledgers contribute no write set yet still move the
+// cursor; an empty batch commits the cursor advance alone.
+func (s *Store) PersistLedgers(
+	ctx context.Context,
+	cursorName string,
+	cursorKind string,
+	cursorLedger int64,
+	batch []LedgerPersist,
+) error {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
+
+	for _, lp := range batch {
+		if err := s.persistLedgerInTx(ctx, tx, lp); err != nil {
+			return err
+		}
+	}
+	if err := upsertCursor(ctx, tx, cursorName, cursorKind, cursorLedger); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// persistLedgerInTx applies one ledger's gold writes inside the caller's
+// transaction — the shared body of the per-ledger and batched commit paths, so
+// batching cannot drift from the single-ledger semantics.
+func (s *Store) persistLedgerInTx(ctx context.Context, tx pgx.Tx, lp LedgerPersist) error {
+	ledgerSeq := lp.LedgerSeq
+	closeTime := lp.CloseTime
+	writes := lp.Writes
+	routingQuarantine := lp.RoutingQuarantine
+	configRecords := lp.ConfigRecords
 
 	for _, write := range writes {
 		if write.Output == nil {
@@ -184,11 +239,7 @@ func (s *Store) PersistLedger(
 	if err := s.putConfig(ctx, tx, configRecords); err != nil {
 		return err
 	}
-	if err := upsertCursor(ctx, tx, cursorName, cursorKind, ledgerSeq); err != nil {
-		return err
-	}
-
-	return tx.Commit(ctx)
+	return nil
 }
 
 // entitySweep describes one per-ledger snapshot table the orphan-sweep manages:
