@@ -51,6 +51,26 @@ type Service struct {
 	// processBundle (production). Tests inject a stub so a loop's cadence
 	// behavior is observable without the fold's gold/registry dependencies.
 	handleBundle func(ctx context.Context, bundle *db.RawLedgerBundle) error
+	// handleBundlePre and decodeLedgerAhead are the decode-ahead pipeline's
+	// seams: the fold step its consumer drives (nil means processBundlePre) and
+	// the stateless decode its workers run (nil means decodeAhead). Tests
+	// inject stubs to pin ordering under out-of-order decode completion, the
+	// lookahead bound, and error/cancellation propagation without a database.
+	handleBundlePre   func(ctx context.Context, bundle *db.RawLedgerBundle, pre *predecodedLedger) error
+	decodeLedgerAhead func(bundle *db.RawLedgerBundle) (*predecodedLedger, error)
+	// persistBatchFn is the batched gold commit the flush drives; nil means
+	// Store.PersistLedgers (production). Tests inject a recorder to pin batch
+	// boundaries, cursor targets, and the flush-before-snapshot ordering
+	// without a database.
+	persistBatchFn func(ctx context.Context, cursorLedger int64, batch []orion.LedgerPersist) error
+	// pendingPersist buffers folded-but-uncommitted ledgers' gold write sets
+	// (event-empty ledgers buffer nothing); pendingLedgers counts every folded
+	// ledger since the last flush and pendingCursor is the last folded ledger —
+	// the cursor target of the next flush. Fold-thread-only (replay and live
+	// are both single-goroutine per Service.Run), so no locking.
+	pendingPersist []orion.LedgerPersist
+	pendingLedgers int
+	pendingCursor  int64
 }
 
 // bundleHandler resolves the per-ledger fold step (see handleBundle).
@@ -178,6 +198,14 @@ func (s *Service) runReplay(ctx context.Context) error {
 	s.refreshCoverage(ctx, startLedger)
 	go s.watchCoverage(ctx, startLedger)
 	s.Logger.Info("starting replay", "start_ledger", startLedger, "end_ledger", endLedger, "batch_size", s.Config.Replay.BatchSize)
+	if s.Config.Replay.DecodeWorkers > 0 {
+		// Decode-ahead replay (config-as-mode): the stateless per-ledger decode
+		// runs on a bounded worker pool ahead of the fold cursor; the serial
+		// loop below is replaced by the pipeline's consumer, which applies the
+		// same per-ledger step strictly in order. The default (0) keeps the
+		// serial loop untouched.
+		return s.runReplayDecodeAhead(ctx, startLedger, endLedger)
+	}
 	for current <= endLedger {
 		bundles, err := s.Repo.ListRawLedgerBundlesWithOptions(ctx, current, endLedger, s.Config.Replay.BatchSize, db.RawLedgerBundleOptions{
 			IncludeTransactions: s.Config.Replay.IncludeTransactions,
@@ -206,6 +234,11 @@ func (s *Service) runReplay(ctx context.Context) error {
 			// cursor per ledger.
 		}
 		s.Metrics.BatchesProcessed.Inc()
+	}
+	// Commit whatever the last (possibly short) persist batch buffered — the
+	// run's final cursor position must be durable before replay reports done.
+	if err := s.flushPersist(ctx); err != nil {
+		return err
 	}
 	return nil
 }
@@ -434,17 +467,51 @@ func (s *Service) seedDiscoveredContracts(ctx context.Context) error {
 // ratification needs a replay from first_seen_ledger to recapture the pool's
 // bootstrap Sets.
 func (s *Service) discoverContracts(ctx context.Context, bundle *db.RawLedgerBundle) error {
-	if s.Registry == nil || len(bundle.RawMeta) == 0 {
-		return nil
+	found, err := s.scanDiscoveries(bundle)
+	if err != nil {
+		return err
 	}
+	return s.applyDiscoveries(ctx, bundle.LedgerSeq, found)
+}
+
+// scanDiscoveries runs each registration's factory-event scan over the raw
+// close-meta. It is the STATELESS half of discovery — pure per-ledger decode,
+// safe to run concurrently ahead of the fold cursor (decode-ahead replay does).
+// Recording and ownership registration stay in applyDiscoveries, on the fold
+// thread, because they mutate the adapter's owned set and gold.
+func (s *Service) scanDiscoveries(bundle *db.RawLedgerBundle) (map[string][]DiscoveredContract, error) {
+	if s.Registry == nil || len(bundle.RawMeta) == 0 {
+		return nil, nil
+	}
+	var out map[string][]DiscoveredContract
 	for _, reg := range s.Registry.All() {
 		if reg.DiscoverContracts == nil {
 			continue
 		}
 		found, err := reg.DiscoverContracts(bundle.RawMeta)
 		if err != nil {
-			return fmt.Errorf("discover contracts %s ledger %d: %w", reg.AdapterID, bundle.LedgerSeq, err)
+			return nil, fmt.Errorf("discover contracts %s ledger %d: %w", reg.AdapterID, bundle.LedgerSeq, err)
 		}
+		if len(found) == 0 {
+			continue
+		}
+		if out == nil {
+			out = map[string][]DiscoveredContract{}
+		}
+		out[reg.AdapterID] = found
+	}
+	return out, nil
+}
+
+// applyDiscoveries records scanned discoveries in gold and, under auto-ratify,
+// registers them as adapter-owned — the STATEFUL half of discoverContracts. It
+// must run on the fold thread, in ledger order, before the ledger's fold.
+func (s *Service) applyDiscoveries(ctx context.Context, ledgerSeq int64, foundByAdapter map[string][]DiscoveredContract) error {
+	if s.Registry == nil || len(foundByAdapter) == 0 {
+		return nil
+	}
+	for _, reg := range s.Registry.All() {
+		found := foundByAdapter[reg.AdapterID]
 		if len(found) == 0 {
 			continue
 		}
@@ -464,7 +531,7 @@ func (s *Service) discoverContracts(ctx context.Context, bundle *db.RawLedgerBun
 		}
 		if s.Store != nil {
 			if err := s.Store.UpsertDiscoveredContracts(ctx, reg.ProtocolID, writes); err != nil {
-				return fmt.Errorf("record discovered contracts %s ledger %d: %w", reg.AdapterID, bundle.LedgerSeq, err)
+				return fmt.Errorf("record discovered contracts %s ledger %d: %w", reg.AdapterID, ledgerSeq, err)
 			}
 		}
 		if reg.DiscoveryAutoRatify {
@@ -478,10 +545,10 @@ func (s *Service) discoverContracts(ctx context.Context, bundle *db.RawLedgerBun
 				reg.PendingRatification[id] = struct{}{}
 			}
 			s.Logger.Info("discovered contracts pending ratification (pricing floor)",
-				"protocol", reg.ProtocolID, "ledger", bundle.LedgerSeq, "contracts", ids)
+				"protocol", reg.ProtocolID, "ledger", ledgerSeq, "contracts", ids)
 		} else {
 			s.Logger.Info("discovered contracts recorded; awaiting ratification",
-				"protocol", reg.ProtocolID, "ledger", bundle.LedgerSeq, "contracts", ids)
+				"protocol", reg.ProtocolID, "ledger", ledgerSeq, "contracts", ids)
 		}
 	}
 	return nil
@@ -535,9 +602,32 @@ func (s *Service) ratifyEligibleDiscoveries(ctx context.Context, ledgerSeq int64
 }
 
 func (s *Service) processBundle(ctx context.Context, bundle *db.RawLedgerBundle) error {
+	return s.processBundlePre(ctx, bundle, nil)
+}
+
+// predecodedLedger carries the stateless per-ledger decode results a
+// decode-ahead worker computed for one bundle: the extracted contract-data
+// changes (pre-ownership-filter — the filter must run at fold time), the
+// ledger close time from the same meta, and each registration's factory-event
+// discovery scan. nil means "decode here" (the serial path).
+type predecodedLedger struct {
+	changes    []bindings.ContractDataChange
+	closeTime  time.Time
+	discovered map[string][]DiscoveredContract
+}
+
+// processBundlePre is processBundle with the stateless decode optionally done
+// ahead of time. Everything ORDERED — discovery recording/ownership, the
+// ownership-filtered fold, transform, persistence — happens here, on the
+// single fold thread, whether or not the decode was precomputed.
+func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBundle, pre *predecodedLedger) error {
 	// Discovery runs before the fold so a same-ledger deploy+bootstrap is owned
 	// before its contract_data decode.
-	if err := s.discoverContracts(ctx, bundle); err != nil {
+	if pre != nil {
+		if err := s.applyDiscoveries(ctx, bundle.LedgerSeq, pre.discovered); err != nil {
+			return err
+		}
+	} else if err := s.discoverContracts(ctx, bundle); err != nil {
 		return err
 	}
 	routed := s.Router.RouteRawContractEvents(bundle)
@@ -568,7 +658,14 @@ func (s *Service) processBundle(ctx context.Context, bundle *db.RawLedgerBundle)
 				}
 			}
 		}
-		next, records, projErr := reg.Projector.ProjectWithConfig(reg.priorState, bundle.RawMeta, bundle.LedgerSeq)
+		var next *bindings.LedgerState
+		var records []bindings.ConfigRecord
+		var projErr error
+		if pre != nil {
+			next, records, projErr = reg.Projector.ProjectExtractedWithConfig(reg.priorState, pre.changes, pre.closeTime, bundle.LedgerSeq)
+		} else {
+			next, records, projErr = reg.Projector.ProjectWithConfig(reg.priorState, bundle.RawMeta, bundle.LedgerSeq)
+		}
 		if projErr != nil {
 			s.Metrics.AdapterFailures.WithLabelValues(reg.AdapterID).Inc()
 			_ = s.Store.MarkAdapterFailure(ctx, reg.AdapterID, "v1", reg.ContractsTracked(), bundle.LedgerSeq, fmt.Errorf("project state: %w", projErr))
@@ -638,32 +735,81 @@ func (s *Service) processBundle(ctx context.Context, bundle *db.RawLedgerBundle)
 		s.Metrics.QuarantineEvents.WithLabelValues(q.AdapterID).Inc()
 	}
 
-	if err := s.Store.PersistLedger(
-		ctx,
-		s.Config.Cursor.Name,
-		s.Config.Cursor.Kind,
-		bundle.LedgerSeq,
-		bundle.CloseTime,
-		writes,
-		routed.Quarantine,
-		configRecords,
-	); err != nil {
-		return err
+	// Buffer this ledger's gold writes; an event-empty ledger (no adapter
+	// writes, no quarantine, no config records) buffers nothing and only rides
+	// the batch's single cursor advance. The flush below commits every
+	// persistBatchLedgers folded ledgers — or immediately at the default of 1,
+	// which is byte-for-byte today's one-transaction-per-ledger behavior.
+	s.pendingLedgers++
+	s.pendingCursor = bundle.LedgerSeq
+	if len(writes) > 0 || len(routed.Quarantine) > 0 || len(configRecords) > 0 {
+		s.pendingPersist = append(s.pendingPersist, orion.LedgerPersist{
+			LedgerSeq:         bundle.LedgerSeq,
+			CloseTime:         bundle.CloseTime,
+			Writes:            writes,
+			RoutingQuarantine: routed.Quarantine,
+			ConfigRecords:     configRecords,
+		})
+	}
+	// The snapshot pin always flushes the open batch first, so the dump below
+	// still lands on a gold-committed cursor position.
+	atSnapshotPin := s.Config.Snapshot.Path != "" && s.Config.Snapshot.DumpAtLedger != 0 &&
+		bundle.LedgerSeq == s.Config.Snapshot.DumpAtLedger
+	if s.pendingLedgers >= s.persistEvery() || atSnapshotPin {
+		if err := s.flushPersist(ctx); err != nil {
+			return err
+		}
 	}
 
 	s.Metrics.LatestLedger.Set(float64(bundle.LedgerSeq))
-	s.Metrics.CursorLedger.Set(float64(bundle.LedgerSeq))
 	s.Metrics.ProcessedLedgers.Inc()
 	s.Health.Update(func(h *observability.HealthState) {
 		h.LatestLedger = bundle.LedgerSeq
 		h.LastUpdatedAt = time.Now().UTC()
 	})
 
-	// The silver dump fires after this ledger is fully folded AND persisted, so
-	// the file always corresponds to a gold-committed cursor position.
+	// The silver dump fires after this ledger is fully folded AND persisted (the
+	// pin flushed the batch above), so the file always corresponds to a
+	// gold-committed cursor position.
 	if err := s.maybeDumpSilverSnapshot(bundle.LedgerSeq); err != nil {
 		return err
 	}
+	return nil
+}
+
+// persistEvery is the effective gold-commit interval in ledgers. Batching is a
+// replay-only economy (one fsync per N ledgers instead of per ledger); live
+// mode always commits per ledger — its ack/redelivery semantics assume a
+// consumed envelope is durable before the next is acked.
+func (s *Service) persistEvery() int {
+	if s.Config.Mode == "replay" && s.Config.Replay.PersistBatchLedgers > 1 {
+		return s.Config.Replay.PersistBatchLedgers
+	}
+	return 1
+}
+
+// flushPersist commits the buffered write sets AND the cursor advance to the
+// last folded ledger in one gold transaction, then resets the buffer. A flush
+// with an empty buffer (a run of event-empty ledgers) commits the cursor
+// advance alone. Ledgers folded after the last flush are lost from gold on a
+// crash and re-fold on restart — the same recovery as today's per-ledger
+// commit, at a coarser checkpoint.
+func (s *Service) flushPersist(ctx context.Context) error {
+	if s.pendingLedgers == 0 {
+		return nil
+	}
+	persist := s.persistBatchFn
+	if persist == nil {
+		persist = func(ctx context.Context, cursorLedger int64, batch []orion.LedgerPersist) error {
+			return s.Store.PersistLedgers(ctx, s.Config.Cursor.Name, s.Config.Cursor.Kind, cursorLedger, batch)
+		}
+	}
+	if err := persist(ctx, s.pendingCursor, s.pendingPersist); err != nil {
+		return err
+	}
+	s.Metrics.CursorLedger.Set(float64(s.pendingCursor))
+	s.pendingPersist = nil
+	s.pendingLedgers = 0
 	return nil
 }
 
