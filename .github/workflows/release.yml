@@ -42,7 +42,7 @@ jobs:
           rm -rf .docker-build
           mkdir -p .docker-build/relay.lightgate.bin
           cp -a cmd internal migrations go.mod go.sum Dockerfile relay.yaml blend-state-sync.yaml env.example .docker-build/relay.lightgate.bin/
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: .docker-build
           file: .docker-build/relay.lightgate.bin/Dockerfile
