@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/daccred/lidapters/bindings"
 	stellar_ingest "github.com/stellar/go-stellar-sdk/ingest"
@@ -27,28 +28,35 @@ import (
 // evicted entry would otherwise stay Live=true forever — the latent bug this
 // closes. (c) TtlEntry changes: liveness is a separate TTL ledger entry, not a
 // flag on the data entry; an entry whose LiveUntilLedgerSeq has lapsed is dead.
-func ExtractContractDataChanges(networkPassphrase string, rawMeta []byte) ([]bindings.ContractDataChange, error) {
+//
+// The returned close time is the ledger's own close timestamp from the meta —
+// fold input a time-dependent decode (the oracle-aggregators' MaxAge staleness
+// window) consumes via bindings.CloseTimeStateDecoder. It is decoded here, in
+// the one place the LedgerCloseMeta is already unmarshaled, so the projector
+// never parses the meta twice.
+func ExtractContractDataChanges(networkPassphrase string, rawMeta []byte) ([]bindings.ContractDataChange, time.Time, error) {
 	var lcm xdr.LedgerCloseMeta
 	if err := xdr.SafeUnmarshal(rawMeta, &lcm); err != nil {
-		return nil, fmt.Errorf("decode LedgerCloseMeta: %w", err)
+		return nil, time.Time{}, fmt.Errorf("decode LedgerCloseMeta: %w", err)
 	}
 	ledgerSeq := lcm.LedgerSequence()
+	closeTime := time.Unix(lcm.LedgerCloseTime(), 0).UTC()
 
 	// (a) Read the side-channel of network-level evictions. These keys are absent
 	// from the LedgerEntryChange stream, so the change reader can never report them
 	// dead on its own — the root cause of the latent bug.
 	evictedKeys, err := lcm.EvictedLedgerKeys()
 	if err != nil {
-		return nil, fmt.Errorf("read evicted ledger keys: %w", err)
+		return nil, time.Time{}, fmt.Errorf("read evicted ledger keys: %w", err)
 	}
 	evictedHashes, evictedContractData, err := foldEvictedKeys(evictedKeys)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 
 	reader, err := stellar_ingest.NewLedgerChangeReaderFromLedgerCloseMeta(networkPassphrase, lcm)
 	if err != nil {
-		return nil, fmt.Errorf("build ledger change reader: %w", err)
+		return nil, time.Time{}, fmt.Errorf("build ledger change reader: %w", err)
 	}
 	defer reader.Close()
 
@@ -65,13 +73,13 @@ func ExtractContractDataChanges(networkPassphrase string, rawMeta []byte) ([]bin
 			if err == io.EOF {
 				break
 			}
-			return nil, fmt.Errorf("read ledger change: %w", err)
+			return nil, time.Time{}, fmt.Errorf("read ledger change: %w", err)
 		}
 		switch change.Type {
 		case xdr.LedgerEntryTypeContractData:
 			pc, ok, err := pendingFromChange(change)
 			if err != nil {
-				return nil, err
+				return nil, time.Time{}, err
 			}
 			if ok {
 				dataChanges = append(dataChanges, pc)
@@ -119,7 +127,7 @@ func ExtractContractDataChanges(networkPassphrase string, rawMeta []byte) ([]bin
 		out = append(out, ev.cdc)
 	}
 
-	return out, nil
+	return out, closeTime, nil
 }
 
 // pendingChange pairs a decoded contract_data change with the hash of its full

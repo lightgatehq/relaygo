@@ -21,7 +21,20 @@ type RelayConfig struct {
 	Queue             RelayQueueConfig    `yaml:"queue"`
 	Registry          RelayRegistryConfig `yaml:"registry"`
 	Cursor            RelayCursorConfig   `yaml:"cursor"`
+	Snapshot          RelaySnapshotConfig `yaml:"snapshot"`
 	Observability     ObservabilityConfig `yaml:"observability"`
+}
+
+// RelaySnapshotConfig dumps the in-memory fold accumulator (each adapter's
+// LedgerState — the silver layer) to a file when the fold reaches a pinned
+// ledger. Dump only: no object-store client and no resume path live in the
+// relay; ops syncs the file wherever it needs to go. The file carries a header
+// {ledger, lidapters module version, sha256 of the state payload} so a
+// snapshot is verifiable and version-checkable before anything consumes it.
+// Zero DumpAtLedger or an empty Path disables the hook.
+type RelaySnapshotConfig struct {
+	DumpAtLedger int64  `yaml:"dump_at_ledger"`
+	Path         string `yaml:"path"`
 }
 
 type RelayReplayConfig struct {
@@ -71,6 +84,16 @@ type RelayBlendConfig struct {
 	// config (backstop_ref); this list is the static, up-front registration
 	// (mirrors OracleContracts, for the same ordering reasons).
 	BackstopContracts []ContractRef `yaml:"backstop_contracts"`
+	// PriceFeeds lists the Reflector price-feed contracts backing the pools'
+	// oracle-aggregators. On mainnet a pool's registered oracle (OracleContracts
+	// above) is an aggregator VIEW contract that never writes a price on-ledger;
+	// the actual price writes are the feeds' per-round entries. The feeds must be
+	// registered statically up front for the same ordering reason as oracles: an
+	// unregistered feed has its round writes filtered out before decode, and every
+	// reserve of every aggregator-priced pool folds a null price/HF — silently.
+	// The testnet mock oracle writes its own prices, so testnet configs leave
+	// this empty.
+	PriceFeeds []ContractRef `yaml:"price_feeds"`
 	// Discovery wires event-based pool discovery into the live fold path.
 	Discovery RelayDiscoveryConfig `yaml:"discovery"`
 }
@@ -165,6 +188,10 @@ func (b RelayBlendConfig) MinDeployLedgerPin() int64 {
 	consider(b.ContractIDs)
 	consider(b.OracleContracts)
 	consider(b.BackstopContracts)
+	// PriceFeeds are deliberately NOT considered: the Reflector feeds re-publish
+	// every round and rewrite their instance in the same transaction, so any
+	// floor is fully fed within one round — their 2024 create ledgers must not
+	// drag the derived floor years down.
 	return min
 }
 

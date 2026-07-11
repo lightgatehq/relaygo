@@ -11,6 +11,7 @@ import (
 
 	"github.com/daccred/lidapters/bindings"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	"github.com/orion/lightgate-relay/internal/config"
 	"github.com/orion/lightgate-relay/internal/db"
@@ -19,13 +20,25 @@ import (
 	"github.com/orion/lightgate-relay/internal/store/orion"
 )
 
+// bronzeRepository is the slice of *db.Repository the Service uses. It exists
+// so tests can substitute an in-memory implementation and observe the run
+// loops (e.g. assert coverage refresh stays off the per-ledger path) without a
+// live database — the same seam lightgate's ingest service grew for the same
+// regression.
+type bronzeRepository interface {
+	LatestRawLedger(ctx context.Context) (int64, bool, error)
+	ListRawLedgerBundlesWithOptions(ctx context.Context, fromLedger, toLedger int64, limit int, opts db.RawLedgerBundleOptions) ([]*db.RawLedgerBundle, error)
+	GetRawLedgerBundle(ctx context.Context, ledgerSeq int64) (*db.RawLedgerBundle, error)
+	Pool() *pgxpool.Pool
+}
+
 type Service struct {
 	Config *config.RelayConfig
 	// Repo is the bronze pool: it reads raw_ledgers (the ledger log) and the raw
 	// coverage counts. Store is the gold pool: it writes the served read-model
 	// (snapshots + cursor, one atomic tx) and is read for the cursor. In single-DB
 	// mode both pools resolve to the same database.
-	Repo                 *db.Repository
+	Repo                 bronzeRepository
 	Registry             *Registry
 	Router               *Router
 	Store                *orion.Store
@@ -34,6 +47,18 @@ type Service struct {
 	Logger               *slog.Logger
 	RPCURL               string
 	CoverageRefreshEvery time.Duration
+	// handleBundle is the per-ledger fold step the run loops drive; nil means
+	// processBundle (production). Tests inject a stub so a loop's cadence
+	// behavior is observable without the fold's gold/registry dependencies.
+	handleBundle func(ctx context.Context, bundle *db.RawLedgerBundle) error
+}
+
+// bundleHandler resolves the per-ledger fold step (see handleBundle).
+func (s *Service) bundleHandler() func(ctx context.Context, bundle *db.RawLedgerBundle) error {
+	if s.handleBundle != nil {
+		return s.handleBundle
+	}
+	return s.processBundle
 }
 
 func (s *Service) Run(ctx context.Context) error {
@@ -165,12 +190,20 @@ func (s *Service) runReplay(ctx context.Context) error {
 			break
 		}
 		for _, bundle := range bundles {
-			if err := s.processBundle(ctx, bundle); err != nil {
+			if err := s.bundleHandler()(ctx, bundle); err != nil {
 				return err
 			}
 			current = bundle.LedgerSeq + 1
 			s.Metrics.ReplayLag.Set(float64(endLedger - bundle.LedgerSeq))
-			s.refreshCoverage(ctx, current)
+			// Coverage gauges are refreshed by the watchCoverage ticker only — never
+			// from this loop. Each refresh runs two COUNT(*) scans over raw_ledgers,
+			// one of them over the whole ledger_seq <= cursor prefix, so a per-ledger
+			// refresh costs O(rows already ingested) per folded ledger — O(N²) across
+			// a mainnet replay window of ~6.8M ledgers, and enough load on a shared
+			// bronze to collapse a live ingest campaign (~300 -> ~148 l/s measured
+			// 2026-07-10 the moment the fold started alongside it). Keep the hot loop
+			// free of coverage queries; processBundle still advances the health
+			// cursor per ledger.
 		}
 		s.Metrics.BatchesProcessed.Inc()
 	}
@@ -266,7 +299,7 @@ func (s *Service) runLive(ctx context.Context) error {
 				}
 				continue
 			}
-			if err := s.processBundle(ctx, bundle); err != nil {
+			if err := s.bundleHandler()(ctx, bundle); err != nil {
 				s.Metrics.QueueConsumeError.Inc()
 				s.Logger.Error("process live bundle", "ledger", env.LedgerSeq, "error", err)
 				if err := msg.Nak(); err != nil {
@@ -280,7 +313,9 @@ func (s *Service) runLive(ctx context.Context) error {
 				continue
 			}
 			currentCursor = env.LedgerSeq
-			s.refreshCoverage(ctx, currentCursor)
+			// No coverage refresh here: it runs O(rows) COUNT(*) scans over
+			// raw_ledgers and would fire once per consumed envelope — see the note
+			// in runReplay's loop. The watchCoverage ticker is the sole refresher.
 		}
 	}
 }
@@ -623,6 +658,12 @@ func (s *Service) processBundle(ctx context.Context, bundle *db.RawLedgerBundle)
 		h.LatestLedger = bundle.LedgerSeq
 		h.LastUpdatedAt = time.Now().UTC()
 	})
+
+	// The silver dump fires after this ledger is fully folded AND persisted, so
+	// the file always corresponds to a gold-committed cursor position.
+	if err := s.maybeDumpSilverSnapshot(bundle.LedgerSeq); err != nil {
+		return err
+	}
 	return nil
 }
 

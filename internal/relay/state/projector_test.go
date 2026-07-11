@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"sort"
 	"testing"
+	"time"
 
 	"github.com/daccred/lidapters/bindings"
 	"github.com/daccred/lidapters/blend/contracts"
@@ -274,4 +275,61 @@ func closeMetaV0WithChanges(t *testing.T, networkPassphrase string, ledgerSeq ui
 		t.Fatalf("marshal lcm: %v", err)
 	}
 	return raw
+}
+
+// fakeCloseTimeAdapter wraps fakeAdapter with the close-time-aware decode
+// seam, recording what the projector hands it. When the adapter offers
+// DecodeStateAt, the projector must prefer it and thread the ledger's own
+// close time from the raw meta — the input the mainnet oracle-aggregator
+// staleness window depends on.
+type fakeCloseTimeAdapter struct {
+	fakeAdapter
+	atCalls    int
+	plainCalls int
+	gotClose   time.Time
+}
+
+func (f *fakeCloseTimeAdapter) DecodeStateAt(prior *bindings.LedgerState, changes []bindings.ContractDataChange, ledgerSeq int64, closeTime time.Time) (*bindings.LedgerState, error) {
+	f.atCalls++
+	f.gotClose = closeTime
+	return f.fakeAdapter.DecodeState(prior, changes, ledgerSeq)
+}
+
+func (f *fakeCloseTimeAdapter) DecodeState(prior *bindings.LedgerState, changes []bindings.ContractDataChange, ledgerSeq int64) (*bindings.LedgerState, error) {
+	f.plainCalls++
+	return f.fakeAdapter.DecodeState(prior, changes, ledgerSeq)
+}
+
+func TestProjector_PrefersCloseTimeDecoder(t *testing.T) {
+	t.Parallel()
+
+	const wantCloseUnix = 1782473124
+
+	hashA := xdr.Hash{0xaa}
+	rawMeta := closeMetaV0WithChanges(t, network.TestNetworkPassphrase, 300, xdr.LedgerEntryChanges{
+		createChange(t, contractDataLedgerEntry(t, hashA, "Config", "a")),
+	})
+	// Stamp the ledger's close time into the meta (the shared helper leaves it
+	// zero): unmarshal, set ScpValue.CloseTime, re-marshal.
+	var lcm xdr.LedgerCloseMeta
+	if err := lcm.UnmarshalBinary(rawMeta); err != nil {
+		t.Fatalf("unmarshal meta: %v", err)
+	}
+	lcm.V0.LedgerHeader.Header.ScpValue.CloseTime = xdr.TimePoint(wantCloseUnix)
+	stamped, err := lcm.MarshalBinary()
+	if err != nil {
+		t.Fatalf("marshal meta: %v", err)
+	}
+
+	adapter := &fakeCloseTimeAdapter{fakeAdapter: fakeAdapter{ownAll: true}}
+	if _, err := NewProjector(adapter, network.TestNetworkPassphrase).Project(nil, stamped, 300); err != nil {
+		t.Fatalf("project: %v", err)
+	}
+
+	if adapter.atCalls != 1 || adapter.plainCalls != 0 {
+		t.Fatalf("DecodeStateAt calls = %d, DecodeState calls = %d; the close-time decode must be preferred", adapter.atCalls, adapter.plainCalls)
+	}
+	if got := adapter.gotClose; !got.Equal(time.Unix(wantCloseUnix, 0)) {
+		t.Fatalf("close time handed to decode = %v, want %v (the meta's own close time)", got, time.Unix(wantCloseUnix, 0).UTC())
+	}
 }

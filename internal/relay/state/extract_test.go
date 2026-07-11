@@ -67,7 +67,7 @@ func TestExtract_EvictionTTLRestore(t *testing.T) {
 				t.Fatalf("decode raw meta: %v", err)
 			}
 
-			got, err := ExtractContractDataChanges(sc.Network, raw)
+			got, _, err := ExtractContractDataChanges(sc.Network, raw)
 			if err != nil {
 				t.Fatalf("extract changes: %v", err)
 			}
