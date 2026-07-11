@@ -156,6 +156,55 @@ func TestPersistBatchBuffersOnlyNonEmptyLedgers(t *testing.T) {
 	}
 }
 
+// TestSprintModeSkipsGoldWrites pins the checkpoint sprint (gold_writes=false)
+// on the real fold path: a bundle whose Blend-shaped event WOULD quarantine
+// (ledger 6, same fixture as the batching test above) buffers nothing — every
+// flush carries zero LedgerPersist entries, only cursor advances — while the
+// cursor targets are identical to the normal mode's. Stage isolation: the
+// sprint persists the ordered fold's checkpoints + cursor and nothing else.
+func TestSprintModeSkipsGoldWrites(t *testing.T) {
+	t.Parallel()
+	run := func(goldWrites bool) []persistFlush {
+		svc, flushes := persistBatchService(t, 10, 4, 0)
+		if !goldWrites {
+			off := false
+			svc.Config.Replay.GoldWrites = &off
+		}
+		repo := svc.Repo.(*fakeBronzeRepo)
+		repo.bundles[5].ContractEvents = []models.RawContractEvent{{
+			TransactionHash: "tx-6", EventIndex: 0, ContractID: "CCSUPPLY", Topic: "supply", Raw: []byte("supply"),
+		}}
+		if err := svc.runReplay(context.Background()); err != nil {
+			t.Fatalf("runReplay (gold_writes=%v): %v", goldWrites, err)
+		}
+		return *flushes
+	}
+
+	normal := run(true)
+	sprint := run(false)
+
+	// Sanity on the fixture: normal mode DOES buffer ledger 6's quarantine.
+	if len(normal) != 3 || len(normal[1].entryLedgers) != 1 || normal[1].entryLedgers[0] != 6 {
+		t.Fatalf("normal-mode flushes = %+v, want ledger 6 buffered in the middle batch", normal)
+	}
+	// Sprint: zero entries everywhere — the batches carry the cursor alone.
+	for i, f := range sprint {
+		if len(f.entryLedgers) != 0 {
+			t.Errorf("sprint flush %d carried entries %v, want none", i, f.entryLedgers)
+		}
+	}
+	// Cursor targets unchanged vs normal mode: the fold's cadence is identical.
+	gotCursors, wantCursors := flushCursors(sprint), flushCursors(normal)
+	if len(gotCursors) != len(wantCursors) {
+		t.Fatalf("sprint flush cursors = %v, want %v", gotCursors, wantCursors)
+	}
+	for i := range wantCursors {
+		if gotCursors[i] != wantCursors[i] {
+			t.Fatalf("sprint flush cursors = %v, want %v", gotCursors, wantCursors)
+		}
+	}
+}
+
 // TestPersistBatchFlushesBeforeSnapshotPin pins the snapshot interaction: the
 // pin flushes the open batch FIRST (cursor exactly at the pin), and only then
 // does the dump write — asserted by the persist seam observing no snapshot

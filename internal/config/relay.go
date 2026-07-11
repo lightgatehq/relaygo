@@ -78,6 +78,35 @@ type RelayReplayConfig struct {
 	// CheckpointIntervalLedgers stores full fold checkpoints every N replay
 	// ledgers, plus always at replay end. <= 0 disables periodic checkpoints.
 	CheckpointIntervalLedgers int64 `yaml:"checkpoint_interval_ledgers"`
+	// GoldWrites false turns the replay into a "checkpoint sprint" — stage
+	// isolation for the ordered fold. The fold still applies state, records
+	// discoveries, and persists fold checkpoints + the cursor, but produces NO
+	// gold entity writes: no Transform, no activities/snapshots/quarantine/
+	// config records. What the sprint leaves behind is exactly the checkpoint
+	// lattice a phase-2 chunked replay (parallel_chunks below) seeds from.
+	// Pointer so an absent key keeps today's behavior: nil or true = full gold
+	// writes (see GoldWritesEnabled).
+	GoldWrites *bool `yaml:"gold_writes"`
+	// ParallelChunks > 1 splits an EXPLICIT replay range (start_ledger and
+	// end_ledger both required) into K in-process chunks at stored fold
+	// checkpoints: chunk 1 folds from start with a nil prior, chunk i>1 is
+	// seeded from the checkpoint at the previous chunk's end ledger — the
+	// continuity invariant that makes the chunked fold equal the serial one.
+	// Each chunk runs its own child pipeline (own registry, own chunk cursor);
+	// the main cursor is reconciled to end_ledger only when every chunk
+	// completes. Requires gold_writes enabled — a chunked sprint is pointless
+	// and unsupported. Memory is K x the single pipeline's ceiling (decode
+	// lookahead x ~2-5 MB per dense ledger, plus one LedgerState per chunk);
+	// size K x decode_workers <= cores. 0/1 (the default) is the single
+	// pipeline, byte-for-byte today's replay.
+	ParallelChunks int `yaml:"parallel_chunks"`
+}
+
+// GoldWritesEnabled resolves the gold_writes tri-state: nil (key absent) or
+// true means full gold writes — today's behavior; only an explicit false
+// selects the checkpoint sprint.
+func (r RelayReplayConfig) GoldWritesEnabled() bool {
+	return r.GoldWrites == nil || *r.GoldWrites
 }
 
 type RelayQueueConfig struct {
@@ -261,6 +290,14 @@ func LoadRelay(path string) (*RelayConfig, error) {
 	}
 	if cfg.Mode == "replay" && cfg.Replay.WaitForBronze && cfg.Replay.EndLedger <= 0 {
 		return nil, fmt.Errorf("replay.end_ledger must be fixed when wait_for_bronze is enabled")
+	}
+	if cfg.Replay.ParallelChunks > 1 {
+		if !cfg.Replay.GoldWritesEnabled() {
+			return nil, fmt.Errorf("replay.parallel_chunks > 1 requires gold_writes: a chunked checkpoint sprint is unsupported")
+		}
+		if cfg.Replay.StartLedger <= 0 || cfg.Replay.EndLedger <= 0 {
+			return nil, fmt.Errorf("replay.parallel_chunks > 1 requires an explicit replay.start_ledger and replay.end_ledger")
+		}
 	}
 	return &cfg, nil
 }

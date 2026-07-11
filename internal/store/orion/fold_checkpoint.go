@@ -41,6 +41,32 @@ type LoadedFoldCheckpoint struct {
 	StateChecksum     string
 }
 
+// ListFoldCheckpointLedgers lists the distinct fold-checkpoint ledgers stored
+// for a cursor strictly inside (start, end), ascending. Read-only: it is the
+// chunk planner's input — the split points a chunked replay may seed from
+// (checkpoints AT start or end are useless as splits, hence the open interval).
+func (s *Store) ListFoldCheckpointLedgers(ctx context.Context, cursorName string, start, end int64) ([]int64, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT ledger
+		FROM relay_fold_checkpoints
+		WHERE cursor_name = $1 AND ledger > $2 AND ledger < $3
+		ORDER BY ledger
+	`, cursorName, start, end)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var ledger int64
+		if err := rows.Scan(&ledger); err != nil {
+			return nil, err
+		}
+		out = append(out, ledger)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) LoadLatestFoldCheckpoints(ctx context.Context, cursorName string, atOrBefore int64) ([]LoadedFoldCheckpoint, error) {
 	rows, err := s.pool.Query(ctx, `
 		WITH latest AS (

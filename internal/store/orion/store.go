@@ -209,6 +209,26 @@ func (s *Store) PersistLedgers(
 	return tx.Commit(ctx)
 }
 
+// AdvanceCursor commits a bare cursor upsert in its own (small) transaction —
+// the chunked replay's reconciliation step: once every chunk has committed its
+// full range under its own chunk cursor, the MAIN cursor advances to the range
+// end. Same upsert as PersistLedgers' cursor write (GREATEST semantics
+// included), so it can never move a cursor backwards.
+func (s *Store) AdvanceCursor(ctx context.Context, cursorName, cursorKind string, ledgerSeq int64) error {
+	if ledgerSeq <= 0 {
+		return fmt.Errorf("gold cursor ledger must be > 0")
+	}
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := upsertCursor(ctx, tx, cursorName, cursorKind, ledgerSeq); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // persistLedgerLightInTx is persistLedgerInTx minus the seven high-volume
 // tables the vectorized path flushes set-based for the whole batch — exactly
 // the per-adapter/per-key writes whose relative order matters.
