@@ -187,6 +187,14 @@ func (s *Service) runReplayDecodeAhead(ctx context.Context, startLedger, endLedg
 		f.bundle = nil
 	}
 
+	// The futures channel closed: every enqueued ledger is folded. Commit the
+	// final (possibly short) persist batch before reporting the producer's
+	// terminal state — these ledgers are complete regardless of why the
+	// producer stopped.
+	if err := s.flushPersist(ctx); err != nil {
+		return err
+	}
+
 	select {
 	case err := <-fetchErr:
 		return err
