@@ -39,6 +39,12 @@ func ExtractContractDataChanges(networkPassphrase string, rawMeta []byte) ([]bin
 	if err := xdr.SafeUnmarshal(rawMeta, &lcm); err != nil {
 		return nil, time.Time{}, fmt.Errorf("decode LedgerCloseMeta: %w", err)
 	}
+	return ExtractContractDataChangesFromLedgerCloseMeta(networkPassphrase, lcm)
+}
+
+// ExtractContractDataChangesFromLedgerCloseMeta reuses a caller-decoded close
+// meta so event extraction, discovery, and state projection share one XDR decode.
+func ExtractContractDataChangesFromLedgerCloseMeta(networkPassphrase string, lcm xdr.LedgerCloseMeta) ([]bindings.ContractDataChange, time.Time, error) {
 	ledgerSeq := lcm.LedgerSequence()
 	closeTime := time.Unix(lcm.LedgerCloseTime(), 0).UTC()
 

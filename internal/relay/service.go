@@ -18,6 +18,7 @@ import (
 	"github.com/orion/lightgate-relay/internal/observability"
 	"github.com/orion/lightgate-relay/internal/outbox"
 	"github.com/orion/lightgate-relay/internal/store/orion"
+	"github.com/stellar/go-stellar-sdk/xdr"
 )
 
 // bronzeRepository is the slice of *db.Repository the Service uses. It exists
@@ -29,6 +30,7 @@ type bronzeRepository interface {
 	LatestRawLedger(ctx context.Context) (int64, bool, error)
 	ListRawLedgerBundlesWithOptions(ctx context.Context, fromLedger, toLedger int64, limit int, opts db.RawLedgerBundleOptions) ([]*db.RawLedgerBundle, error)
 	GetRawLedgerBundle(ctx context.Context, ledgerSeq int64) (*db.RawLedgerBundle, error)
+	CatchupChunkState(ctx context.Context, ledgerSeq int64) (found bool, bronzeVerified bool, err error)
 	Pool() *pgxpool.Pool
 }
 
@@ -151,18 +153,25 @@ func (s *Service) runReplay(ctx context.Context) error {
 			return err
 		}
 		if found {
-			startLedger = cursor + 1
-			// Resuming a prior pass mid-window: this fresh instance's in-memory fold
-			// accumulator (priorState) is nil while the cursor sits far past the deploy
-			// floor, so — exactly like the live cold start — hydrate the config-class
-			// state (oracle map + prices, pool + reserve config) from gold before the
-			// first fold. Without this a relay handover/crash-resume re-folds the tail
-			// with no prices and diverges from a cold one-pass run (null valuations
-			// over good gold — the restart bug, on the replay axis). An explicitly
-			// pinned start_ledger skips this: a reprojection from the floor rebuilds
-			// config from bronze itself.
-			if err := s.seedConfigState(ctx, cursor); err != nil {
-				return fmt.Errorf("seed config state on replay resume: %w", err)
+			if checkpointLedger, ok, err := s.restoreFoldCheckpoint(ctx, cursor); err != nil {
+				return fmt.Errorf("restore fold checkpoint on replay resume: %w", err)
+			} else if ok {
+				startLedger = checkpointLedger + 1
+				s.Logger.Info("restored relay fold checkpoint", "checkpoint_ledger", checkpointLedger, "cursor_ledger", cursor)
+			} else {
+				startLedger = cursor + 1
+				// Resuming a prior pass mid-window: this fresh instance's in-memory fold
+				// accumulator (priorState) is nil while the cursor sits far past the deploy
+				// floor, so — exactly like the live cold start — hydrate the config-class
+				// state (oracle map + prices, pool + reserve config) from gold before the
+				// first fold. Without this a relay handover/crash-resume re-folds the tail
+				// with no prices and diverges from a cold one-pass run (null valuations
+				// over good gold — the restart bug, on the replay axis). An explicitly
+				// pinned start_ledger skips this: a reprojection from the floor rebuilds
+				// config from bronze itself.
+				if err := s.seedConfigState(ctx, cursor); err != nil {
+					return fmt.Errorf("seed config state on replay resume: %w", err)
+				}
 			}
 		} else {
 			startLedger = 1
@@ -184,6 +193,7 @@ func (s *Service) runReplay(ctx context.Context) error {
 		s.Logger.Info("replay range already complete", "start", startLedger, "end", endLedger)
 		return nil
 	}
+	s.Config.Replay.EndLedger = endLedger
 	// Replay's blend-state-coverage cap is gone; one projection path, mode is a
 	// parameter. The cross-process checkpoint race (the old replay coverage cap)
 	// disappears once state is built in-process from bronze raw_meta — replay just
@@ -197,7 +207,7 @@ func (s *Service) runReplay(ctx context.Context) error {
 	})
 	s.refreshCoverage(ctx, startLedger)
 	go s.watchCoverage(ctx, startLedger)
-	s.Logger.Info("starting replay", "start_ledger", startLedger, "end_ledger", endLedger, "batch_size", s.Config.Replay.BatchSize)
+	s.Logger.Info("starting replay", "start_ledger", startLedger, "end_ledger", endLedger, "batch_size", s.Config.Replay.BatchSize, "event_source", s.Config.Replay.EventSource)
 	if s.Config.Replay.DecodeWorkers > 0 {
 		// Decode-ahead replay (config-as-mode): the stateless per-ledger decode
 		// runs on a bounded worker pool ahead of the fold cursor; the serial
@@ -207,10 +217,7 @@ func (s *Service) runReplay(ctx context.Context) error {
 		return s.runReplayDecodeAhead(ctx, startLedger, endLedger)
 	}
 	for current <= endLedger {
-		bundles, err := s.Repo.ListRawLedgerBundlesWithOptions(ctx, current, endLedger, s.Config.Replay.BatchSize, db.RawLedgerBundleOptions{
-			IncludeTransactions: s.Config.Replay.IncludeTransactions,
-			IncludeOperations:   s.Config.Replay.IncludeOperations,
-		})
+		bundles, err := s.readContiguousBatch(ctx, current, endLedger, s.Config.Replay.WaitForBronze)
 		if err != nil {
 			return err
 		}
@@ -323,18 +330,10 @@ func (s *Service) runLive(ctx context.Context) error {
 				}
 				continue
 			}
-			bundle, err := s.Repo.GetRawLedgerBundle(ctx, env.LedgerSeq)
+			nextCursor, err := s.processRawRange(ctx, currentCursor+1, env.LedgerSeq, false)
 			if err != nil {
 				s.Metrics.QueueConsumeError.Inc()
-				s.Logger.Error("fetch raw ledger bundle", "ledger", env.LedgerSeq, "error", err)
-				if err := msg.Nak(); err != nil {
-					s.Logger.Warn("nack live message after fetch failure", "ledger", env.LedgerSeq, "error", err)
-				}
-				continue
-			}
-			if err := s.bundleHandler()(ctx, bundle); err != nil {
-				s.Metrics.QueueConsumeError.Inc()
-				s.Logger.Error("process live bundle", "ledger", env.LedgerSeq, "error", err)
+				s.Logger.Error("process contiguous live range", "from_ledger", currentCursor+1, "to_ledger", env.LedgerSeq, "error", err)
 				if err := msg.Nak(); err != nil {
 					s.Logger.Warn("nack live message after process failure", "ledger", env.LedgerSeq, "error", err)
 				}
@@ -345,12 +344,29 @@ func (s *Service) runLive(ctx context.Context) error {
 				s.Logger.Error("ack live message", "ledger", env.LedgerSeq, "error", err)
 				continue
 			}
-			currentCursor = env.LedgerSeq
+			currentCursor = nextCursor
 			// No coverage refresh here: it runs O(rows) COUNT(*) scans over
 			// raw_ledgers and would fire once per consumed envelope — see the note
 			// in runReplay's loop. The watchCoverage ticker is the sole refresher.
 		}
 	}
+}
+
+func (s *Service) processRawRange(ctx context.Context, fromLedger, toLedger int64, waitForBronze bool) (int64, error) {
+	current := fromLedger
+	for current <= toLedger {
+		bundles, err := s.readContiguousBatch(ctx, current, toLedger, waitForBronze)
+		if err != nil {
+			return current - 1, err
+		}
+		for _, bundle := range bundles {
+			if err := s.bundleHandler()(ctx, bundle); err != nil {
+				return current - 1, err
+			}
+			current = bundle.LedgerSeq + 1
+		}
+	}
+	return current - 1, nil
 }
 
 // seedConfigState hydrates each config-stateful adapter's priorState from the
@@ -474,6 +490,13 @@ func (s *Service) discoverContracts(ctx context.Context, bundle *db.RawLedgerBun
 	return s.applyDiscoveries(ctx, bundle.LedgerSeq, found)
 }
 
+func (s *Service) persistDiscoveredContracts(ctx context.Context, bundle *db.RawLedgerBundle, discoveries map[string][]DiscoveredContract) error {
+	if bundle == nil {
+		return nil
+	}
+	return s.applyDiscoveries(ctx, bundle.LedgerSeq, discoveries)
+}
+
 // scanDiscoveries runs each registration's factory-event scan over the raw
 // close-meta. It is the STATELESS half of discovery — pure per-ledger decode,
 // safe to run concurrently ahead of the fold cursor (decode-ahead replay does).
@@ -483,14 +506,25 @@ func (s *Service) scanDiscoveries(bundle *db.RawLedgerBundle) (map[string][]Disc
 	if s.Registry == nil || len(bundle.RawMeta) == 0 {
 		return nil, nil
 	}
+	var meta xdr.LedgerCloseMeta
+	if err := xdr.SafeUnmarshal(bundle.RawMeta, &meta); err != nil {
+		return nil, fmt.Errorf("decode discovery close-meta ledger %d: %w", bundle.LedgerSeq, err)
+	}
+	return s.scanDiscoveriesFromMeta(bundle.LedgerSeq, meta)
+}
+
+func (s *Service) scanDiscoveriesFromMeta(ledgerSeq int64, meta xdr.LedgerCloseMeta) (map[string][]DiscoveredContract, error) {
+	if s.Registry == nil {
+		return nil, nil
+	}
 	var out map[string][]DiscoveredContract
 	for _, reg := range s.Registry.All() {
 		if reg.DiscoverContracts == nil {
 			continue
 		}
-		found, err := reg.DiscoverContracts(bundle.RawMeta)
+		found, err := reg.DiscoverContracts(meta)
 		if err != nil {
-			return nil, fmt.Errorf("discover contracts %s ledger %d: %w", reg.AdapterID, bundle.LedgerSeq, err)
+			return nil, fmt.Errorf("discover contracts %s ledger %d: %w", reg.AdapterID, ledgerSeq, err)
 		}
 		if len(found) == 0 {
 			continue
@@ -602,7 +636,11 @@ func (s *Service) ratifyEligibleDiscoveries(ctx context.Context, ledgerSeq int64
 }
 
 func (s *Service) processBundle(ctx context.Context, bundle *db.RawLedgerBundle) error {
-	return s.processBundlePre(ctx, bundle, nil)
+	pre, err := s.decodeAhead(bundle)
+	if err != nil {
+		return err
+	}
+	return s.processBundlePre(ctx, bundle, pre)
 }
 
 // predecodedLedger carries the stateless per-ledger decode results a
@@ -742,13 +780,22 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 	// which is byte-for-byte today's one-transaction-per-ledger behavior.
 	s.pendingLedgers++
 	s.pendingCursor = bundle.LedgerSeq
-	if len(writes) > 0 || len(routed.Quarantine) > 0 || len(configRecords) > 0 {
+	var checkpoints []orion.FoldCheckpoint
+	if s.shouldCheckpoint(bundle.LedgerSeq, s.Config.Replay.EndLedger) {
+		var err error
+		checkpoints, err = s.buildFoldCheckpoints(bundle.LedgerSeq)
+		if err != nil {
+			return err
+		}
+	}
+	if len(writes) > 0 || len(routed.Quarantine) > 0 || len(configRecords) > 0 || len(checkpoints) > 0 {
 		s.pendingPersist = append(s.pendingPersist, orion.LedgerPersist{
 			LedgerSeq:         bundle.LedgerSeq,
 			CloseTime:         bundle.CloseTime,
 			Writes:            writes,
 			RoutingQuarantine: routed.Quarantine,
 			ConfigRecords:     configRecords,
+			FoldCheckpoints:   checkpoints,
 		})
 	}
 	// The snapshot pin always flushes the open batch first, so the dump below
@@ -810,7 +857,12 @@ func (s *Service) flushPersist(ctx context.Context) error {
 	s.Metrics.CursorLedger.Set(float64(s.pendingCursor))
 	s.pendingPersist = nil
 	s.pendingLedgers = 0
+	s.pendingCursor = 0
 	return nil
+}
+
+func (s *Service) usesRawMetaEvents() bool {
+	return s.Config != nil && s.Config.Replay.EventSource == "raw_meta"
 }
 
 func (s *Service) watchCoverage(ctx context.Context, startLedger int64) {
