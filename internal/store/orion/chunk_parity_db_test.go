@@ -324,6 +324,86 @@ func TestChunkedCommitParityC1RowWise(t *testing.T) {
 	assertChunkParity(t, "row-wise", serial, chunkParityDigest(t, ctx, pool))
 }
 
+// TestChangeOnlyComparesAtStoredPrecision pins the change-only guards to the
+// column's STORED precision. The fold emits full-precision decimal strings
+// (q4w_pct is a per-ledger time-weighted ratio; numeric(20,10) in the table),
+// so comparing the unrounded staged value against the rounded stored
+// predecessor sees a perpetual "change" and appends a row that is
+// byte-identical once stored — row bloat in a serial fold, and an
+// irreproducible decision for the chunked replay's boundary repair (which can
+// only compare stored against stored). Two emissions that round to the same
+// stored value must produce ONE row, in-batch and across batches.
+func TestChangeOnlyComparesAtStoredPrecision(t *testing.T) {
+	pool := newTestPool(t)
+	store := New(pool)
+	ctx := context.Background()
+
+	backstop := func(l int64, pct string) LedgerPersist {
+		return LedgerPersist{LedgerSeq: l, CloseTime: chunkCloseTime(l), Writes: []AdapterLedgerWrite{{
+			AdapterID: "blend", Protocol: "blend",
+			Output: &bindings.TransformOutput{
+				Backstops: []bindings.Backstop{{
+					Protocol: "blend", ContractID: "CPOOL", BackstopContract: "CBACK",
+					SharesRaw: "5553698733591", Q4WPct: pct, LedgerSeq: l,
+				}},
+			},
+		}}}
+	}
+	// All three round to 0.0000018006 at numeric(20,10); 103 shares a batch
+	// with 101 (in-batch LAG), 105 arrives in a later batch (LATERAL against
+	// the stored row).
+	if err := store.PersistLedgers(ctx, "relay_parity", "event_tail", 103, []LedgerPersist{
+		backstop(101, "0.0000018005513"),
+		backstop(103, "0.0000018005771"),
+	}); err != nil {
+		t.Fatalf("persist batch 1: %v", err)
+	}
+	if err := store.PersistLedgers(ctx, "relay_parity", "event_tail", 105, []LedgerPersist{
+		backstop(105, "0.0000018006402"),
+	}); err != nil {
+		t.Fatalf("persist batch 2: %v", err)
+	}
+	var ledgers []int64
+	rows, err := pool.Query(ctx, `SELECT ledger FROM blend_backstop_snapshots WHERE contract='CPOOL' ORDER BY ledger`)
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var l int64
+		if err := rows.Scan(&l); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		ledgers = append(ledgers, l)
+	}
+	if len(ledgers) != 1 || ledgers[0] != 101 {
+		t.Errorf("backstop snapshot ledgers = %v, want [101] — emissions that round to the same stored value must not append rows", ledgers)
+	}
+
+	// Row-wise writer: same contract.
+	truncateGold(t, pool)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	for _, lp := range []LedgerPersist{backstop(101, "0.0000018005513"), backstop(103, "0.0000018005771")} {
+		if err := store.persistLedgerInTx(ctx, tx, "relay_parity", lp, 0); err != nil {
+			t.Fatalf("row-wise persist %d: %v", lp.LedgerSeq, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM blend_backstop_snapshots WHERE contract='CPOOL'`).Scan(&n); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if n != 1 {
+		t.Errorf("row-wise wrote %d backstop rows, want 1", n)
+	}
+}
+
 // TestChunkedCommitParityC2HighestLedgerWins pins C2: the current-state
 // upserts must resolve to the highest-ledger write regardless of chunk
 // completion order — the asset price, the contract's status, its

@@ -804,9 +804,9 @@ func insertPositionSnapshots(ctx context.Context, tx pgx.Tx, closeTime time.Time
 					ORDER BY ledger DESC
 					LIMIT 1
 				) prev
-				WHERE prev.share_amount IS NOT DISTINCT FROM NULLIF($7,'')::numeric
-				  AND prev.asset_amount IS NOT DISTINCT FROM NULLIF($8,'')::numeric
-				  AND prev.usd_value    IS NOT DISTINCT FROM NULLIF($9,'')::numeric
+				WHERE prev.share_amount IS NOT DISTINCT FROM NULLIF($7,'')::numeric(40,0)
+				  AND prev.asset_amount IS NOT DISTINCT FROM NULLIF($8,'')::numeric(40,0)
+				  AND prev.usd_value    IS NOT DISTINCT FROM NULLIF($9,'')::numeric(40,18)
 				  AND prev.apy          IS NOT DISTINCT FROM NULLIF($10,'')::numeric
 			)
 			ON CONFLICT (time, ledger, address, protocol, contract, asset_id, position_type) DO UPDATE SET
@@ -876,17 +876,17 @@ func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time
 					ORDER BY ledger DESC
 					LIMIT 1
 				) prev
-				WHERE prev.total_supplied  IS NOT DISTINCT FROM NULLIF($5,'')::numeric
-				  AND prev.total_borrowed  IS NOT DISTINCT FROM NULLIF($6,'')::numeric
+				WHERE prev.total_supplied  IS NOT DISTINCT FROM NULLIF($5,'')::numeric(40,0)
+				  AND prev.total_borrowed  IS NOT DISTINCT FROM NULLIF($6,'')::numeric(40,0)
 				  AND prev.utilization     IS NOT DISTINCT FROM NULLIF($7,'')::numeric
 				  AND prev.supply_apy      IS NOT DISTINCT FROM NULLIF($8,'')::numeric
 				  AND prev.borrow_apy      IS NOT DISTINCT FROM NULLIF($9,'')::numeric
-				  AND prev.supply_cap      IS NOT DISTINCT FROM NULLIF($10,'')::numeric
-				  AND prev.borrow_cap      IS NOT DISTINCT FROM NULLIF($11,'')::numeric
-				  AND prev.c_factor        IS NOT DISTINCT FROM NULLIF($12,'')::numeric
-				  AND prev.l_factor        IS NOT DISTINCT FROM NULLIF($13,'')::numeric
-				  AND prev.b_rate          IS NOT DISTINCT FROM NULLIF($14,'')::numeric
-				  AND prev.d_rate          IS NOT DISTINCT FROM NULLIF($15,'')::numeric
+				  AND prev.supply_cap      IS NOT DISTINCT FROM NULLIF($10,'')::numeric(40,0)
+				  AND prev.borrow_cap      IS NOT DISTINCT FROM NULLIF($11,'')::numeric(40,0)
+				  AND prev.c_factor        IS NOT DISTINCT FROM NULLIF($12,'')::numeric(12,8)
+				  AND prev.l_factor        IS NOT DISTINCT FROM NULLIF($13,'')::numeric(12,8)
+				  AND prev.b_rate          IS NOT DISTINCT FROM NULLIF($14,'')::numeric(40,18)
+				  AND prev.d_rate          IS NOT DISTINCT FROM NULLIF($15,'')::numeric(40,18)
 				  AND prev.oracle_contract IS NOT DISTINCT FROM NULLIF($16,'')
 				  AND prev.reserve_config  IS NOT DISTINCT FROM $17::jsonb
 			)
@@ -954,7 +954,7 @@ func insertReserveEmissionSnapshots(ctx context.Context, tx pgx.Tx, observedAt t
 					ORDER BY ledger DESC
 					LIMIT 1
 				) prev
-				WHERE prev.eps          IS NOT DISTINCT FROM NULLIF($6,'')::numeric
+				WHERE prev.eps          IS NOT DISTINCT FROM NULLIF($6,'')::numeric(40,0)
 				  AND prev.expiration   IS NOT DISTINCT FROM $7
 				  AND prev.emission_apy IS NOT DISTINCT FROM NULLIF($8,'')::numeric
 			)
@@ -1013,13 +1013,13 @@ func insertBackstopSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Tim
 					LIMIT 1
 				) prev
 				WHERE prev.backstop_contract IS NOT DISTINCT FROM $4
-				  AND prev.shares      IS NOT DISTINCT FROM NULLIF($5,'')::numeric
-				  AND prev.lp_tokens   IS NOT DISTINCT FROM NULLIF($6,'')::numeric
-				  AND prev.q4w_shares  IS NOT DISTINCT FROM NULLIF($7,'')::numeric
-				  AND prev.q4w_pct     IS NOT DISTINCT FROM NULLIF($8,'')::numeric
-				  AND prev.blnd_amount IS NOT DISTINCT FROM NULLIF($9,'')::numeric
-				  AND prev.usdc_amount IS NOT DISTINCT FROM NULLIF($10,'')::numeric
-				  AND prev.usd_value   IS NOT DISTINCT FROM NULLIF($11,'')::numeric
+				  AND prev.shares      IS NOT DISTINCT FROM NULLIF($5,'')::numeric(40,0)
+				  AND prev.lp_tokens   IS NOT DISTINCT FROM NULLIF($6,'')::numeric(40,0)
+				  AND prev.q4w_shares  IS NOT DISTINCT FROM NULLIF($7,'')::numeric(40,0)
+				  AND prev.q4w_pct     IS NOT DISTINCT FROM NULLIF($8,'')::numeric(20,10)
+				  AND prev.blnd_amount IS NOT DISTINCT FROM NULLIF($9,'')::numeric(40,0)
+				  AND prev.usdc_amount IS NOT DISTINCT FROM NULLIF($10,'')::numeric(40,0)
+				  AND prev.usd_value   IS NOT DISTINCT FROM NULLIF($11,'')::numeric(40,18)
 			)
 			ON CONFLICT (protocol, contract, ledger) DO UPDATE SET
 				observed_at = EXCLUDED.observed_at,
@@ -1077,16 +1077,16 @@ func insertPositionSummarySnapshots(ctx context.Context, tx pgx.Tx, observedAt t
 					ORDER BY ledger DESC
 					LIMIT 1
 				) prev
-				WHERE prev.deposited_usd            = COALESCE(NULLIF($4,''), '0')::numeric
-				  AND prev.borrowed_usd             = COALESCE(NULLIF($5,''), '0')::numeric
-				  AND prev.effective_collateral_usd = COALESCE(NULLIF($6,''), '0')::numeric
-				  AND prev.effective_liability_usd  = COALESCE(NULLIF($7,''), '0')::numeric
+				WHERE prev.deposited_usd            = COALESCE(NULLIF($4,''), '0')::numeric(40,18)
+				  AND prev.borrowed_usd             = COALESCE(NULLIF($5,''), '0')::numeric(40,18)
+				  AND prev.effective_collateral_usd = COALESCE(NULLIF($6,''), '0')::numeric(40,18)
+				  AND prev.effective_liability_usd  = COALESCE(NULLIF($7,''), '0')::numeric(40,18)
 				  AND prev.net_apy                  = COALESCE(NULLIF($8,''), '0')::numeric
-				  AND prev.net_apy_weight_usd       = COALESCE(NULLIF($9,''), '0')::numeric
+				  AND prev.net_apy_weight_usd       = COALESCE(NULLIF($9,''), '0')::numeric(40,18)
 				  AND prev.health_factor     IS NOT DISTINCT FROM NULLIF($10,'')::numeric
 				  AND prev.borrow_limit_pct  IS NOT DISTINCT FROM NULLIF($11,'')::numeric
-				  AND prev.borrow_cap_usd    IS NOT DISTINCT FROM NULLIF($12,'')::numeric
-				  AND prev.liquidation_price IS NOT DISTINCT FROM NULLIF($13,'')::numeric
+				  AND prev.borrow_cap_usd    IS NOT DISTINCT FROM NULLIF($12,'')::numeric(40,18)
+				  AND prev.liquidation_price IS NOT DISTINCT FROM NULLIF($13,'')::numeric(40,18)
 			)
 			ON CONFLICT (address, protocol, ledger) DO UPDATE SET
 				observed_at = EXCLUDED.observed_at,

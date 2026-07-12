@@ -48,6 +48,16 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// Change-only comparisons operate at STORED precision: every staged numeric
+// is cast to its column's declared type (numeric(40,0), numeric(20,10), ...)
+// before comparing, so the guard asks "would the stored row change?" — not
+// "does the full-precision emission differ?". The fold emits full-precision
+// strings (q4w_pct and the USD values especially), and comparing those
+// unrounded against the rounded stored predecessor sees a perpetual change:
+// redundant byte-identical rows in a serial fold, and a decision the chunked
+// replay's boundary repair (stored vs stored by construction) could never
+// reproduce. The row-wise writers apply the same casts.
+
 // withChangeOnlyFloor splices the change-only lookback floor into an insert
 // statement's LATERAL baseline (see PersistLedgersBounded). The value is an
 // int64 formatted here, never request input.
@@ -285,14 +295,14 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows, changeOnly
 			ORDER BY address, protocol, contract, asset_id, position_type, ledger, ord DESC
 		), staged AS (
 			SELECT s.ts, s.address, s.protocol, s.contract, s.asset_id, s.position_type, s.ledger, s.metadata,
-			       NULLIF(s.share_amount,'')::numeric AS share_amount,
-			       NULLIF(s.asset_amount,'')::numeric AS asset_amount,
-			       NULLIF(s.usd_value,'')::numeric    AS usd_value,
+			       NULLIF(s.share_amount,'')::numeric(40,0) AS share_amount,
+			       NULLIF(s.asset_amount,'')::numeric(40,0) AS asset_amount,
+			       NULLIF(s.usd_value,'')::numeric(40,18)    AS usd_value,
 			       NULLIF(s.apy,'')::numeric          AS apy,
 			       ROW_NUMBER() OVER w AS rn,
-			       LAG(NULLIF(s.share_amount,'')::numeric) OVER w AS l_share,
-			       LAG(NULLIF(s.asset_amount,'')::numeric) OVER w AS l_asset,
-			       LAG(NULLIF(s.usd_value,'')::numeric)    OVER w AS l_usd,
+			       LAG(NULLIF(s.share_amount,'')::numeric(40,0)) OVER w AS l_share,
+			       LAG(NULLIF(s.asset_amount,'')::numeric(40,0)) OVER w AS l_asset,
+			       LAG(NULLIF(s.usd_value,'')::numeric(40,18))    OVER w AS l_usd,
 			       LAG(NULLIF(s.apy,'')::numeric)          OVER w AS l_apy
 			FROM deduped s
 			WINDOW w AS (PARTITION BY s.address, s.protocol, s.contract, s.asset_id, s.position_type ORDER BY s.ledger)
@@ -343,31 +353,31 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows, changeOnly
 			ORDER BY protocol, contract, asset_id, ledger, ord DESC
 		), staged AS (
 			SELECT s.observed_at, s.protocol, s.contract, s.asset_id, s.ledger, s.metadata,
-			       NULLIF(s.total_supplied,'')::numeric AS total_supplied,
-			       NULLIF(s.total_borrowed,'')::numeric AS total_borrowed,
+			       NULLIF(s.total_supplied,'')::numeric(40,0) AS total_supplied,
+			       NULLIF(s.total_borrowed,'')::numeric(40,0) AS total_borrowed,
 			       NULLIF(s.utilization,'')::numeric AS utilization,
 			       NULLIF(s.supply_apy,'')::numeric AS supply_apy,
 			       NULLIF(s.borrow_apy,'')::numeric AS borrow_apy,
-			       NULLIF(s.supply_cap,'')::numeric AS supply_cap,
-			       NULLIF(s.borrow_cap,'')::numeric AS borrow_cap,
-			       NULLIF(s.c_factor,'')::numeric AS c_factor,
-			       NULLIF(s.l_factor,'')::numeric AS l_factor,
-			       NULLIF(s.b_rate,'')::numeric AS b_rate,
-			       NULLIF(s.d_rate,'')::numeric AS d_rate,
+			       NULLIF(s.supply_cap,'')::numeric(40,0) AS supply_cap,
+			       NULLIF(s.borrow_cap,'')::numeric(40,0) AS borrow_cap,
+			       NULLIF(s.c_factor,'')::numeric(12,8) AS c_factor,
+			       NULLIF(s.l_factor,'')::numeric(12,8) AS l_factor,
+			       NULLIF(s.b_rate,'')::numeric(40,18) AS b_rate,
+			       NULLIF(s.d_rate,'')::numeric(40,18) AS d_rate,
 			       NULLIF(s.oracle_contract,'') AS oracle_contract,
 			       s.reserve_config::jsonb AS reserve_config,
 			       ROW_NUMBER() OVER w AS rn,
-			       LAG(NULLIF(s.total_supplied,'')::numeric) OVER w AS l_ts,
-			       LAG(NULLIF(s.total_borrowed,'')::numeric) OVER w AS l_tb,
+			       LAG(NULLIF(s.total_supplied,'')::numeric(40,0)) OVER w AS l_ts,
+			       LAG(NULLIF(s.total_borrowed,'')::numeric(40,0)) OVER w AS l_tb,
 			       LAG(NULLIF(s.utilization,'')::numeric) OVER w AS l_util,
 			       LAG(NULLIF(s.supply_apy,'')::numeric) OVER w AS l_sapy,
 			       LAG(NULLIF(s.borrow_apy,'')::numeric) OVER w AS l_bapy,
-			       LAG(NULLIF(s.supply_cap,'')::numeric) OVER w AS l_scap,
-			       LAG(NULLIF(s.borrow_cap,'')::numeric) OVER w AS l_bcap,
-			       LAG(NULLIF(s.c_factor,'')::numeric) OVER w AS l_cf,
-			       LAG(NULLIF(s.l_factor,'')::numeric) OVER w AS l_lf,
-			       LAG(NULLIF(s.b_rate,'')::numeric) OVER w AS l_br,
-			       LAG(NULLIF(s.d_rate,'')::numeric) OVER w AS l_dr,
+			       LAG(NULLIF(s.supply_cap,'')::numeric(40,0)) OVER w AS l_scap,
+			       LAG(NULLIF(s.borrow_cap,'')::numeric(40,0)) OVER w AS l_bcap,
+			       LAG(NULLIF(s.c_factor,'')::numeric(12,8)) OVER w AS l_cf,
+			       LAG(NULLIF(s.l_factor,'')::numeric(12,8)) OVER w AS l_lf,
+			       LAG(NULLIF(s.b_rate,'')::numeric(40,18)) OVER w AS l_br,
+			       LAG(NULLIF(s.d_rate,'')::numeric(40,18)) OVER w AS l_dr,
 			       LAG(NULLIF(s.oracle_contract,'')) OVER w AS l_oc,
 			       LAG(s.reserve_config::jsonb) OVER w AS l_rc
 			FROM deduped s
@@ -439,10 +449,10 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows, changeOnly
 			ORDER BY protocol, contract, asset_id, side, ledger, ord DESC
 		), staged AS (
 			SELECT s.observed_at, s.protocol, s.contract, s.asset_id, s.side, s.ledger, s.metadata, s.expiration,
-			       NULLIF(s.eps,'')::numeric AS eps,
+			       NULLIF(s.eps,'')::numeric(40,0) AS eps,
 			       NULLIF(s.emission_apy,'')::numeric AS emission_apy,
 			       ROW_NUMBER() OVER w AS rn,
-			       LAG(NULLIF(s.eps,'')::numeric) OVER w AS l_eps,
+			       LAG(NULLIF(s.eps,'')::numeric(40,0)) OVER w AS l_eps,
 			       LAG(s.expiration) OVER w AS l_exp,
 			       LAG(NULLIF(s.emission_apy,'')::numeric) OVER w AS l_apy,
 			       LAG(TRUE) OVER w AS l_present
@@ -490,22 +500,22 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows, changeOnly
 			ORDER BY protocol, contract, ledger, ord DESC
 		), staged AS (
 			SELECT s.observed_at, s.protocol, s.contract, s.backstop_contract, s.ledger, s.metadata,
-			       NULLIF(s.shares,'')::numeric AS shares,
-			       NULLIF(s.lp_tokens,'')::numeric AS lp_tokens,
-			       NULLIF(s.q4w_shares,'')::numeric AS q4w_shares,
-			       NULLIF(s.q4w_pct,'')::numeric AS q4w_pct,
-			       NULLIF(s.blnd_amount,'')::numeric AS blnd_amount,
-			       NULLIF(s.usdc_amount,'')::numeric AS usdc_amount,
-			       NULLIF(s.usd_value,'')::numeric AS usd_value,
+			       NULLIF(s.shares,'')::numeric(40,0) AS shares,
+			       NULLIF(s.lp_tokens,'')::numeric(40,0) AS lp_tokens,
+			       NULLIF(s.q4w_shares,'')::numeric(40,0) AS q4w_shares,
+			       NULLIF(s.q4w_pct,'')::numeric(20,10) AS q4w_pct,
+			       NULLIF(s.blnd_amount,'')::numeric(40,0) AS blnd_amount,
+			       NULLIF(s.usdc_amount,'')::numeric(40,0) AS usdc_amount,
+			       NULLIF(s.usd_value,'')::numeric(40,18) AS usd_value,
 			       ROW_NUMBER() OVER w AS rn,
 			       LAG(s.backstop_contract) OVER w AS l_bc,
-			       LAG(NULLIF(s.shares,'')::numeric) OVER w AS l_sh,
-			       LAG(NULLIF(s.lp_tokens,'')::numeric) OVER w AS l_lp,
-			       LAG(NULLIF(s.q4w_shares,'')::numeric) OVER w AS l_qs,
-			       LAG(NULLIF(s.q4w_pct,'')::numeric) OVER w AS l_qp,
-			       LAG(NULLIF(s.blnd_amount,'')::numeric) OVER w AS l_bl,
-			       LAG(NULLIF(s.usdc_amount,'')::numeric) OVER w AS l_us,
-			       LAG(NULLIF(s.usd_value,'')::numeric) OVER w AS l_uv
+			       LAG(NULLIF(s.shares,'')::numeric(40,0)) OVER w AS l_sh,
+			       LAG(NULLIF(s.lp_tokens,'')::numeric(40,0)) OVER w AS l_lp,
+			       LAG(NULLIF(s.q4w_shares,'')::numeric(40,0)) OVER w AS l_qs,
+			       LAG(NULLIF(s.q4w_pct,'')::numeric(20,10)) OVER w AS l_qp,
+			       LAG(NULLIF(s.blnd_amount,'')::numeric(40,0)) OVER w AS l_bl,
+			       LAG(NULLIF(s.usdc_amount,'')::numeric(40,0)) OVER w AS l_us,
+			       LAG(NULLIF(s.usd_value,'')::numeric(40,18)) OVER w AS l_uv
 			FROM deduped s
 			WINDOW w AS (PARTITION BY s.protocol, s.contract ORDER BY s.ledger)
 		)
@@ -564,27 +574,27 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows, changeOnly
 			ORDER BY address, protocol, ledger, ord DESC
 		), staged AS (
 			SELECT s.observed_at, s.address, s.protocol, s.ledger, s.metadata,
-			       COALESCE(NULLIF(s.deposited_usd,''), '0')::numeric AS deposited_usd,
-			       COALESCE(NULLIF(s.borrowed_usd,''), '0')::numeric AS borrowed_usd,
-			       COALESCE(NULLIF(s.effective_collateral_usd,''), '0')::numeric AS effective_collateral_usd,
-			       COALESCE(NULLIF(s.effective_liability_usd,''), '0')::numeric AS effective_liability_usd,
+			       COALESCE(NULLIF(s.deposited_usd,''), '0')::numeric(40,18) AS deposited_usd,
+			       COALESCE(NULLIF(s.borrowed_usd,''), '0')::numeric(40,18) AS borrowed_usd,
+			       COALESCE(NULLIF(s.effective_collateral_usd,''), '0')::numeric(40,18) AS effective_collateral_usd,
+			       COALESCE(NULLIF(s.effective_liability_usd,''), '0')::numeric(40,18) AS effective_liability_usd,
 			       COALESCE(NULLIF(s.net_apy,''), '0')::numeric AS net_apy,
-			       COALESCE(NULLIF(s.net_apy_weight_usd,''), '0')::numeric AS net_apy_weight_usd,
+			       COALESCE(NULLIF(s.net_apy_weight_usd,''), '0')::numeric(40,18) AS net_apy_weight_usd,
 			       NULLIF(s.health_factor,'')::numeric AS health_factor,
 			       NULLIF(s.borrow_limit_pct,'')::numeric AS borrow_limit_pct,
-			       NULLIF(s.borrow_cap_usd,'')::numeric AS borrow_cap_usd,
-			       NULLIF(s.liquidation_price,'')::numeric AS liquidation_price,
+			       NULLIF(s.borrow_cap_usd,'')::numeric(40,18) AS borrow_cap_usd,
+			       NULLIF(s.liquidation_price,'')::numeric(40,18) AS liquidation_price,
 			       ROW_NUMBER() OVER w AS rn,
-			       LAG(COALESCE(NULLIF(s.deposited_usd,''), '0')::numeric) OVER w AS l_dep,
-			       LAG(COALESCE(NULLIF(s.borrowed_usd,''), '0')::numeric) OVER w AS l_bor,
-			       LAG(COALESCE(NULLIF(s.effective_collateral_usd,''), '0')::numeric) OVER w AS l_col,
-			       LAG(COALESCE(NULLIF(s.effective_liability_usd,''), '0')::numeric) OVER w AS l_lia,
+			       LAG(COALESCE(NULLIF(s.deposited_usd,''), '0')::numeric(40,18)) OVER w AS l_dep,
+			       LAG(COALESCE(NULLIF(s.borrowed_usd,''), '0')::numeric(40,18)) OVER w AS l_bor,
+			       LAG(COALESCE(NULLIF(s.effective_collateral_usd,''), '0')::numeric(40,18)) OVER w AS l_col,
+			       LAG(COALESCE(NULLIF(s.effective_liability_usd,''), '0')::numeric(40,18)) OVER w AS l_lia,
 			       LAG(COALESCE(NULLIF(s.net_apy,''), '0')::numeric) OVER w AS l_apy,
-			       LAG(COALESCE(NULLIF(s.net_apy_weight_usd,''), '0')::numeric) OVER w AS l_wgt,
+			       LAG(COALESCE(NULLIF(s.net_apy_weight_usd,''), '0')::numeric(40,18)) OVER w AS l_wgt,
 			       LAG(NULLIF(s.health_factor,'')::numeric) OVER w AS l_hf,
 			       LAG(NULLIF(s.borrow_limit_pct,'')::numeric) OVER w AS l_blp,
-			       LAG(NULLIF(s.borrow_cap_usd,'')::numeric) OVER w AS l_bcu,
-			       LAG(NULLIF(s.liquidation_price,'')::numeric) OVER w AS l_liq
+			       LAG(NULLIF(s.borrow_cap_usd,'')::numeric(40,18)) OVER w AS l_bcu,
+			       LAG(NULLIF(s.liquidation_price,'')::numeric(40,18)) OVER w AS l_liq
 			FROM deduped s
 			WINDOW w AS (PARTITION BY s.address, s.protocol ORDER BY s.ledger)
 		)
