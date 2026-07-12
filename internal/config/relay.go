@@ -95,11 +95,18 @@ type RelayRegistryConfig struct {
 }
 
 type RelayBlendConfig struct {
-	Enabled                  bool          `yaml:"enabled"`
-	AdapterID                string        `yaml:"adapter_id"`
-	ProtocolID               string        `yaml:"protocol_id"`
-	StateSource              string        `yaml:"state_source"`
-	StateSyncPipeline        string        `yaml:"state_sync_pipeline"`
+	Enabled           bool   `yaml:"enabled"`
+	AdapterID         string `yaml:"adapter_id"`
+	ProtocolID        string `yaml:"protocol_id"`
+	StateSource       string `yaml:"state_source"`
+	StateSyncPipeline string `yaml:"state_sync_pipeline"`
+	// StateFoldStrategy selects the adapter's state-fold strategy: "paranoid"
+	// (default when empty — the stateless reference reducer, byte-for-byte the
+	// pre-v0.8.0 behavior) or "incremental" (lidapters' persistent-builder
+	// fold: byte-identical output at O(changes) per ledger instead of O(total
+	// accumulated state)). Selected once at startup; an unknown value fails
+	// adapter construction.
+	StateFoldStrategy        string        `yaml:"state_fold_strategy"`
 	StateCacheTTL            time.Duration `yaml:"state_cache_ttl"`
 	DiscoveryRefreshInterval time.Duration `yaml:"discovery_refresh_interval"`
 	AllowUnknownV2           bool          `yaml:"allow_unknown_v2"`
