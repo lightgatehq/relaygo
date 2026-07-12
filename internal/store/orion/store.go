@@ -151,6 +151,27 @@ func (s *Store) PersistLedgers(
 	cursorLedger int64,
 	batch []LedgerPersist,
 ) error {
+	return s.PersistLedgersBounded(ctx, cursorName, cursorKind, cursorLedger, batch, 0)
+}
+
+// PersistLedgersBounded is PersistLedgers with the change-only snapshot
+// writers' baseline lookback bounded to rows at ledger >= changeOnlyFloor
+// (0 = unbounded, the serial default). A chunked replay passes its chunk's
+// start ledger: a concurrently folding sibling chunk's rows are then never a
+// baseline — a chunk's first emission per key cannot race the previous
+// chunk's uncommitted tail (phantom row) or baseline against its committed
+// prefix (wrong skip). The chunk's first-per-key rows land unconditionally
+// and the one deterministic boundary pass (RepairChunkBoundaries) removes
+// the ones the serial fold would have skipped, once every chunk has
+// committed.
+func (s *Store) PersistLedgersBounded(
+	ctx context.Context,
+	cursorName string,
+	cursorKind string,
+	cursorLedger int64,
+	batch []LedgerPersist,
+	changeOnlyFloor int64,
+) error {
 	if cursorLedger <= 0 {
 		return fmt.Errorf("gold cursor ledger must be > 0")
 	}
@@ -179,7 +200,7 @@ func (s *Store) PersistLedgers(
 		// per-ledger orphan sweep is interleaved with per-ledger writes by
 		// design. It is the rare path, not the bulk one.
 		for _, lp := range batch {
-			if err := s.persistLedgerInTx(ctx, tx, cursorName, lp); err != nil {
+			if err := s.persistLedgerInTx(ctx, tx, cursorName, lp, changeOnlyFloor); err != nil {
 				return err
 			}
 		}
@@ -199,7 +220,7 @@ func (s *Store) PersistLedgers(
 			}
 			rows.collectLedger(lp)
 		}
-		if err := persistVectorized(ctx, tx, rows); err != nil {
+		if err := persistVectorized(ctx, tx, rows, changeOnlyFloor); err != nil {
 			return err
 		}
 	}
@@ -246,7 +267,7 @@ func (s *Store) persistLedgerLightInTx(ctx context.Context, tx pgx.Tx, cursorNam
 		if err := upsertProtocol(ctx, tx, write); err != nil {
 			return err
 		}
-		if err := upsertContracts(ctx, tx, write.Output.Contracts); err != nil {
+		if err := upsertContracts(ctx, tx, ledgerSeq, write.Output.Contracts); err != nil {
 			return err
 		}
 		if err := upsertAssets(ctx, tx, write.Protocol, write.Output.Reserves); err != nil {
@@ -265,8 +286,10 @@ func (s *Store) persistLedgerLightInTx(ctx context.Context, tx pgx.Tx, cursorNam
 
 // persistLedgerInTx applies one ledger's gold writes inside the caller's
 // transaction — the shared body of the per-ledger and batched commit paths, so
-// batching cannot drift from the single-ledger semantics.
-func (s *Store) persistLedgerInTx(ctx context.Context, tx pgx.Tx, cursorName string, lp LedgerPersist) error {
+// batching cannot drift from the single-ledger semantics. changeOnlyFloor
+// bounds the snapshot writers' change-only baseline (see
+// PersistLedgersBounded); 0 keeps the unbounded serial lookback.
+func (s *Store) persistLedgerInTx(ctx context.Context, tx pgx.Tx, cursorName string, lp LedgerPersist, changeOnlyFloor int64) error {
 	ledgerSeq := lp.LedgerSeq
 	closeTime := lp.CloseTime
 	writes := lp.Writes
@@ -285,7 +308,7 @@ func (s *Store) persistLedgerInTx(ctx context.Context, tx pgx.Tx, cursorName str
 		if err := upsertProtocol(ctx, tx, write); err != nil {
 			return err
 		}
-		if err := upsertContracts(ctx, tx, write.Output.Contracts); err != nil {
+		if err := upsertContracts(ctx, tx, ledgerSeq, write.Output.Contracts); err != nil {
 			return err
 		}
 		// The asset registry is still a plain current-state table (it is not a
@@ -296,17 +319,17 @@ func (s *Store) persistLedgerInTx(ctx context.Context, tx pgx.Tx, cursorName str
 		// The per-ledger blend_reserve_snapshots row is now the SOLE gold write for
 		// reserves — current state is served by blend_reserve_snapshots_current, so there
 		// is no plain reserves table to keep in sync.
-		if err := insertReserveSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.Reserves); err != nil {
+		if err := insertReserveSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.Reserves, changeOnlyFloor); err != nil {
 			return err
 		}
 		// blend_reserve_emission_snapshots is the sole gold write for per-reserve-side
 		// emission config; current state is blend_reserve_emission_snapshots_current.
-		if err := insertReserveEmissionSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.ReserveEmissions); err != nil {
+		if err := insertReserveEmissionSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.ReserveEmissions, changeOnlyFloor); err != nil {
 			return err
 		}
 		// blend_backstop_snapshots is the pool-level twin of blend_reserve_snapshots:
 		// the sole gold write for a pool's aggregate backstop total.
-		if err := insertBackstopSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.Backstops); err != nil {
+		if err := insertBackstopSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.Backstops, changeOnlyFloor); err != nil {
 			return err
 		}
 		if err := insertActivities(ctx, tx, write.Protocol, write.Output.Activities); err != nil {
@@ -314,13 +337,13 @@ func (s *Store) persistLedgerInTx(ctx context.Context, tx pgx.Tx, cursorName str
 		}
 		// blend_position_snapshots is the sole gold write for positions; current state
 		// is the blend_position_snapshots_current view over this history.
-		if err := insertPositionSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.Positions); err != nil {
+		if err := insertPositionSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.Positions, changeOnlyFloor); err != nil {
 			return err
 		}
 		// position_summary_snapshots (change-only) is the sole gold write for the
 		// per-account roll-up; current state is the position_summary_snapshots_current
 		// view over this history.
-		if err := insertPositionSummarySnapshots(ctx, tx, closeTime, write.Output.Summaries); err != nil {
+		if err := insertPositionSummarySnapshots(ctx, tx, closeTime, write.Output.Summaries, changeOnlyFloor); err != nil {
 			return err
 		}
 		if err := insertQuarantine(ctx, tx, write.Output.Quarantine); err != nil {
@@ -553,7 +576,12 @@ func upsertProtocol(ctx context.Context, tx pgx.Tx, write AdapterLedgerWrite) er
 	return err
 }
 
-func upsertContracts(ctx context.Context, tx pgx.Tx, contracts []bindings.Contract) error {
+// upsertContracts is ledger-guarded: chunked replay commits disjoint ledger
+// ranges in arbitrary order, so every mutable column resolves by write-ledger
+// recency (via last_write_ledger), never by commit order — except
+// discovered_at_ledger, whose first-seen semantics make it a LEAST merge that
+// applies from every write, stale or not.
+func upsertContracts(ctx context.Context, tx pgx.Tx, ledgerSeq int64, contracts []bindings.Contract) error {
 	for _, c := range contracts {
 		name := c.Address
 		version := c.Metadata["scalar_version"]
@@ -563,32 +591,42 @@ func upsertContracts(ctx context.Context, tx pgx.Tx, contracts []bindings.Contra
 		_, err := tx.Exec(ctx, `
 			INSERT INTO contracts (
 				address, protocol, contract_type, name, version, wasm_hash, status,
-				status_updated_at, position_types, discovered_at_ledger, metadata, created_at
+				status_updated_at, position_types, discovered_at_ledger, last_write_ledger, metadata, created_at
 			) VALUES (
 				$1, $2, $3::contract_type, $4, $5, NULLIF($6,''), $7::contract_status,
-				now(), ARRAY['supply','collateral','liability','backstop']::position_type[], $8, $9, now()
+				now(), ARRAY['supply','collateral','liability','backstop']::position_type[], $8, $10, $9, now()
 			)
 			ON CONFLICT (address) DO UPDATE SET
-				protocol = EXCLUDED.protocol,
-				contract_type = EXCLUDED.contract_type,
+				protocol = CASE WHEN EXCLUDED.last_write_ledger >= COALESCE(contracts.last_write_ledger, 0)
+					THEN EXCLUDED.protocol ELSE contracts.protocol END,
+				contract_type = CASE WHEN EXCLUDED.last_write_ledger >= COALESCE(contracts.last_write_ledger, 0)
+					THEN EXCLUDED.contract_type ELSE contracts.contract_type END,
 				-- contracts.name feeds Orion's pool_name and has the same address
 				-- fallback as assets.symbol (in-fold pool-Name decode is lidapters#8):
 				-- keep a curated display name unless a REAL name arrives.
 				name = CASE
+					WHEN EXCLUDED.last_write_ledger < COALESCE(contracts.last_write_ledger, 0) THEN contracts.name
 					WHEN NULLIF(EXCLUDED.name, '') IS NOT NULL
 					     AND EXCLUDED.name IS DISTINCT FROM EXCLUDED.address THEN EXCLUDED.name
 					WHEN NULLIF(contracts.name, '') IS NOT NULL
 					     AND contracts.name IS DISTINCT FROM contracts.address THEN contracts.name
 					ELSE EXCLUDED.name
 				END,
-				version = EXCLUDED.version,
-				wasm_hash = EXCLUDED.wasm_hash,
-				status = EXCLUDED.status,
-				status_updated_at = EXCLUDED.status_updated_at,
-				position_types = EXCLUDED.position_types,
-				discovered_at_ledger = COALESCE(contracts.discovered_at_ledger, EXCLUDED.discovered_at_ledger),
-				metadata = EXCLUDED.metadata
-		`, c.Address, c.Protocol, normalizeContractType(c.ContractType), name, version, c.WasmHash, normalizeContractStatus(c.Status), c.FirstSeenLedger, mapJSON(c.Metadata))
+				version = CASE WHEN EXCLUDED.last_write_ledger >= COALESCE(contracts.last_write_ledger, 0)
+					THEN EXCLUDED.version ELSE contracts.version END,
+				wasm_hash = CASE WHEN EXCLUDED.last_write_ledger >= COALESCE(contracts.last_write_ledger, 0)
+					THEN EXCLUDED.wasm_hash ELSE contracts.wasm_hash END,
+				status = CASE WHEN EXCLUDED.last_write_ledger >= COALESCE(contracts.last_write_ledger, 0)
+					THEN EXCLUDED.status ELSE contracts.status END,
+				status_updated_at = CASE WHEN EXCLUDED.last_write_ledger >= COALESCE(contracts.last_write_ledger, 0)
+					THEN EXCLUDED.status_updated_at ELSE contracts.status_updated_at END,
+				position_types = CASE WHEN EXCLUDED.last_write_ledger >= COALESCE(contracts.last_write_ledger, 0)
+					THEN EXCLUDED.position_types ELSE contracts.position_types END,
+				discovered_at_ledger = LEAST(contracts.discovered_at_ledger, EXCLUDED.discovered_at_ledger),
+				metadata = CASE WHEN EXCLUDED.last_write_ledger >= COALESCE(contracts.last_write_ledger, 0)
+					THEN EXCLUDED.metadata ELSE contracts.metadata END,
+				last_write_ledger = GREATEST(contracts.last_write_ledger, EXCLUDED.last_write_ledger)
+		`, c.Address, c.Protocol, normalizeContractType(c.ContractType), name, version, c.WasmHash, normalizeContractStatus(c.Status), c.FirstSeenLedger, mapJSON(c.Metadata), ledgerSeq)
 		if err != nil {
 			return err
 		}
@@ -664,6 +702,11 @@ func upsertAssets(ctx context.Context, tx pgx.Tx, protocol string, reserves []bi
 				price_updated_at = EXCLUDED.price_updated_at,
 				price_ledger = EXCLUDED.price_ledger,
 				metadata = EXCLUDED.metadata
+			-- Ledger-guarded: chunked replay commits disjoint ranges in arbitrary
+			-- order, so the highest-ledger write must win — a stale chunk's price
+			-- (or metadata) can never overwrite a newer one. Same-ledger writes
+			-- (>=) keep their in-fold order, matching the serial writer.
+			WHERE assets.price_ledger IS NULL OR EXCLUDED.price_ledger >= assets.price_ledger
 		`, r.AssetID, symbol, name, decimals, assetTags, price, priceSource, r.LedgerSeq, mapJSONAny(reserveMetadata))
 		if err != nil {
 			return err
@@ -729,7 +772,7 @@ func insertActivities(ctx context.Context, tx pgx.Tx, protocol string, activitie
 // reprojection overwrites in place via ON CONFLICT; a row a later fold no longer
 // produces is removed by the scoped orphan-sweep, which only touches the swept
 // ledger, so a pre-range snapshot the current view still resolves stays intact.
-func insertPositionSnapshots(ctx context.Context, tx pgx.Tx, closeTime time.Time, protocol string, positions []bindings.Position) error {
+func insertPositionSnapshots(ctx context.Context, tx pgx.Tx, closeTime time.Time, protocol string, positions []bindings.Position, changeOnlyFloor int64) error {
 	for _, p := range positions {
 		meta := map[string]any{}
 		for k, v := range p.Metadata {
@@ -757,7 +800,7 @@ func insertPositionSnapshots(ctx context.Context, tx pgx.Tx, closeTime time.Time
 				SELECT 1 FROM (
 					SELECT * FROM blend_position_snapshots
 					WHERE address = $2 AND protocol = $3 AND contract = $4 AND asset_id = $5
-					  AND position_type = $6::position_type AND ledger < $11
+					  AND position_type = $6::position_type AND ledger < $11 AND ledger >= $13
 					ORDER BY ledger DESC
 					LIMIT 1
 				) prev
@@ -772,7 +815,7 @@ func insertPositionSnapshots(ctx context.Context, tx pgx.Tx, closeTime time.Time
 				usd_value = EXCLUDED.usd_value,
 				apy = EXCLUDED.apy,
 				metadata = EXCLUDED.metadata
-		`, closeTime.UTC(), p.Address, protocol, p.ContractID, p.AssetID, normalizePositionType(string(p.PositionType)), p.ShareAmount, p.AssetAmount, p.USDValue, p.APY, p.LedgerSeq, mapJSONAny(meta))
+		`, closeTime.UTC(), p.Address, protocol, p.ContractID, p.AssetID, normalizePositionType(string(p.PositionType)), p.ShareAmount, p.AssetAmount, p.USDValue, p.APY, p.LedgerSeq, mapJSONAny(meta), changeOnlyFloor)
 		if err != nil {
 			return err
 		}
@@ -801,7 +844,7 @@ func insertPositionSnapshots(ctx context.Context, tx pgx.Tx, closeTime time.Time
 // CONFLICT; a row a later fold no longer produces is removed by the scoped
 // orphan-sweep, which only touches the swept ledger, so a pre-range snapshot the
 // current view still resolves stays intact.
-func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, protocol string, reserves []bindings.Reserve) error {
+func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, protocol string, reserves []bindings.Reserve, changeOnlyFloor int64) error {
 	for _, r := range reserves {
 		meta := map[string]any{}
 		for k, v := range r.Metadata {
@@ -829,7 +872,7 @@ func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time
 			WHERE NOT EXISTS (
 				SELECT 1 FROM (
 					SELECT * FROM blend_reserve_snapshots
-					WHERE protocol = $2 AND contract = $3 AND asset_id = $4 AND ledger < $19
+					WHERE protocol = $2 AND contract = $3 AND asset_id = $4 AND ledger < $19 AND ledger >= $20
 					ORDER BY ledger DESC
 					LIMIT 1
 				) prev
@@ -866,7 +909,7 @@ func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time
 		`, observedAt.UTC(), protocol, r.ContractID, r.AssetID, r.TotalSupplied, r.TotalBorrowed,
 			r.Utilization, r.SupplyAPY, r.BorrowAPY, r.SupplyCap, r.BorrowCap,
 			r.CFactor, r.LFactor, r.Metadata["b_rate"], r.Metadata["d_rate"], r.OracleContract,
-			mapJSON(reserveConfig), mapJSONAny(meta), r.LedgerSeq)
+			mapJSON(reserveConfig), mapJSONAny(meta), r.LedgerSeq, changeOnlyFloor)
 		if err != nil {
 			return err
 		}
@@ -887,7 +930,7 @@ func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time
 // ledger, so an unchanged emission config does not accumulate a redundant row
 // every ledger. emission_apy is "" today (no emitted-token price feed exists
 // yet) and lands as NULL, never a fabricated rate.
-func insertReserveEmissionSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, protocol string, emissions []bindings.ReserveEmission) error {
+func insertReserveEmissionSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, protocol string, emissions []bindings.ReserveEmission, changeOnlyFloor int64) error {
 	for _, e := range emissions {
 		meta := map[string]any{}
 		for k, v := range e.Metadata {
@@ -907,7 +950,7 @@ func insertReserveEmissionSnapshots(ctx context.Context, tx pgx.Tx, observedAt t
 			WHERE NOT EXISTS (
 				SELECT 1 FROM (
 					SELECT * FROM blend_reserve_emission_snapshots
-					WHERE protocol = $2 AND contract = $3 AND asset_id = $4 AND side = $5 AND ledger < $10
+					WHERE protocol = $2 AND contract = $3 AND asset_id = $4 AND side = $5 AND ledger < $10 AND ledger >= $11
 					ORDER BY ledger DESC
 					LIMIT 1
 				) prev
@@ -921,7 +964,7 @@ func insertReserveEmissionSnapshots(ctx context.Context, tx pgx.Tx, observedAt t
 				expiration   = EXCLUDED.expiration,
 				emission_apy = EXCLUDED.emission_apy,
 				metadata     = EXCLUDED.metadata
-		`, observedAt.UTC(), protocol, e.ContractID, e.AssetID, e.Side, e.EPSRaw, expiration, e.APY, mapJSONAny(meta), e.LedgerSeq)
+		`, observedAt.UTC(), protocol, e.ContractID, e.AssetID, e.Side, e.EPSRaw, expiration, e.APY, mapJSONAny(meta), e.LedgerSeq, changeOnlyFloor)
 		if err != nil {
 			return err
 		}
@@ -947,7 +990,7 @@ func insertReserveEmissionSnapshots(ctx context.Context, tx pgx.Tx, observedAt t
 // ledger only when it differs from the pool's latest snapshot at an EARLIER
 // ledger — same convention as every other snapshot writer, keeping the
 // DISTINCT ON current view fast and bounding growth.
-func insertBackstopSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, protocol string, backstops []bindings.Backstop) error {
+func insertBackstopSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, protocol string, backstops []bindings.Backstop, changeOnlyFloor int64) error {
 	for _, b := range backstops {
 		meta := map[string]any{}
 		for k, v := range b.Metadata {
@@ -965,7 +1008,7 @@ func insertBackstopSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Tim
 			WHERE NOT EXISTS (
 				SELECT 1 FROM (
 					SELECT * FROM blend_backstop_snapshots
-					WHERE protocol = $2 AND contract = $3 AND ledger < $13
+					WHERE protocol = $2 AND contract = $3 AND ledger < $13 AND ledger >= $14
 					ORDER BY ledger DESC
 					LIMIT 1
 				) prev
@@ -990,7 +1033,7 @@ func insertBackstopSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Tim
 				usd_value = EXCLUDED.usd_value,
 				metadata = EXCLUDED.metadata
 		`, observedAt.UTC(), protocol, b.ContractID, b.BackstopContract, b.SharesRaw, b.LPTokensRaw,
-			b.Q4WSharesRaw, b.Q4WPct, b.BLNDAmountRaw, b.USDCAmountRaw, b.USDValue, mapJSONAny(meta), b.LedgerSeq)
+			b.Q4WSharesRaw, b.Q4WPct, b.BLNDAmountRaw, b.USDCAmountRaw, b.USDValue, mapJSONAny(meta), b.LedgerSeq, changeOnlyFloor)
 		if err != nil {
 			return err
 		}
@@ -1013,7 +1056,7 @@ func insertBackstopSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Tim
 // fast and bounds growth now that retention is relaxed. A same-ledger reprojection
 // overwrites in place via ON CONFLICT; a row a later fold no longer produces for the
 // account is removed by the scoped orphan-sweep.
-func insertPositionSummarySnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, summaries []bindings.PositionSummary) error {
+func insertPositionSummarySnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, summaries []bindings.PositionSummary, changeOnlyFloor int64) error {
 	for _, s := range summaries {
 		_, err := tx.Exec(ctx, `
 			INSERT INTO position_summary_snapshots (
@@ -1030,7 +1073,7 @@ func insertPositionSummarySnapshots(ctx context.Context, tx pgx.Tx, observedAt t
 			WHERE NOT EXISTS (
 				SELECT 1 FROM (
 					SELECT * FROM position_summary_snapshots
-					WHERE address = $2 AND protocol = $3 AND ledger < $15
+					WHERE address = $2 AND protocol = $3 AND ledger < $15 AND ledger >= $16
 					ORDER BY ledger DESC
 					LIMIT 1
 				) prev
@@ -1061,7 +1104,7 @@ func insertPositionSummarySnapshots(ctx context.Context, tx pgx.Tx, observedAt t
 		`, observedAt.UTC(), s.Address, s.Protocol, s.DepositedUSD, s.BorrowedUSD,
 			s.EffectiveCollateralUSD, s.EffectiveLiabilityUSD, s.NetAPY,
 			s.NetAPYWeightUSD, s.HealthFactor, s.BorrowLimitPct, s.BorrowCapUSD,
-			s.LiquidationPrice, mapJSONAny(summaryMetadataMap(s.Metadata, s.StructuredMetadata)), s.LedgerSeq)
+			s.LiquidationPrice, mapJSONAny(summaryMetadataMap(s.Metadata, s.StructuredMetadata)), s.LedgerSeq, changeOnlyFloor)
 		if err != nil {
 			return err
 		}
@@ -1105,6 +1148,9 @@ func upsertAdapterHealth(ctx context.Context, tx pgx.Tx, adapterID, status strin
 			version = EXCLUDED.version,
 			error = EXCLUDED.error,
 			updated_at = EXCLUDED.updated_at
+		-- Ledger-guarded like assets: health reflects the highest-ledger sync,
+		-- not the last chunk to commit.
+		WHERE EXCLUDED.last_sync_ledger >= COALESCE(adapter_health.last_sync_ledger, 0)
 	`, adapterID, status, contractsTracked, ledgerSeq, version, errText)
 	return err
 }

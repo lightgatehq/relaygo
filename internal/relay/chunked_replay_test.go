@@ -14,6 +14,7 @@ import (
 	"github.com/orion/lightgate-relay/internal/config"
 	"github.com/orion/lightgate-relay/internal/db"
 	"github.com/orion/lightgate-relay/internal/observability"
+	"github.com/orion/lightgate-relay/internal/store/orion"
 )
 
 // TestPlanChunks pins the planner's contract: splits chosen from the stored
@@ -126,6 +127,7 @@ type chunkedRun struct {
 
 	seedsRestored []int64
 	reconciled    []int64
+	repaired      [][]orion.ChunkBounds
 }
 
 func chunkedService(t *testing.T, ledgers int64, k int, checkpoints []int64) *chunkedRun {
@@ -170,8 +172,15 @@ func chunkedService(t *testing.T, ledgers int64, k int, checkpoints []int64) *ch
 			if cursorName != "main" || cursorKind != "event_backfill" {
 				t.Errorf("reconciliation upserted cursor %q/%q, want main/event_backfill", cursorName, cursorKind)
 			}
+			if len(run.repaired) == 0 {
+				t.Error("main cursor reconciled before the boundary repair pass — repair must run on committed chunks BEFORE the cursor moves")
+			}
 			run.reconciled = append(run.reconciled, ledgerSeq)
 			return nil
+		},
+		repairBoundaries: func(ctx context.Context, bounds []orion.ChunkBounds) (int64, error) {
+			run.repaired = append(run.repaired, bounds)
+			return 0, nil
 		},
 		handleBundlePre: func(ctx context.Context, bundle *db.RawLedgerBundle, pre *predecodedLedger) error {
 			run.mu.Lock()
@@ -235,6 +244,36 @@ func TestChunkedReplayFoldsDisjointRangesInOrder(t *testing.T) {
 		t.Errorf("seeds restored = %v, want [10 20]", run.seedsRestored)
 	}
 
+	// Boundary repair: exactly once, covering every chunk's bounds, before the
+	// reconciliation (the advanceCursor stub asserts the ordering).
+	wantBounds := []orion.ChunkBounds{{Start: 1, End: 10}, {Start: 11, End: 20}, {Start: 21, End: 30}}
+	if len(run.repaired) != 1 {
+		t.Fatalf("boundary repair ran %d times, want exactly once", len(run.repaired))
+	}
+	if len(run.repaired[0]) != len(wantBounds) {
+		t.Fatalf("boundary repair bounds = %v, want %v", run.repaired[0], wantBounds)
+	}
+	for i := range wantBounds {
+		if run.repaired[0][i] != wantBounds[i] {
+			t.Errorf("boundary repair bounds[%d] = %+v, want %+v", i, run.repaired[0][i], wantBounds[i])
+		}
+	}
+
+	// Chunk children persist with their change-only baseline bounded to their
+	// own range; the parent (and every non-chunk pipeline) stays unbounded.
+	if run.svc.changeOnlyFloor != 0 {
+		t.Errorf("parent changeOnlyFloor = %d, want 0", run.svc.changeOnlyFloor)
+	}
+	for _, p := range []chunkPlan{{Start: 1, End: 10}, {Start: 11, End: 20, SeedCheckpoint: 10}} {
+		child, err := run.svc.buildChunkChild(p)
+		if err != nil {
+			t.Fatalf("buildChunkChild: %v", err)
+		}
+		if child.changeOnlyFloor != p.Start {
+			t.Errorf("chunk [%d, %d] changeOnlyFloor = %d, want the chunk start %d", p.Start, p.End, child.changeOnlyFloor, p.Start)
+		}
+	}
+
 	// Reconciliation: exactly once, at end.
 	if len(run.reconciled) != 1 || run.reconciled[0] != ledgers {
 		t.Errorf("reconciled = %v, want exactly one advance to %d", run.reconciled, ledgers)
@@ -264,6 +303,9 @@ func TestChunkedReplayChunkFailureCancelsAndNoReconcile(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "chunk [11, 20]") {
 		t.Errorf("error %q not attributed to chunk [11, 20]", err)
+	}
+	if len(run.repaired) != 0 {
+		t.Errorf("boundary repair ran %d times after a chunk failure, want none (repair requires every chunk committed)", len(run.repaired))
 	}
 	if len(run.reconciled) != 0 {
 		t.Errorf("reconciled = %v, want none after a chunk failure", run.reconciled)

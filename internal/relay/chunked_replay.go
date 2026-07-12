@@ -26,6 +26,17 @@ package relay
 // ledger) plus one LedgerState per adapter. Size K x decode_workers <= cores;
 // runReplayChunked warns (never fails) when exceeded.
 //
+// Commit-order isolation: each chunk persists with its change-only baseline
+// bounded to its own range (changeOnlyFloor = chunk start), so what a chunk
+// writes is a pure function of its range and seed state — a sibling chunk's
+// commit timing can neither hide a tail (phantom boundary row) nor surface a
+// stale prefix (wrong skip). The redundant first-per-key boundary rows this
+// leaves are removed by ONE deterministic repair pass
+// (Store.RepairChunkBoundaries) after every chunk has committed, before the
+// main cursor reconciles. The non-ledger-keyed current-state upserts (assets,
+// contracts, adapter_health) are ledger-guarded in the store itself, so the
+// highest-ledger write wins regardless of completion order.
+//
 // Completion: the main cursor is reconciled to end only when EVERY chunk
 // commits its full range — a partial chunked run leaves the main cursor where
 // it was, and the chunk cursors record per-chunk progress for diagnosis.
@@ -37,6 +48,8 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
+
+	"github.com/orion/lightgate-relay/internal/store/orion"
 )
 
 // chunkPlan is one chunk of a chunked replay: the inclusive ledger range the
@@ -183,6 +196,21 @@ func (s *Service) runReplayChunked(ctx context.Context, startLedger, endLedger i
 		return err
 	}
 
+	// Boundary repair: every chunk's writes are committed, so the true
+	// predecessor of each chunk's first-per-key snapshot row is now visible —
+	// delete the boundary rows the serial fold would have skipped as
+	// unchanged. Deterministic (pure SQL over committed data), so a repeated
+	// run removes nothing further.
+	bounds := make([]orion.ChunkBounds, len(plans))
+	for i, p := range plans {
+		bounds[i] = orion.ChunkBounds{Start: p.Start, End: p.End}
+	}
+	removed, err := s.boundaryRepairer()(ctx, bounds)
+	if err != nil {
+		return fmt.Errorf("repair chunk boundary duplicates: %w", err)
+	}
+	s.Logger.Info("chunk boundary repair complete", "redundant_boundary_rows_removed", removed)
+
 	// Reconciliation: every chunk committed its full range under its own chunk
 	// cursor, so gold now holds the complete [start, end] projection and the
 	// main cursor advances to end in one small transaction.
@@ -213,15 +241,20 @@ func (s *Service) buildChunkChild(p chunkPlan) (*Service, error) {
 	cfg.Replay.ParallelChunks = 0 // children take the normal replay path
 	cfg.Cursor.Name = p.CursorName
 	return &Service{
-		Config:   &cfg,
-		Repo:     s.Repo,
-		Registry: registry,
-		Router:   NewRouter(registry),
-		Store:    s.Store,
-		Metrics:  s.Metrics,
-		Health:   s.Health,
-		Logger:   s.Logger.With("chunk_start", p.Start, "chunk_end", p.End),
-		RPCURL:   s.RPCURL,
+		Config: &cfg,
+		// The chunk's change-only baseline stops at its own range: a sibling
+		// chunk's commit state can never skew this chunk's snapshot writes.
+		// The redundant boundary rows this admits are removed by the parent's
+		// post-completion repair pass.
+		changeOnlyFloor: p.Start,
+		Repo:            s.Repo,
+		Registry:        registry,
+		Router:          NewRouter(registry),
+		Store:           s.Store,
+		Metrics:         s.Metrics,
+		Health:          s.Health,
+		Logger:          s.Logger.With("chunk_start", p.Start, "chunk_end", p.End),
+		RPCURL:          s.RPCURL,
 		// Children also start a watchCoverage ticker in runReplay; park theirs
 		// effectively forever so the parent's stays the only refresher — K
 		// tickers would multiply the COUNT(*) coverage scans for no signal.
@@ -263,4 +296,13 @@ func (s *Service) cursorAdvancer() func(ctx context.Context, cursorName, cursorK
 		return s.advanceCursor
 	}
 	return s.Store.AdvanceCursor
+}
+
+// boundaryRepairer resolves the post-completion boundary dedup (see
+// repairBoundaries).
+func (s *Service) boundaryRepairer() func(ctx context.Context, bounds []orion.ChunkBounds) (int64, error) {
+	if s.repairBoundaries != nil {
+		return s.repairBoundaries
+	}
+	return s.Store.RepairChunkBoundaries
 }

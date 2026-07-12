@@ -40,11 +40,20 @@ package orion
 import (
 	"context"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/daccred/lidapters/bindings"
 	"github.com/jackc/pgx/v5"
 )
+
+// withChangeOnlyFloor splices the change-only lookback floor into an insert
+// statement's LATERAL baseline (see PersistLedgersBounded). The value is an
+// int64 formatted here, never request input.
+func withChangeOnlyFloor(sql string, floor int64) string {
+	return strings.ReplaceAll(sql, "__CHANGE_ONLY_FLOOR__", strconv.FormatInt(floor, 10))
+}
 
 // vectorRows collects a batch's high-volume rows flattened across ledgers,
 // each row carrying its ledger context. Slice order is fold order (ledger
@@ -181,8 +190,10 @@ func stageAndInsert(ctx context.Context, tx pgx.Tx, stage string, ddl string, co
 
 // persistVectorized writes the collected high-volume rows. Ordinal column "ord"
 // is the staged fold order — the dedupe and window tie-break that reproduces
-// the sequential writers' last-wins behavior exactly.
-func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows) error {
+// the sequential writers' last-wins behavior exactly. changeOnlyFloor bounds
+// the change-only LATERAL baselines (see PersistLedgersBounded); 0 keeps the
+// unbounded serial lookback.
+func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows, changeOnlyFloor int64) error {
 	withOrd := func(rows [][]any) [][]any {
 		out := make([][]any, len(rows))
 		for i, r := range rows {
@@ -267,7 +278,7 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows) error {
 			share_amount TEXT, asset_amount TEXT, usd_value TEXT, apy TEXT, ledger BIGINT, metadata TEXT, ord BIGINT
 		) ON COMMIT DROP`,
 		[]string{"ts", "address", "protocol", "contract", "asset_id", "position_type", "share_amount", "asset_amount", "usd_value", "apy", "ledger", "metadata", "ord"},
-		withOrd(v.positions), `
+		withOrd(v.positions), withChangeOnlyFloor(`
 		WITH deduped AS (
 			SELECT DISTINCT ON (address, protocol, contract, asset_id, position_type, ledger) *
 			FROM _stage_positions
@@ -298,7 +309,7 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows) error {
 			FROM blend_position_snapshots t
 			WHERE t.address = c.address AND t.protocol = c.protocol AND t.contract = c.contract
 			  AND t.asset_id = c.asset_id AND t.position_type = c.position_type::position_type
-			  AND t.ledger < c.ledger
+			  AND t.ledger < c.ledger AND t.ledger >= __CHANGE_ONLY_FLOOR__
 			ORDER BY t.ledger DESC
 			LIMIT 1
 		) prev ON c.rn = 1
@@ -312,7 +323,7 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows) error {
 			asset_amount = EXCLUDED.asset_amount,
 			usd_value = EXCLUDED.usd_value,
 			apy = EXCLUDED.apy,
-			metadata = EXCLUDED.metadata`); err != nil {
+			metadata = EXCLUDED.metadata`, changeOnlyFloor)); err != nil {
 		return err
 	}
 
@@ -325,7 +336,7 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows) error {
 			oracle_contract TEXT, reserve_config TEXT, metadata TEXT, ledger BIGINT, ord BIGINT
 		) ON COMMIT DROP`,
 		[]string{"observed_at", "protocol", "contract", "asset_id", "total_supplied", "total_borrowed", "utilization", "supply_apy", "borrow_apy", "supply_cap", "borrow_cap", "c_factor", "l_factor", "b_rate", "d_rate", "oracle_contract", "reserve_config", "metadata", "ledger", "ord"},
-		withOrd(v.reserves), `
+		withOrd(v.reserves), withChangeOnlyFloor(`
 		WITH deduped AS (
 			SELECT DISTINCT ON (protocol, contract, asset_id, ledger) *
 			FROM _stage_reserves
@@ -377,7 +388,7 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows) error {
 			       t.oracle_contract, t.reserve_config, TRUE AS found
 			FROM blend_reserve_snapshots t
 			WHERE t.protocol = c.protocol AND t.contract = c.contract AND t.asset_id = c.asset_id
-			  AND t.ledger < c.ledger
+			  AND t.ledger < c.ledger AND t.ledger >= __CHANGE_ONLY_FLOOR__
 			ORDER BY t.ledger DESC
 			LIMIT 1
 		) prev ON c.rn = 1
@@ -410,7 +421,7 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows) error {
 			d_rate = EXCLUDED.d_rate,
 			oracle_contract = EXCLUDED.oracle_contract,
 			reserve_config = EXCLUDED.reserve_config,
-			metadata = EXCLUDED.metadata`); err != nil {
+			metadata = EXCLUDED.metadata`, changeOnlyFloor)); err != nil {
 		return err
 	}
 
@@ -421,7 +432,7 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows) error {
 			eps TEXT, expiration TIMESTAMPTZ, emission_apy TEXT, metadata TEXT, ledger BIGINT, ord BIGINT
 		) ON COMMIT DROP`,
 		[]string{"observed_at", "protocol", "contract", "asset_id", "side", "eps", "expiration", "emission_apy", "metadata", "ledger", "ord"},
-		withOrd(v.emissions), `
+		withOrd(v.emissions), withChangeOnlyFloor(`
 		WITH deduped AS (
 			SELECT DISTINCT ON (protocol, contract, asset_id, side, ledger) *
 			FROM _stage_emissions
@@ -447,7 +458,7 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows) error {
 			SELECT t.eps, t.expiration, t.emission_apy, TRUE AS found
 			FROM blend_reserve_emission_snapshots t
 			WHERE t.protocol = c.protocol AND t.contract = c.contract AND t.asset_id = c.asset_id
-			  AND t.side = c.side AND t.ledger < c.ledger
+			  AND t.side = c.side AND t.ledger < c.ledger AND t.ledger >= __CHANGE_ONLY_FLOOR__
 			ORDER BY t.ledger DESC
 			LIMIT 1
 		) prev ON c.rn = 1
@@ -460,7 +471,7 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows) error {
 			eps          = EXCLUDED.eps,
 			expiration   = EXCLUDED.expiration,
 			emission_apy = EXCLUDED.emission_apy,
-			metadata     = EXCLUDED.metadata`); err != nil {
+			metadata     = EXCLUDED.metadata`, changeOnlyFloor)); err != nil {
 		return err
 	}
 
@@ -472,7 +483,7 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows) error {
 			blnd_amount TEXT, usdc_amount TEXT, usd_value TEXT, metadata TEXT, ledger BIGINT, ord BIGINT
 		) ON COMMIT DROP`,
 		[]string{"observed_at", "protocol", "contract", "backstop_contract", "shares", "lp_tokens", "q4w_shares", "q4w_pct", "blnd_amount", "usdc_amount", "usd_value", "metadata", "ledger", "ord"},
-		withOrd(v.backstops), `
+		withOrd(v.backstops), withChangeOnlyFloor(`
 		WITH deduped AS (
 			SELECT DISTINCT ON (protocol, contract, ledger) *
 			FROM _stage_backstops
@@ -509,7 +520,7 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows) error {
 			SELECT t.backstop_contract, t.shares, t.lp_tokens, t.q4w_shares, t.q4w_pct,
 			       t.blnd_amount, t.usdc_amount, t.usd_value, TRUE AS found
 			FROM blend_backstop_snapshots t
-			WHERE t.protocol = c.protocol AND t.contract = c.contract AND t.ledger < c.ledger
+			WHERE t.protocol = c.protocol AND t.contract = c.contract AND t.ledger < c.ledger AND t.ledger >= __CHANGE_ONLY_FLOOR__
 			ORDER BY t.ledger DESC
 			LIMIT 1
 		) prev ON c.rn = 1
@@ -532,7 +543,7 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows) error {
 			blnd_amount = EXCLUDED.blnd_amount,
 			usdc_amount = EXCLUDED.usdc_amount,
 			usd_value = EXCLUDED.usd_value,
-			metadata = EXCLUDED.metadata`); err != nil {
+			metadata = EXCLUDED.metadata`, changeOnlyFloor)); err != nil {
 		return err
 	}
 
@@ -546,7 +557,7 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows) error {
 			liquidation_price TEXT, metadata TEXT, ledger BIGINT, ord BIGINT
 		) ON COMMIT DROP`,
 		[]string{"observed_at", "address", "protocol", "deposited_usd", "borrowed_usd", "effective_collateral_usd", "effective_liability_usd", "net_apy", "net_apy_weight_usd", "health_factor", "borrow_limit_pct", "borrow_cap_usd", "liquidation_price", "metadata", "ledger", "ord"},
-		withOrd(v.summaries), `
+		withOrd(v.summaries), withChangeOnlyFloor(`
 		WITH deduped AS (
 			SELECT DISTINCT ON (address, protocol, ledger) *
 			FROM _stage_summaries
@@ -593,7 +604,7 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows) error {
 			       t.net_apy, t.net_apy_weight_usd, t.health_factor, t.borrow_limit_pct,
 			       t.borrow_cap_usd, t.liquidation_price, TRUE AS found
 			FROM position_summary_snapshots t
-			WHERE t.address = c.address AND t.protocol = c.protocol AND t.ledger < c.ledger
+			WHERE t.address = c.address AND t.protocol = c.protocol AND t.ledger < c.ledger AND t.ledger >= __CHANGE_ONLY_FLOOR__
 			ORDER BY t.ledger DESC
 			LIMIT 1
 		) prev ON c.rn = 1
@@ -620,7 +631,7 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows) error {
 			borrow_limit_pct = EXCLUDED.borrow_limit_pct,
 			borrow_cap_usd = EXCLUDED.borrow_cap_usd,
 			liquidation_price = EXCLUDED.liquidation_price,
-			metadata = EXCLUDED.metadata`); err != nil {
+			metadata = EXCLUDED.metadata`, changeOnlyFloor)); err != nil {
 		return err
 	}
 

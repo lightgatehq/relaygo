@@ -81,6 +81,16 @@ type Service struct {
 	listCheckpoints  func(ctx context.Context, cursorName string, start, end int64) ([]int64, error)
 	restoreChunkSeed func(ctx context.Context, child *Service, cursorName string, seedLedger int64) (int64, bool, error)
 	advanceCursor    func(ctx context.Context, cursorName, cursorKind string, ledgerSeq int64) error
+	// repairBoundaries is the chunked replay's post-completion boundary dedup
+	// (nil means Store.RepairChunkBoundaries); it runs after every chunk has
+	// committed and before the main cursor reconciles.
+	repairBoundaries func(ctx context.Context, bounds []orion.ChunkBounds) (int64, error)
+	// changeOnlyFloor bounds the change-only snapshot writers' baseline
+	// lookback for this Service's gold commits (see PersistLedgersBounded).
+	// 0 — every non-chunk pipeline — keeps the unbounded serial baseline;
+	// buildChunkChild sets a chunk child's floor to its chunk start so a
+	// sibling chunk's commit state can never skew what this chunk writes.
+	changeOnlyFloor int64
 	// pendingPersist buffers folded-but-uncommitted ledgers' gold write sets
 	// (event-empty ledgers buffer nothing); pendingLedgers counts every folded
 	// ledger since the last flush and pendingCursor is the last folded ledger —
@@ -888,7 +898,7 @@ func (s *Service) flushPersist(ctx context.Context) error {
 	persist := s.persistBatchFn
 	if persist == nil {
 		persist = func(ctx context.Context, cursorLedger int64, batch []orion.LedgerPersist) error {
-			return s.Store.PersistLedgers(ctx, s.Config.Cursor.Name, s.Config.Cursor.Kind, cursorLedger, batch)
+			return s.Store.PersistLedgersBounded(ctx, s.Config.Cursor.Name, s.Config.Cursor.Kind, cursorLedger, batch, s.changeOnlyFloor)
 		}
 	}
 	if err := persist(ctx, s.pendingCursor, s.pendingPersist); err != nil {

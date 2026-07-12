@@ -209,33 +209,61 @@ func TestChunkedCommitParityC1BatchOrders(t *testing.T) {
 	serial := serialOracle(t, ctx, pool, store)
 	chunk1, chunk2 := chunkFixture()
 
-	persistChunk := func(t *testing.T, cursor string, cursorLedger int64, batch []LedgerPersist) {
+	// The chunk protocol as the chunked replay runs it: every chunk persists
+	// with its change-only baseline bounded to its own range, and once all
+	// chunks have committed, one deterministic boundary-repair pass removes
+	// the redundant first-per-key rows the serial fold would have skipped.
+	chunkBounds := []ChunkBounds{{Start: 100, End: 199}, {Start: 200, End: 299}}
+	persistChunk := func(t *testing.T, cursor string, cursorLedger int64, batch []LedgerPersist, floor int64) {
 		t.Helper()
-		if err := store.PersistLedgers(ctx, cursor, "event_tail", cursorLedger, batch); err != nil {
+		if err := store.PersistLedgersBounded(ctx, cursor, "event_tail", cursorLedger, batch, floor); err != nil {
 			t.Fatalf("chunk persist %s: %v", cursor, err)
+		}
+	}
+	repairBoundaries := func(t *testing.T, scenario string, wantRemoved int64) {
+		t.Helper()
+		removed, err := store.RepairChunkBoundaries(ctx, chunkBounds)
+		if err != nil {
+			t.Fatalf("%s: boundary repair: %v", scenario, err)
+		}
+		if removed != wantRemoved {
+			t.Errorf("%s: boundary repair removed %d rows, want %d", scenario, removed, wantRemoved)
+		}
+		// Determinism: a second pass over the repaired state removes nothing.
+		again, err := store.RepairChunkBoundaries(ctx, chunkBounds)
+		if err != nil {
+			t.Fatalf("%s: boundary repair re-run: %v", scenario, err)
+		}
+		if again != 0 {
+			t.Errorf("%s: boundary repair re-run removed %d rows, want 0", scenario, again)
 		}
 	}
 
 	t.Run("phantom", func(t *testing.T) {
 		truncateGold(t, pool)
-		persistChunk(t, "relay_parity_chunk_200", 299, chunk2)
-		persistChunk(t, "relay_parity_chunk_100", 199, chunk1)
+		persistChunk(t, "relay_parity_chunk_200", 299, chunk2, 200)
+		persistChunk(t, "relay_parity_chunk_100", 199, chunk1, 100)
+		// The unchanged 205 boundary row lands in all five snapshot tables
+		// (bounded baseline) and the repair pass removes all five.
+		repairBoundaries(t, "phantom", 5)
 		assertSnapshotLedgers(t, "phantom", snapshotLedgers(t, ctx, pool), []int64{110, 190, 220, 250})
 		assertChunkParity(t, "phantom", serial, chunkParityDigest(t, ctx, pool))
 	})
 
 	t.Run("stale-baseline", func(t *testing.T) {
 		truncateGold(t, pool)
-		persistChunk(t, "relay_parity_chunk_100", 110, chunk1[:1])
-		persistChunk(t, "relay_parity_chunk_200", 299, chunk2)
-		persistChunk(t, "relay_parity_chunk_100", 199, chunk1[1:])
+		persistChunk(t, "relay_parity_chunk_100", 110, chunk1[:1], 100)
+		persistChunk(t, "relay_parity_chunk_200", 299, chunk2, 200)
+		persistChunk(t, "relay_parity_chunk_100", 199, chunk1[1:], 100)
+		repairBoundaries(t, "stale-baseline", 5)
 		assertSnapshotLedgers(t, "stale-baseline", snapshotLedgers(t, ctx, pool), []int64{110, 190, 220, 250})
 		assertChunkParity(t, "stale-baseline", serial, chunkParityDigest(t, ctx, pool))
 	})
 
 	// wrong-skip arms the missing-row mode: chunk 2's first event value equals
 	// chunk 1's committed PREFIX (110) but differs from its uncommitted tail
-	// (190) — the stale baseline swallows a row the serial fold keeps.
+	// (190) — an unbounded stale baseline would swallow a row the serial fold
+	// keeps; the bounded baseline lands it and the repair pass must keep it.
 	t.Run("wrong-skip", func(t *testing.T) {
 		c2 := []LedgerPersist{chunkLedger(205, "20", "active"), chunkLedger(250, "40", "frozen")}
 		truncateGold(t, pool)
@@ -247,9 +275,10 @@ func TestChunkedCommitParityC1BatchOrders(t *testing.T) {
 		variantSerial := chunkParityDigest(t, ctx, pool)
 
 		truncateGold(t, pool)
-		persistChunk(t, "relay_parity_chunk_100", 110, chunk1[:1])
-		persistChunk(t, "relay_parity_chunk_200", 299, c2)
-		persistChunk(t, "relay_parity_chunk_100", 199, chunk1[1:])
+		persistChunk(t, "relay_parity_chunk_100", 110, chunk1[:1], 100)
+		persistChunk(t, "relay_parity_chunk_200", 299, c2, 200)
+		persistChunk(t, "relay_parity_chunk_100", 199, chunk1[1:], 100)
+		repairBoundaries(t, "wrong-skip", 0)
 		assertSnapshotLedgers(t, "wrong-skip", snapshotLedgers(t, ctx, pool), []int64{110, 190, 205, 250})
 		assertChunkParity(t, "wrong-skip", variantSerial, chunkParityDigest(t, ctx, pool))
 	})
@@ -266,7 +295,7 @@ func TestChunkedCommitParityC1RowWise(t *testing.T) {
 	chunk1, chunk2 := chunkFixture()
 	truncateGold(t, pool)
 
-	commitChunk := func(t *testing.T, cursor string, batch []LedgerPersist) {
+	commitChunk := func(t *testing.T, cursor string, batch []LedgerPersist, floor int64) {
 		t.Helper()
 		tx, err := pool.Begin(ctx)
 		if err != nil {
@@ -274,7 +303,7 @@ func TestChunkedCommitParityC1RowWise(t *testing.T) {
 		}
 		defer tx.Rollback(ctx)
 		for _, lp := range batch {
-			if err := store.persistLedgerInTx(ctx, tx, cursor, lp); err != nil {
+			if err := store.persistLedgerInTx(ctx, tx, cursor, lp, floor); err != nil {
 				t.Fatalf("%s row-wise persist ledger %d: %v", cursor, lp.LedgerSeq, err)
 			}
 		}
@@ -285,8 +314,11 @@ func TestChunkedCommitParityC1RowWise(t *testing.T) {
 
 	// Chunk 2 commits first — its first emission per key baselines against a
 	// gold that does not yet hold chunk 1's tail.
-	commitChunk(t, "relay_parity_chunk_200", chunk2)
-	commitChunk(t, "relay_parity_chunk_100", chunk1)
+	commitChunk(t, "relay_parity_chunk_200", chunk2, 200)
+	commitChunk(t, "relay_parity_chunk_100", chunk1, 100)
+	if _, err := store.RepairChunkBoundaries(ctx, []ChunkBounds{{Start: 100, End: 199}, {Start: 200, End: 299}}); err != nil {
+		t.Fatalf("boundary repair: %v", err)
+	}
 
 	assertSnapshotLedgers(t, "row-wise", snapshotLedgers(t, ctx, pool), []int64{110, 190, 220, 250})
 	assertChunkParity(t, "row-wise", serial, chunkParityDigest(t, ctx, pool))
