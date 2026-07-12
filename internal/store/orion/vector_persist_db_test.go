@@ -140,7 +140,7 @@ func TestVectorizedPersistMatchesRowwise(t *testing.T) {
 		// Close in Cleanup and every later test's migrations.
 		defer tx.Rollback(ctx)
 		for _, lp := range batch {
-			if err := store.persistLedgerInTx(ctx, tx, "relay_blend", lp); err != nil {
+			if err := store.persistLedgerInTx(ctx, tx, "relay_blend", lp, 0); err != nil {
 				t.Fatalf("row-wise persist ledger %d: %v", lp.LedgerSeq, err)
 			}
 		}

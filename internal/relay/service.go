@@ -49,6 +49,13 @@ type Service struct {
 	Logger               *slog.Logger
 	RPCURL               string
 	CoverageRefreshEvery time.Duration
+	// RegistryFactory builds a FRESH Registry (adapters carry mutable owned
+	// sets, so two Services must never share one). Chunked replay uses it to
+	// give every chunk child its own registry + router; wired in the
+	// composition root (cmd/lightgate-relay) with the same inputs the parent's
+	// Registry was built from. nil is guarded with a clear error — tests stub
+	// it with an empty registry.
+	RegistryFactory func() (*Registry, error)
 	// handleBundle is the per-ledger fold step the run loops drive; nil means
 	// processBundle (production). Tests inject a stub so a loop's cadence
 	// behavior is observable without the fold's gold/registry dependencies.
@@ -65,6 +72,25 @@ type Service struct {
 	// boundaries, cursor targets, and the flush-before-snapshot ordering
 	// without a database.
 	persistBatchFn func(ctx context.Context, cursorLedger int64, batch []orion.LedgerPersist) error
+	// listCheckpoints, restoreChunkSeed and advanceCursor are the chunked
+	// replay's gold seams: the checkpoint-ledger listing the chunk planner
+	// reads, the child's seed-checkpoint restore, and the main-cursor
+	// reconciliation. nil means the Store-backed defaults (chunked_replay.go);
+	// tests inject stubs to pin the plan, the continuity invariant, and the
+	// failure semantics without a database.
+	listCheckpoints  func(ctx context.Context, cursorName string, start, end int64) ([]int64, error)
+	restoreChunkSeed func(ctx context.Context, child *Service, cursorName string, seedLedger int64) (int64, bool, error)
+	advanceCursor    func(ctx context.Context, cursorName, cursorKind string, ledgerSeq int64) error
+	// repairBoundaries is the chunked replay's post-completion boundary dedup
+	// (nil means Store.RepairChunkBoundaries); it runs after every chunk has
+	// committed and before the main cursor reconciles.
+	repairBoundaries func(ctx context.Context, bounds []orion.ChunkBounds) (int64, error)
+	// changeOnlyFloor bounds the change-only snapshot writers' baseline
+	// lookback for this Service's gold commits (see PersistLedgersBounded).
+	// 0 — every non-chunk pipeline — keeps the unbounded serial baseline;
+	// buildChunkChild sets a chunk child's floor to its chunk start so a
+	// sibling chunk's commit state can never skew what this chunk writes.
+	changeOnlyFloor int64
 	// pendingPersist buffers folded-but-uncommitted ledgers' gold write sets
 	// (event-empty ledgers buffer nothing); pendingLedgers counts every folded
 	// ledger since the last flush and pendingCursor is the last folded ledger —
@@ -208,6 +234,16 @@ func (s *Service) runReplay(ctx context.Context) error {
 	s.refreshCoverage(ctx, startLedger)
 	go s.watchCoverage(ctx, startLedger)
 	s.Logger.Info("starting replay", "start_ledger", startLedger, "end_ledger", endLedger, "batch_size", s.Config.Replay.BatchSize, "event_source", s.Config.Replay.EventSource)
+	if s.Config.Replay.ParallelChunks > 1 {
+		// In-process chunked fold (config-as-mode): the explicit range is split
+		// at stored fold checkpoints and folded by K child pipelines, each
+		// seeded from the checkpoint at the previous chunk's end ledger
+		// (chunked_replay.go). Children run with ParallelChunks=0, so each takes
+		// this function's normal path — including the decode-ahead dispatch
+		// below. The parent's watchCoverage ticker (started above) stays the
+		// sole coverage refresher; children park theirs.
+		return s.runReplayChunked(ctx, startLedger, endLedger)
+	}
 	if s.Config.Replay.DecodeWorkers > 0 {
 		// Decode-ahead replay (config-as-mode): the stateless per-ledger decode
 		// runs on a bounded worker pool ahead of the fold cursor; the serial
@@ -668,7 +704,19 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 	} else if err := s.discoverContracts(ctx, bundle); err != nil {
 		return err
 	}
-	routed := s.Router.RouteRawContractEvents(bundle)
+	// Checkpoint sprint (gold_writes=false): stage isolation — measure and
+	// persist the ordered fold alone. Routing and Transform are skipped and no
+	// entity write is buffered (no activities/snapshots/quarantine/config
+	// records), but discovery, the per-adapter fold, checkpoint capture, the
+	// cursor advance, the flush policy, and the snapshot pin all still run — so
+	// the persist batches carry exactly the checkpoint lattice + cursor a
+	// phase-2 chunked replay seeds from. An empty RoutedLedger keeps the
+	// transform/quarantine loops below as natural no-ops.
+	goldWrites := s.Config.Replay.GoldWritesEnabled()
+	routed := &RoutedLedger{}
+	if goldWrites {
+		routed = s.Router.RouteRawContractEvents(bundle)
+	}
 	writes := make([]orion.AdapterLedgerWrite, 0, len(routed.ByAdapter))
 
 	// State is now built in-process from bronze raw_meta — no DB round-trip, no
@@ -710,7 +758,9 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 			return fmt.Errorf("project state %s ledger %d: %w", reg.AdapterID, bundle.LedgerSeq, projErr)
 		}
 		reg.priorState = next
-		configRecords = append(configRecords, records...)
+		if goldWrites {
+			configRecords = append(configRecords, records...)
+		}
 	}
 
 	// Auto-ratification runs post-fold: the pricing floor is a property of the
@@ -848,7 +898,7 @@ func (s *Service) flushPersist(ctx context.Context) error {
 	persist := s.persistBatchFn
 	if persist == nil {
 		persist = func(ctx context.Context, cursorLedger int64, batch []orion.LedgerPersist) error {
-			return s.Store.PersistLedgers(ctx, s.Config.Cursor.Name, s.Config.Cursor.Kind, cursorLedger, batch)
+			return s.Store.PersistLedgersBounded(ctx, s.Config.Cursor.Name, s.Config.Cursor.Kind, cursorLedger, batch, s.changeOnlyFloor)
 		}
 	}
 	if err := persist(ctx, s.pendingCursor, s.pendingPersist); err != nil {
