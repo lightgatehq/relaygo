@@ -123,6 +123,12 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 			Protocol:       cfg.Blend.ProtocolID,
 			AllowUnknownV2: cfg.Blend.AllowUnknownV2,
 			V2WasmHashes:   v2Hashes,
+			// Whole-strategy selection, once, at construction: paranoid (empty /
+			// default) keeps the stateless reference reducer; incremental opts
+			// into lidapters' persistent-builder fold (byte-identical output,
+			// enforced by lidapters' parity gate). An unknown value errors here,
+			// at startup, not mid-fold.
+			StateMode: blend.StateMode(strings.TrimSpace(cfg.Blend.StateFoldStrategy)),
 		})
 		if err != nil {
 			return nil, fmt.Errorf("create blend adapter: %w", err)
