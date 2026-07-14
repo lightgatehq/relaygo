@@ -186,3 +186,44 @@ registry:
 		t.Fatalf("MinDeployLedgerPin = %d, want 56569289 (price feed pins must not gate the floor)", got)
 	}
 }
+
+func TestLoadRelayEmissionModeDefaultsToDirty(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "relay.yaml")
+	base := `
+mode: replay
+storage:
+  postgres:
+    connection_string: postgres://user:pass@localhost:5432/lightgate
+`
+	if err := os.WriteFile(path, []byte(base), 0o644); err != nil {
+		t.Fatalf("write relay config: %v", err)
+	}
+	cfg, err := LoadRelay(path)
+	if err != nil {
+		t.Fatalf("load relay config: %v", err)
+	}
+	if cfg.EmissionMode != "dirty" || !cfg.EmissionModeDirty() {
+		t.Fatalf("emission_mode must default to dirty, got %q", cfg.EmissionMode)
+	}
+
+	if err := os.WriteFile(path, []byte(base+"emission_mode: full\n"), 0o644); err != nil {
+		t.Fatalf("write relay config: %v", err)
+	}
+	cfg, err = LoadRelay(path)
+	if err != nil {
+		t.Fatalf("load relay config with emission_mode full: %v", err)
+	}
+	if cfg.EmissionModeDirty() {
+		t.Fatalf("emission_mode: full must select the legacy full-projection path")
+	}
+
+	if err := os.WriteFile(path, []byte(base+"emission_mode: bogus\n"), 0o644); err != nil {
+		t.Fatalf("write relay config: %v", err)
+	}
+	if _, err := LoadRelay(path); err == nil {
+		t.Fatalf("unknown emission_mode must be rejected at load time")
+	}
+}

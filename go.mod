@@ -108,3 +108,5 @@ require (
 	gopkg.in/djherbis/atime.v1 v1.0.0 // indirect
 	gopkg.in/djherbis/stream.v1 v1.3.1 // indirect
 )
+
+replace github.com/daccred/lidapters => /home/orion/orion/scratchpad/.claude/worktrees/agent-a05fd5dd50d5a615c/lidapters-wt

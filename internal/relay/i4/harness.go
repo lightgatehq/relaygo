@@ -383,6 +383,12 @@ func runRelayReplay(ctx context.Context, run replayRun) error {
 		Mode:              "replay",
 		Pipeline:          "lightgate-relay-i4",
 		NetworkPassphrase: run.NetworkPassphrase,
+		// The I4 legs compare against the FROZEN testnet oracle, which was
+		// captured under whole-state emission; pin the legacy path explicitly
+		// so the harness's ground truth stays stable. Re-freezing the oracle
+		// under dirty-set emission (the production default) is tracked in the
+		// dirty-emission PR notes.
+		EmissionMode: "full",
 		Replay: config.RelayReplayConfig{
 			StartLedger: run.StartLedger,
 			EndLedger:   run.EndLedger,

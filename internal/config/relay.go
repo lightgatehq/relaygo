@@ -23,6 +23,27 @@ type RelayConfig struct {
 	Cursor            RelayCursorConfig   `yaml:"cursor"`
 	Snapshot          RelaySnapshotConfig `yaml:"snapshot"`
 	Observability     ObservabilityConfig `yaml:"observability"`
+	// EmissionMode selects how the fold turns a folded ledger into position/
+	// summary gold writes: "dirty" (default) projects only the (address, pool)
+	// pairs lidapters' per-ledger dirty set reports touched -- O(dirty) instead
+	// of O(all users) -- and additionally tombstones a genuine on-chain removal
+	// into blend_positions_current/blend_position_snapshots. "full" keeps the
+	// pre-fix behavior (Transform's whole-state computeState pass) and exists
+	// only as the parity gate's reference leg; it is not intended for
+	// production use at mainnet user counts.
+	//
+	// Deliberately a TOP-LEVEL field, not under Registry: RelayStateConfigFingerprint
+	// (fold_checkpoint.go) hashes NetworkPassphrase + Registry only, so this knob
+	// never perturbs the fold-checkpoint fingerprint -- it changes how gold is
+	// EMITTED from folded state, not the state fold itself.
+	EmissionMode string `yaml:"emission_mode"`
+}
+
+// EmissionModeDirty reports whether the dirty-set (O(dirty)) emission path is
+// active -- the default. Only the literal "full" opts back into the legacy
+// whole-state emission path.
+func (cfg *RelayConfig) EmissionModeDirty() bool {
+	return cfg == nil || !strings.EqualFold(strings.TrimSpace(cfg.EmissionMode), "full")
 }
 
 // RelaySnapshotConfig dumps the in-memory fold accumulator (each adapter's
@@ -306,6 +327,9 @@ func LoadRelay(path string) (*RelayConfig, error) {
 			return nil, fmt.Errorf("replay.parallel_chunks > 1 requires an explicit replay.start_ledger and replay.end_ledger")
 		}
 	}
+	if cfg.EmissionMode != "" && !strings.EqualFold(cfg.EmissionMode, "full") && !strings.EqualFold(cfg.EmissionMode, "dirty") {
+		return nil, fmt.Errorf("emission_mode must be \"full\" or \"dirty\"")
+	}
 	return &cfg, nil
 }
 
@@ -328,6 +352,9 @@ func applyRelayDefaults(cfg *RelayConfig) {
 	}
 	if cfg.Pipeline == "" {
 		cfg.Pipeline = "lightgate-relay"
+	}
+	if strings.TrimSpace(cfg.EmissionMode) == "" {
+		cfg.EmissionMode = "dirty"
 	}
 	if strings.TrimSpace(cfg.NetworkPassphrase) == "" {
 		// Default to Stellar mainnet; the relay backfills mainnet bronze. Testnet
