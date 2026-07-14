@@ -409,3 +409,66 @@ func TestCloseEmitsTombstoneRowAndClosedCurrent(t *testing.T) {
 		t.Fatalf("on-chain liabilities map is empty; active current liabilities must be 0, got %d", activeLiabilities)
 	}
 }
+
+// TestEmptyMapCloseThenReopen drives the full lifecycle through the real gold
+// writer: open -> empty-map close (dirty UPSERT, zero projected rows — the
+// acceptance sweep's 298-address defect class) -> re-open. The close must
+// land a tombstone history row and flip the current row to status=closed;
+// the re-open must flip it back to active with closed_at_ledger cleared.
+func TestEmptyMapCloseThenReopen(t *testing.T) {
+	pool := newEmissionTestPool(t)
+	const cpool = "CAJJZSGMMM3PD7N33TAPHGBUGTB43OC73HVIK2L2G6BNGGGYOSSYBXBD"
+	const addr = "GA7UMBA276ZRNYY6GAII4NVBI7Y6ZPGUL4JGDBH7BAEULUO7OAL7SQEY"
+	const asset = "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75"
+	up := bindings.DirtyPosition{Address: addr, PoolContractID: cpool, Kind: bindings.DirtyUpsert}
+
+	window := []scriptedLedger{
+		// Open.
+		{ledger: 63_415_300, users: []contracts.UserReservePosition{
+			userRow(addr, cpool, asset, contracts.PositionTypeCollateral, "1757269709"),
+		}, dirty: []bindings.DirtyPosition{up}},
+		// Empty-map close: the entry survives on-chain with emptied maps, the
+		// dirty set reports an UPSERT, the folded state carries no rows.
+		{ledger: 63_452_614, users: nil, dirty: []bindings.DirtyPosition{up}},
+		// Re-open.
+		{ledger: 63_460_000, users: []contracts.UserReservePosition{
+			userRow(addr, cpool, asset, contracts.PositionTypeCollateral, "42"),
+		}, dirty: []bindings.DirtyPosition{up}},
+	}
+
+	ctx := context.Background()
+
+	// Leg 1: stop after the close, assert the closed shape.
+	runEmissionWindow(t, pool, window[:2], true)
+	var status string
+	var closedAt *int64
+	var share string
+	if err := pool.QueryRow(ctx, `
+		SELECT status, closed_at_ledger, share_amount::text FROM blend_positions_current
+		WHERE address=$1 AND contract=$2 AND asset_id=$3`, addr, cpool, asset).Scan(&status, &closedAt, &share); err != nil {
+		t.Fatalf("read current row after close: %v", err)
+	}
+	if status != "closed" || closedAt == nil || *closedAt != 63_452_614 || share != "0" {
+		t.Fatalf("empty-map close must flip current to closed@63452614 with zero amounts, got status=%s closed_at=%v share=%s", status, closedAt, share)
+	}
+	var tombstones int
+	if err := pool.QueryRow(ctx, `
+		SELECT count(*) FROM blend_position_snapshots
+		WHERE address=$1 AND ledger=63452614 AND share_amount=0 AND metadata->>'status'='closed'`, addr).Scan(&tombstones); err != nil {
+		t.Fatalf("count tombstone rows: %v", err)
+	}
+	if tombstones != 1 {
+		t.Fatalf("empty-map close must append exactly 1 tombstone history row, got %d", tombstones)
+	}
+
+	// Leg 2: full window including the re-open.
+	runEmissionWindow(t, pool, window, true)
+	if err := pool.QueryRow(ctx, `
+		SELECT status, closed_at_ledger, share_amount::text FROM blend_positions_current
+		WHERE address=$1 AND contract=$2 AND asset_id=$3`, addr, cpool, asset).Scan(&status, &closedAt, &share); err != nil {
+		t.Fatalf("read current row after re-open: %v", err)
+	}
+	if status != "active" || closedAt != nil || share != "42" {
+		t.Fatalf("re-open must flip current back to active with closed_at_ledger cleared, got status=%s closed_at=%v share=%s", status, closedAt, share)
+	}
+}

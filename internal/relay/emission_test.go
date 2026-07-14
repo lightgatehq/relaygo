@@ -164,6 +164,91 @@ func TestEmissionTombstonesRemovalsFromPreviousState(t *testing.T) {
 	}
 }
 
+// TestEmissionEmptyMapUpsertClosesAllKeys is the acceptance-sweep defect
+// class (tombstone-defects.json, 298 in-window closers, ALL of this shape):
+// closing a Blend position usually rewrites the Positions entry with emptied
+// maps — the entry survives on-chain, so the dirty set correctly reports an
+// UPSERT, and the projection returns zero rows for the pair. Every key the
+// pair held in the previous state must be tombstoned. Fixture mirrors a real
+// in-window defect: GA7UMBA2… on the Fixed pool (CAJJZSGM…), collateral
+// CCW67TSZ… share 1757269709, entry emptied at ledger 63,452,614, left
+// status='active' by the kind-filtered predecessor.
+func TestEmissionEmptyMapUpsertClosesAllKeys(t *testing.T) {
+	t.Parallel()
+	const pool = "CAJJZSGMMM3PD7N33TAPHGBUGTB43OC73HVIK2L2G6BNGGGYOSSYBXBD"
+	const addr = "GA7UMBA276ZRNYY6GAII4NVBI7Y6ZPGUL4JGDBH7BAEULUO7OAL7SQEY"
+	const asset = "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75"
+	previous := &bindings.LedgerState{Users: []contracts.UserReservePosition{
+		userRow(addr, pool, asset, contracts.PositionTypeCollateral, "1757269709"),
+	}}
+	// The empty-map rewrite: the pair's entry survives on-chain but carries no
+	// position keys, so the folded state has NO Users rows for it.
+	next := &bindings.LedgerState{}
+	adapter := &scriptedEmissionAdapter{dirty: []bindings.DirtyPosition{
+		{Address: addr, PoolContractID: pool, Kind: bindings.DirtyUpsert},
+	}}
+
+	positions, _, ok, err := emitDirtyPositions(adapter, next, previous, 63_452_614, time.Unix(1_752_500_000, 0).UTC())
+	if err != nil || !ok {
+		t.Fatalf("emitDirtyPositions: ok=%v err=%v", ok, err)
+	}
+	if len(positions) != 1 {
+		t.Fatalf("empty-map upsert must tombstone every previously-held key, got %d: %+v", len(positions), positions)
+	}
+	p := positions[0]
+	if p.AssetID != asset || p.PositionType != contracts.PositionTypeCollateral {
+		t.Fatalf("tombstone must target the dropped key, got %+v", p)
+	}
+	if p.ShareAmount != "0" || p.Metadata["status"] != "closed" || p.Metadata["closed_at_ledger"] != "63452614" {
+		t.Fatalf("tombstone shape wrong: %+v meta=%+v", p, p.Metadata)
+	}
+}
+
+// TestEmissionPartialClosureClosesOnlyDroppedKey: a per-asset closure (one
+// asset fully repaid/withdrawn, others kept) rewrites the Positions entry
+// with that asset's map key dropped — the entry stays nonzero, the dirty set
+// reports an UPSERT. Only the dropped key is tombstoned; the surviving keys
+// stay active upserts.
+func TestEmissionPartialClosureClosesOnlyDroppedKey(t *testing.T) {
+	t.Parallel()
+	const pool = "CPOOL"
+	previous := &bindings.LedgerState{Users: []contracts.UserReservePosition{
+		userRow("GPARTIAL", pool, "CUSDC", contracts.PositionTypeCollateral, "5000"),
+		userRow("GPARTIAL", pool, "CXLM", contracts.PositionTypeLiability, "900"),
+	}}
+	// The liability is fully repaid: its map key drops; the collateral stays.
+	next := &bindings.LedgerState{Users: []contracts.UserReservePosition{
+		userRow("GPARTIAL", pool, "CUSDC", contracts.PositionTypeCollateral, "5000"),
+	}}
+	adapter := &scriptedEmissionAdapter{dirty: []bindings.DirtyPosition{
+		{Address: "GPARTIAL", PoolContractID: pool, Kind: bindings.DirtyUpsert},
+	}}
+
+	positions, _, ok, err := emitDirtyPositions(adapter, next, previous, 300, time.Unix(1_700_000_300, 0).UTC())
+	if err != nil || !ok {
+		t.Fatalf("emitDirtyPositions: ok=%v err=%v", ok, err)
+	}
+	if len(positions) != 2 {
+		t.Fatalf("expected 1 surviving upsert + 1 tombstone, got %d: %+v", len(positions), positions)
+	}
+	var sawSurvivor, sawTombstone bool
+	for _, p := range positions {
+		switch p.AssetID {
+		case "CUSDC":
+			if p.ShareAmount == "5000" && p.Metadata["status"] != "closed" {
+				sawSurvivor = true
+			}
+		case "CXLM":
+			if p.ShareAmount == "0" && p.Metadata["status"] == "closed" && p.PositionType == contracts.PositionTypeLiability {
+				sawTombstone = true
+			}
+		}
+	}
+	if !sawSurvivor || !sawTombstone {
+		t.Fatalf("partial closure must close ONLY the dropped key: survivor=%v tombstone=%v %+v", sawSurvivor, sawTombstone, positions)
+	}
+}
+
 // TestEmissionAnnotatesArchivedNotTombstoned: a TTL-lapsed/evicted (archived)
 // position reports as a dirty UPSERT — it must be emitted as an ACTIVE row
 // carrying metadata archived=true, never as a tombstone (spec item 5).

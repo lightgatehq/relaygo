@@ -93,7 +93,7 @@ func emitDirtyPositions(adapter ProtocolAdapter, state *bindings.LedgerState, pr
 		return nil, nil, false, perr
 	}
 	positions = append(positions, annotateArchived(out.Positions, state)...)
-	positions = append(positions, tombstonesForRemovals(dirty, previousState, ledgerSeq, closeTime)...)
+	positions = append(positions, tombstonesForDroppedKeys(dirty, previousState, state, ledgerSeq, closeTime)...)
 	return positions, out.Summaries, true, nil
 }
 
@@ -125,30 +125,57 @@ func annotateArchived(positions []bindings.Position, state *bindings.LedgerState
 	return positions
 }
 
-// tombstonesForRemovals builds one closed, zero-amount Position row per
-// (asset_id, position_type) a genuinely removed (address, pool) pair held in
-// previousState. previousState is the fold's accumulator BEFORE this ledger's
-// DecodeState call — the removal already dropped the pair from the freshly
-// folded state, so its prior asset/position-type shape is only readable there.
-// A pair that never appears in previousState.Users (e.g. a same-ledger
-// deploy+delete) produces no tombstone rows, matching "there was nothing to
-// close".
-func tombstonesForRemovals(dirty []bindings.DirtyPosition, previousState *bindings.LedgerState, ledgerSeq int64, closeTime time.Time) []bindings.Position {
-	if previousState == nil {
+// tombstonesForDroppedKeys builds one closed, zero-amount Position row per
+// (asset_id, position_type) key a dirty (address, pool) pair held in
+// previousState but no longer holds in the freshly folded state — a per-KEY
+// diff, applied to EVERY dirty pair regardless of DirtyKind. The kind alone
+// cannot identify a close on Blend: closing a position usually rewrites the
+// Positions entry with EMPTIED maps (the entry survives, so lidapters
+// correctly reports an Upsert — 1,381 such empty-but-present entries exist on
+// mainnet), and a per-asset closure (one asset fully repaid/withdrawn, others
+// kept) drops that asset's map key while the entry stays nonzero. Only an
+// explicit whole-entry deletion arrives as DirtyRemoval. All three shapes are
+// the same thing at key granularity: the key was on-chain last ledger and is
+// gone this ledger. The mainnet acceptance sweep caught exactly this — 298
+// in-window closers all of the empty-map-upsert shape, zero tombstoned by the
+// kind-filtered predecessor of this function.
+//
+// The diff basis is state-vs-state (previousState.Users vs state.Users), NOT
+// previous-state-vs-projection-output: ProjectPositions can drop a live key
+// for valuation-only reasons (an unresolvable reserve on a config-cold-start
+// ledger drops the leg and flags data-partial), and a valuation hiccup must
+// never fabricate an on-chain close. state.Users is the decoded on-chain
+// truth; a key absent from it is genuinely gone.
+//
+// previousState is the fold's accumulator BEFORE this ledger's DecodeState
+// call — the only place a dropped key's shape is still readable. A pair that
+// never appears in previousState.Users (e.g. a same-ledger open+close)
+// produces no tombstone rows, matching "there was nothing to close". An
+// archived (TTL-lapsed) pair keeps its rows in state.Users, so nothing diffs
+// out — archival is never a close.
+func tombstonesForDroppedKeys(dirty []bindings.DirtyPosition, previousState, state *bindings.LedgerState, ledgerSeq int64, closeTime time.Time) []bindings.Position {
+	if previousState == nil || len(dirty) == 0 {
 		return nil
 	}
-	removedKeys := make(map[[2]string]struct{}, len(dirty))
+	dirtyPairs := make(map[[2]string]struct{}, len(dirty))
 	for _, d := range dirty {
-		if d.Kind == bindings.DirtyRemoval {
-			removedKeys[[2]string{d.Address, d.PoolContractID}] = struct{}{}
-		}
+		dirtyPairs[[2]string{d.Address, d.PoolContractID}] = struct{}{}
 	}
-	if len(removedKeys) == 0 {
-		return nil
+	surviving := map[[4]string]struct{}{}
+	if state != nil {
+		for _, u := range state.Users {
+			if _, ok := dirtyPairs[[2]string{u.Address, u.PoolContractID}]; !ok {
+				continue
+			}
+			surviving[[4]string{u.Address, u.PoolContractID, u.AssetID, string(u.PositionType)}] = struct{}{}
+		}
 	}
 	var tombstones []bindings.Position
 	for _, u := range previousState.Users {
-		if _, ok := removedKeys[[2]string{u.Address, u.PoolContractID}]; !ok {
+		if _, ok := dirtyPairs[[2]string{u.Address, u.PoolContractID}]; !ok {
+			continue
+		}
+		if _, ok := surviving[[4]string{u.Address, u.PoolContractID, u.AssetID, string(u.PositionType)}]; ok {
 			continue
 		}
 		tombstones = append(tombstones, bindings.Position{
