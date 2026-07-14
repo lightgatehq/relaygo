@@ -405,6 +405,17 @@ func (s *Service) processRawRange(ctx context.Context, fromLedger, toLedger int6
 	return current - 1, nil
 }
 
+// activePositionsFetcher wires the restart-safe tombstone diff fallback
+// (emission.go's tombstonesForDroppedKeys) to gold's blend_positions_current
+// via s.Store. nil when no Store is wired (e.g. gold_writes=false stages),
+// matching the pre-existing nil-safe fallback behavior elsewhere in Service.
+func (s *Service) activePositionsFetcher() GoldActivePositionsFetcher {
+	if s.Store == nil {
+		return nil
+	}
+	return s.Store.ActiveCurrentPositions
+}
+
 // seedConfigState hydrates each config-stateful adapter's priorState from the
 // persisted config before the first live fold. Empty config tables (a fresh system
 // past its deploy floor) leave priorState nil and log a bootstrap hint: a
@@ -780,7 +791,7 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 		if goldWrites {
 			configRecords = append(configRecords, records...)
 			if s.Config.EmissionModeDirty() && adapterSupportsDirtyEmission(reg.Adapter) {
-				positions, summaries, _, derr := emitDirtyPositions(reg.Adapter, next, previousState, bundle.LedgerSeq, bundle.CloseTime)
+				positions, summaries, _, derr := emitDirtyPositions(ctx, reg.Adapter, next, previousState, bundle.LedgerSeq, bundle.CloseTime, reg.ProtocolID, s.activePositionsFetcher())
 				if derr != nil {
 					s.Metrics.AdapterFailures.WithLabelValues(reg.AdapterID).Inc()
 					_ = s.Store.MarkAdapterFailure(ctx, reg.AdapterID, "v1", reg.ContractsTracked(), bundle.LedgerSeq, derr)

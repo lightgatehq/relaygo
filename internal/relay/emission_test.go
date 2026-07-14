@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -105,7 +106,7 @@ func TestEmissionCostProjectsOnlyDirtyUsers(t *testing.T) {
 		{Address: "G09999", PoolContractID: pool, Kind: bindings.DirtyUpsert},
 	}}
 
-	positions, _, ok, err := emitDirtyPositions(adapter, state, state, 100, time.Unix(1_700_000_000, 0).UTC())
+	positions, _, ok, err := emitDirtyPositions(context.Background(), adapter, state, state, 100, time.Unix(1_700_000_000, 0).UTC(), "blend", nil)
 	if err != nil {
 		t.Fatalf("emitDirtyPositions: %v", err)
 	}
@@ -140,7 +141,7 @@ func TestEmissionTombstonesRemovalsFromPreviousState(t *testing.T) {
 		{Address: "GCLOSER", PoolContractID: pool, Kind: bindings.DirtyRemoval},
 	}}
 
-	positions, _, ok, err := emitDirtyPositions(adapter, next, previous, 200, time.Unix(1_700_000_100, 0).UTC())
+	positions, _, ok, err := emitDirtyPositions(context.Background(), adapter, next, previous, 200, time.Unix(1_700_000_100, 0).UTC(), "blend", nil)
 	if err != nil || !ok {
 		t.Fatalf("emitDirtyPositions: ok=%v err=%v", ok, err)
 	}
@@ -188,7 +189,7 @@ func TestEmissionEmptyMapUpsertClosesAllKeys(t *testing.T) {
 		{Address: addr, PoolContractID: pool, Kind: bindings.DirtyUpsert},
 	}}
 
-	positions, _, ok, err := emitDirtyPositions(adapter, next, previous, 63_452_614, time.Unix(1_752_500_000, 0).UTC())
+	positions, _, ok, err := emitDirtyPositions(context.Background(), adapter, next, previous, 63_452_614, time.Unix(1_752_500_000, 0).UTC(), "blend", nil)
 	if err != nil || !ok {
 		t.Fatalf("emitDirtyPositions: ok=%v err=%v", ok, err)
 	}
@@ -224,7 +225,7 @@ func TestEmissionPartialClosureClosesOnlyDroppedKey(t *testing.T) {
 		{Address: "GPARTIAL", PoolContractID: pool, Kind: bindings.DirtyUpsert},
 	}}
 
-	positions, _, ok, err := emitDirtyPositions(adapter, next, previous, 300, time.Unix(1_700_000_300, 0).UTC())
+	positions, _, ok, err := emitDirtyPositions(context.Background(), adapter, next, previous, 300, time.Unix(1_700_000_300, 0).UTC(), "blend", nil)
 	if err != nil || !ok {
 		t.Fatalf("emitDirtyPositions: ok=%v err=%v", ok, err)
 	}
@@ -263,7 +264,7 @@ func TestEmissionAnnotatesArchivedNotTombstoned(t *testing.T) {
 		{Address: "GDORMANT", PoolContractID: pool, Kind: bindings.DirtyUpsert},
 	}}
 
-	positions, _, ok, err := emitDirtyPositions(adapter, state, state, 59_972_080, time.Unix(1_700_000_200, 0).UTC())
+	positions, _, ok, err := emitDirtyPositions(context.Background(), adapter, state, state, 59_972_080, time.Unix(1_700_000_200, 0).UTC(), "blend", nil)
 	if err != nil || !ok {
 		t.Fatalf("emitDirtyPositions: ok=%v err=%v", ok, err)
 	}
@@ -286,7 +287,7 @@ func TestEmissionAnnotatesArchivedNotTombstoned(t *testing.T) {
 // capabilities reports ok=false so the caller keeps Transform's own output.
 func TestEmissionFallsBackWithoutDirtyCapability(t *testing.T) {
 	t.Parallel()
-	_, _, ok, err := emitDirtyPositions(plainAdapter{}, &bindings.LedgerState{}, nil, 1, time.Unix(0, 0))
+	_, _, ok, err := emitDirtyPositions(context.Background(), plainAdapter{}, &bindings.LedgerState{}, nil, 1, time.Unix(0, 0), "blend", nil)
 	if err != nil {
 		t.Fatalf("emitDirtyPositions: %v", err)
 	}

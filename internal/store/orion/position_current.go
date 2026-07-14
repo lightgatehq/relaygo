@@ -20,6 +20,58 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// ActivePositionRow is the minimal shape of a blend_positions_current active
+// row needed by the relay's restart-safe tombstone diff (see
+// internal/relay/emission.go's tombstonesForDroppedKeys): previousState is
+// the live process's own in-memory fold accumulator and is never hydrated on
+// cold start, so a dirty (address, pool) pair whose last on-chain touch
+// predates this process's boot has no entry there even if it is still active
+// in gold. ActiveCurrentPositions below is the fallback diff basis for
+// exactly that case.
+type ActivePositionRow struct {
+	Address      string
+	ContractID   string
+	AssetID      string
+	PositionType string
+}
+
+// ActiveCurrentPositions returns every active blend_positions_current row for
+// the given (address, contract) pairs. Used as the restart-safe fallback
+// diff basis when the relay's in-memory previousState has no entry for a
+// dirty pair — O(dirty pairs missing from previousState) per ledger, not
+// O(all users).
+func (s *Store) ActiveCurrentPositions(ctx context.Context, protocol string, pairs [][2]string) ([]ActivePositionRow, error) {
+	if len(pairs) == 0 {
+		return nil, nil
+	}
+	addresses := make([]string, len(pairs))
+	contractIDs := make([]string, len(pairs))
+	for i, p := range pairs {
+		addresses[i] = p[0]
+		contractIDs[i] = p[1]
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT bpc.address, bpc.contract, bpc.asset_id, bpc.position_type::text
+		FROM blend_positions_current bpc
+		JOIN (SELECT unnest($2::text[]) AS address, unnest($3::text[]) AS contract) pairs
+			ON bpc.address = pairs.address AND bpc.contract = pairs.contract
+		WHERE bpc.protocol = $1 AND bpc.status = 'active'
+	`, protocol, addresses, contractIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ActivePositionRow
+	for rows.Next() {
+		var r ActivePositionRow
+		if err := rows.Scan(&r.Address, &r.ContractID, &r.AssetID, &r.PositionType); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // applyPositionsCurrent replaces blend_positions_current's rows for exactly
 // the (address, contract, asset_id, position_type) keys this write's Positions
 // touched -- O(len(positions)), matching the dirty-set emission's cost, not

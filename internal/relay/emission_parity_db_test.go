@@ -116,7 +116,7 @@ func runEmissionWindow(t *testing.T, pool *pgxpool.Pool, window []scriptedLedger
 		if dirtyMode {
 			var ok bool
 			var err error
-			positions, _, ok, err = emitDirtyPositions(adapter, state, prev, l.ledger, closeTimeFor(l.ledger))
+			positions, _, ok, err = emitDirtyPositions(context.Background(), adapter, state, prev, l.ledger, closeTimeFor(l.ledger), "blend", nil)
 			if err != nil || !ok {
 				t.Fatalf("emitDirtyPositions ledger %d: ok=%v err=%v", l.ledger, ok, err)
 			}
@@ -470,5 +470,82 @@ func TestEmptyMapCloseThenReopen(t *testing.T) {
 	}
 	if status != "active" || closedAt != nil || share != "42" {
 		t.Fatalf("re-open must flip current back to active with closed_at_ledger cleared, got status=%s closed_at=%v share=%s", status, closedAt, share)
+	}
+}
+
+// TestRestartThenExitFallsBackToGoldForTombstone is the mandatory regression
+// for the ghost-position defect (SDF-VALIDATOR-INVESTIGATION.md Defect A):
+// previousState is the live process's own in-memory fold accumulator and is
+// never hydrated from gold on cold start, so a freshly-started process has
+// NO previousState entry for a position whose last on-chain touch predates
+// its own boot. Before the fix, that made a full exit indistinguishable from
+// "nothing to close" (zero tombstone rows emitted, gold's stale active row
+// left standing forever). The fix: tombstonesForDroppedKeys falls back to
+// gold's blend_positions_current (fetchActive) as the diff basis for any
+// dirty pair absent from previousState.
+//
+// This fixture seeds an ACTIVE row directly into blend_positions_current
+// (simulating a position touched before this process instance ever started —
+// no runEmissionWindow call precedes it, so nothing is in previousState),
+// then folds a full-exit ledger for that user with previousState=nil (a cold
+// start) and the real ActiveCurrentPositions fetcher wired in. It asserts the
+// emitted tombstone AND that the gold row lands status=closed.
+func TestRestartThenExitFallsBackToGoldForTombstone(t *testing.T) {
+	pool := newEmissionTestPool(t)
+	ctx := context.Background()
+	store := orion.New(pool)
+
+	const cpool = "CAJJZSGMMM3PD7N33TAPHGBUGTB43OC73HVIK2L2G6BNGGGYOSSYBXBD"
+	const addr = "GDN6CJZE7RHQ6MCSTHU4SMXGLBIGY7ZZLJNY4GV2RWRSU7HAKPHIWDOW"
+	const asset = "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75"
+
+	// Seed gold with an active row this process instance never folded itself
+	// — the pre-existing state a restarted relay finds on disk, with nothing
+	// in memory to match it.
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO blend_positions_current (
+			address, protocol, contract, asset_id, position_type,
+			share_amount, asset_amount, usd_value, apy,
+			status, archived, closed_at_ledger, ledger, metadata, updated_at
+		) VALUES ($1, 'blend', $2, $3, 'collateral', 5538436770, 5538436770, 0, NULL,
+			'active', FALSE, NULL, 63415284, '{}', now())
+	`, addr, cpool, asset); err != nil {
+		t.Fatalf("seed pre-existing active row: %v", err)
+	}
+
+	// Cold-start fold: previousState is nil (fresh process, nothing folded
+	// yet), the folded state has no rows for addr (full exit, empty maps),
+	// and the dirty set reports the exit as an UPSERT (the empty-map-upsert
+	// shape, per emission.go's doc comment on tombstonesForDroppedKeys).
+	adapter := &scriptedEmissionAdapter{dirty: []bindings.DirtyPosition{
+		{Address: addr, PoolContractID: cpool, Kind: bindings.DirtyUpsert},
+	}}
+	next := &bindings.LedgerState{}
+	positions, _, ok, err := emitDirtyPositions(ctx, adapter, next, nil, 63_477_147, closeTimeFor(63_477_147), "blend", store.ActiveCurrentPositions)
+	if err != nil || !ok {
+		t.Fatalf("emitDirtyPositions: ok=%v err=%v", ok, err)
+	}
+	if len(positions) != 1 {
+		t.Fatalf("expected exactly 1 tombstone from the gold fallback, got %d: %+v", len(positions), positions)
+	}
+	p := positions[0]
+	if p.Address != addr || p.ContractID != cpool || p.AssetID != asset {
+		t.Fatalf("tombstone must target the seeded gold row, got %+v", p)
+	}
+	if p.ShareAmount != "0" || p.Metadata["status"] != "closed" || p.Metadata["closed_at_ledger"] != "63477147" {
+		t.Fatalf("tombstone shape wrong: %+v meta=%+v", p, p.Metadata)
+	}
+
+	persistWrite(t, store, 63_477_147, positions)
+
+	var status string
+	var closedAt *int64
+	if err := pool.QueryRow(ctx, `
+		SELECT status, closed_at_ledger FROM blend_positions_current
+		WHERE address=$1 AND contract=$2 AND asset_id=$3`, addr, cpool, asset).Scan(&status, &closedAt); err != nil {
+		t.Fatalf("read current row after cold-start exit: %v", err)
+	}
+	if status != "closed" || closedAt == nil || *closedAt != 63_477_147 {
+		t.Fatalf("restart-then-exit must close the pre-existing gold row, got status=%s closed_at=%v", status, closedAt)
 	}
 }
