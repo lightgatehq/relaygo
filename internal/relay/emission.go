@@ -69,6 +69,13 @@ func stateWithoutUserScope(state *bindings.LedgerState) *bindings.LedgerState {
 	return &filtered
 }
 
+// dirtyKey identifies one (address, pool, asset_id, position_type) row.
+type dirtyKey = [4]string
+
+// dirtyPairKeys is one (address, pool) pair's currently-held on-chain keys,
+// value = each key's Archived flag.
+type dirtyPairKeys map[dirtyKey]bool
+
 // emitDirtyPositions is the O(dirty) replacement for Transform's whole-state
 // Positions/Summaries pass (spec item 1). It reads the adapter's most recent
 // per-ledger dirty set (bindings.DirtyPositionsProvider.LastDirtyPositions,
@@ -79,8 +86,20 @@ func stateWithoutUserScope(state *bindings.LedgerState) *bindings.LedgerState {
 // A genuine on-chain removal (bindings.DirtyRemoval) purges the pair from
 // state.Users, so ProjectPositions itself emits nothing for it; this function
 // additionally synthesizes a zero-amount, status=closed tombstone Position for
-// every (asset_id, position_type) that pair held in previousState — the state
-// as folded BEFORE this ledger, the only place those rows are still visible.
+// every (asset_id, position_type) that pair held previously — see
+// tombstonesForDroppedKeys.
+//
+// A single pass over state.Users (filtered to this ledger's dirty pairs)
+// gathers both the surviving-key diff basis and each key's Archived flag —
+// replacing what used to be three separate O(all state.Users) scans
+// (surviving-key diff, previousState-key diff, archived-flag lookup) with
+// one. The previousState-key diff itself is replaced by priorKeysCache, an
+// O(dirty) cache maintained across ledgers (see AdapterRegistration.
+// priorKeysByPair) instead of re-scanning the previous accumulator's Users
+// slice every dirty ledger. All three scans cost O(total live positions), not
+// O(dirty) — harmless while position counts are small, but they dominated
+// the fold once mainnet's from-floor all-pools replay grew past ~30k live
+// positions (65 l/s -> ~12 l/s over the run; see ALLPOOLS-RUN.md DIAGNOSIS).
 //
 // ok is false when the adapter does not implement the dirty-mode capabilities
 // (bindings.DirtyPositionsProvider + ProjectPositions) at all — the caller
@@ -88,7 +107,7 @@ func stateWithoutUserScope(state *bindings.LedgerState) *bindings.LedgerState {
 // but the dirty set is empty, positions/summaries are both nil: this ledger's
 // routed events touched activities but no position moved (already covered by
 // Transform's own Activities output, kept regardless of emission mode).
-func emitDirtyPositions(ctx context.Context, adapter ProtocolAdapter, state *bindings.LedgerState, previousState *bindings.LedgerState, ledgerSeq int64, closeTime time.Time, protocol string, fetchActive GoldActivePositionsFetcher) (positions []bindings.Position, summaries []bindings.PositionSummary, ok bool, err error) {
+func emitDirtyPositions(ctx context.Context, adapter ProtocolAdapter, state *bindings.LedgerState, priorKeysCache map[[2]string]dirtyPairKeys, ledgerSeq int64, closeTime time.Time, protocol string, fetchActive GoldActivePositionsFetcher) (positions []bindings.Position, summaries []bindings.PositionSummary, ok bool, err error) {
 	provider, isProvider := adapter.(bindings.DirtyPositionsProvider)
 	projector, isProjector := adapter.(dirtyPositionsProjector)
 	if !isProvider || !isProjector {
@@ -102,12 +121,48 @@ func emitDirtyPositions(ctx context.Context, adapter ProtocolAdapter, state *bin
 	if perr != nil {
 		return nil, nil, false, perr
 	}
-	tombstones, terr := tombstonesForDroppedKeys(ctx, dirty, previousState, state, ledgerSeq, closeTime, protocol, fetchActive)
+
+	dirtyPairs := make(map[[2]string]struct{}, len(dirty))
+	for _, d := range dirty {
+		dirtyPairs[[2]string{d.Address, d.PoolContractID}] = struct{}{}
+	}
+	survivingByPair := make(map[[2]string]dirtyPairKeys, len(dirtyPairs))
+	if state != nil {
+		for _, u := range state.Users {
+			pair := [2]string{u.Address, u.PoolContractID}
+			if _, ok := dirtyPairs[pair]; !ok {
+				continue
+			}
+			keys := survivingByPair[pair]
+			if keys == nil {
+				keys = dirtyPairKeys{}
+				survivingByPair[pair] = keys
+			}
+			keys[dirtyKey{u.Address, u.PoolContractID, u.AssetID, string(u.PositionType)}] = u.Archived
+		}
+	}
+
+	tombstones, terr := tombstonesForDroppedKeys(ctx, dirtyPairs, priorKeysCache, survivingByPair, ledgerSeq, closeTime, protocol, fetchActive)
 	if terr != nil {
 		return nil, nil, false, terr
 	}
-	positions = append(positions, annotateArchived(out.Positions, state)...)
+	positions = append(positions, annotateArchived(out.Positions, survivingByPair)...)
 	positions = append(positions, tombstones...)
+
+	// Cache maintenance: every dirty pair's on-chain key set as of THIS
+	// ledger replaces its previous cache entry (or seeds a fresh one),
+	// including an explicit empty map when the pair now holds nothing — the
+	// O(dirty) analog of "previousState.Users next time", which used to come
+	// free from state being the fold's own accumulator.
+	if priorKeysCache != nil {
+		for pair := range dirtyPairs {
+			keys := survivingByPair[pair]
+			if keys == nil {
+				keys = dirtyPairKeys{}
+			}
+			priorKeysCache[pair] = keys
+		}
+	}
 	return positions, out.Summaries, true, nil
 }
 
@@ -117,18 +172,20 @@ func emitDirtyPositions(ctx context.Context, adapter ProtocolAdapter, state *bin
 // bindings.Position carries no first-class Archived field, so the gold writer
 // (blend_positions_current.archived) reads it out of this metadata key. An
 // archived position is never a removal (spec item 5): it stays active here,
-// just flagged.
-func annotateArchived(positions []bindings.Position, state *bindings.LedgerState) []bindings.Position {
-	if state == nil || len(positions) == 0 {
+// just flagged. survivingByPair is the single-pass state.Users scan
+// emitDirtyPositions already ran for the tombstone diff — reused here instead
+// of a second full scan.
+func annotateArchived(positions []bindings.Position, survivingByPair map[[2]string]dirtyPairKeys) []bindings.Position {
+	if len(positions) == 0 {
 		return positions
-	}
-	archived := make(map[[4]string]bool, len(state.Users))
-	for _, u := range state.Users {
-		archived[[4]string{u.Address, u.PoolContractID, u.AssetID, string(u.PositionType)}] = u.Archived
 	}
 	for i := range positions {
 		p := &positions[i]
-		if !archived[[4]string{p.Address, p.ContractID, p.AssetID, string(p.PositionType)}] {
+		keys, ok := survivingByPair[[2]string{p.Address, p.ContractID}]
+		if !ok {
+			continue
+		}
+		if !keys[dirtyKey{p.Address, p.ContractID, p.AssetID, string(p.PositionType)}] {
 			continue
 		}
 		if p.Metadata == nil {
@@ -140,111 +197,93 @@ func annotateArchived(positions []bindings.Position, state *bindings.LedgerState
 }
 
 // tombstonesForDroppedKeys builds one closed, zero-amount Position row per
-// (asset_id, position_type) key a dirty (address, pool) pair held in
-// previousState but no longer holds in the freshly folded state — a per-KEY
-// diff, applied to EVERY dirty pair regardless of DirtyKind. The kind alone
-// cannot identify a close on Blend: closing a position usually rewrites the
-// Positions entry with EMPTIED maps (the entry survives, so lidapters
-// correctly reports an Upsert — 1,381 such empty-but-present entries exist on
-// mainnet), and a per-asset closure (one asset fully repaid/withdrawn, others
-// kept) drops that asset's map key while the entry stays nonzero. Only an
-// explicit whole-entry deletion arrives as DirtyRemoval. All three shapes are
-// the same thing at key granularity: the key was on-chain last ledger and is
-// gone this ledger. The mainnet acceptance sweep caught exactly this — 298
-// in-window closers all of the empty-map-upsert shape, zero tombstoned by the
+// (asset_id, position_type) key a dirty (address, pool) pair held previously
+// but no longer holds in the freshly folded state — a per-KEY diff, applied to
+// EVERY dirty pair regardless of DirtyKind. The kind alone cannot identify a
+// close on Blend: closing a position usually rewrites the Positions entry
+// with EMPTIED maps (the entry survives, so lidapters correctly reports an
+// Upsert — 1,381 such empty-but-present entries exist on mainnet), and a
+// per-asset closure (one asset fully repaid/withdrawn, others kept) drops
+// that asset's map key while the entry stays nonzero. Only an explicit
+// whole-entry deletion arrives as DirtyRemoval. All three shapes are the same
+// thing at key granularity: the key was on-chain last ledger and is gone this
+// ledger. The mainnet acceptance sweep caught exactly this — 298 in-window
+// closers all of the empty-map-upsert shape, zero tombstoned by the
 // kind-filtered predecessor of this function.
 //
-// The diff basis is state-vs-state (previousState.Users vs state.Users), NOT
-// previous-state-vs-projection-output: ProjectPositions can drop a live key
-// for valuation-only reasons (an unresolvable reserve on a config-cold-start
-// ledger drops the leg and flags data-partial), and a valuation hiccup must
-// never fabricate an on-chain close. state.Users is the decoded on-chain
-// truth; a key absent from it is genuinely gone.
+// The diff basis is state-vs-state (prior on-chain keys vs survivingByPair),
+// NOT previous-state-vs-projection-output: ProjectPositions can drop a live
+// key for valuation-only reasons (an unresolvable reserve on a
+// config-cold-start ledger drops the leg and flags data-partial), and a
+// valuation hiccup must never fabricate an on-chain close. survivingByPair is
+// built from state.Users, the decoded on-chain truth; a key absent from it is
+// genuinely gone.
 //
-// previousState is the fold's accumulator BEFORE this ledger's DecodeState
-// call — the only place a dropped key's shape is still readable, PROVIDED
-// this process instance has itself folded that (address, pool) pair at least
-// once since it started. previousState is in-memory only and is never
-// hydrated from gold on cold start, so a pair whose last on-chain touch
-// predates this process's boot is absent from previousState.Users even
-// though it may still be active in gold — structurally indistinguishable
-// from a genuine same-ledger open+close. For every dirty pair NOT present in
-// previousState.Users, this function falls back to fetchActive (gold's
-// blend_positions_current, status='active') as the diff basis instead of
-// silently treating "no prior state" as "nothing to close" — this is the fix
-// for the restart-blind-spot ghost-position defect (SDF-VALIDATOR-INVESTIGATION.md
-// Defect A). An archived (TTL-lapsed) pair keeps its rows in state.Users, so
-// nothing diffs out — archival is never a close.
-func tombstonesForDroppedKeys(ctx context.Context, dirty []bindings.DirtyPosition, previousState, state *bindings.LedgerState, ledgerSeq int64, closeTime time.Time, protocol string, fetchActive GoldActivePositionsFetcher) ([]bindings.Position, error) {
-	if len(dirty) == 0 {
+// cache holds each dirty pair's on-chain keys as of the last ledger this
+// process instance folded it — the only place a dropped key's shape is still
+// readable, PROVIDED this process instance has itself folded that (address,
+// pool) pair at least once since it started (see AdapterRegistration.
+// priorKeysByPair). A pair absent from cache is either brand new or its last
+// on-chain touch predates this process's boot — structurally indistinguishable
+// from a genuine same-ledger open+close. For every such pair, this function
+// falls back to fetchActive (gold's blend_positions_current, status='active')
+// as the diff basis instead of silently treating "no prior state" as "nothing
+// to close" — this is the fix for the restart-blind-spot ghost-position
+// defect (SDF-VALIDATOR-INVESTIGATION.md Defect A). An archived (TTL-lapsed)
+// pair keeps its rows in state.Users, so nothing diffs out — archival is
+// never a close.
+func tombstonesForDroppedKeys(ctx context.Context, dirtyPairs map[[2]string]struct{}, cache map[[2]string]dirtyPairKeys, survivingByPair map[[2]string]dirtyPairKeys, ledgerSeq int64, closeTime time.Time, protocol string, fetchActive GoldActivePositionsFetcher) ([]bindings.Position, error) {
+	if len(dirtyPairs) == 0 {
 		return nil, nil
 	}
-	dirtyPairs := make(map[[2]string]struct{}, len(dirty))
-	for _, d := range dirty {
-		dirtyPairs[[2]string{d.Address, d.PoolContractID}] = struct{}{}
-	}
-	surviving := map[[4]string]struct{}{}
-	if state != nil {
-		for _, u := range state.Users {
-			if _, ok := dirtyPairs[[2]string{u.Address, u.PoolContractID}]; !ok {
-				continue
-			}
-			surviving[[4]string{u.Address, u.PoolContractID, u.AssetID, string(u.PositionType)}] = struct{}{}
+	priorByPair := make(map[[2]string]dirtyPairKeys, len(dirtyPairs))
+	var missing [][2]string
+	for pair := range dirtyPairs {
+		if cached, ok := cache[pair]; ok {
+			priorByPair[pair] = cached
+			continue
 		}
+		missing = append(missing, pair)
 	}
-
-	// priorKeys is the diff basis: previousState.Users for pairs this process
-	// has already folded, gold's active rows (fetchActive) for pairs it hasn't.
-	priorKeys := map[[4]string]struct{}{}
-	pairInPriorState := map[[2]string]bool{}
-	if previousState != nil {
-		for _, u := range previousState.Users {
-			pair := [2]string{u.Address, u.PoolContractID}
-			if _, ok := dirtyPairs[pair]; !ok {
-				continue
-			}
-			pairInPriorState[pair] = true
-			priorKeys[[4]string{u.Address, u.PoolContractID, u.AssetID, string(u.PositionType)}] = struct{}{}
+	if len(missing) > 0 && fetchActive != nil {
+		rows, err := fetchActive(ctx, protocol, missing)
+		if err != nil {
+			return nil, fmt.Errorf("fetch gold active positions for restart-safe tombstone diff: %w", err)
 		}
-	}
-	if fetchActive != nil {
-		var missing [][2]string
-		for pair := range dirtyPairs {
-			if !pairInPriorState[pair] {
-				missing = append(missing, pair)
+		for _, r := range rows {
+			pair := [2]string{r.Address, r.ContractID}
+			keys := priorByPair[pair]
+			if keys == nil {
+				keys = dirtyPairKeys{}
+				priorByPair[pair] = keys
 			}
-		}
-		if len(missing) > 0 {
-			rows, err := fetchActive(ctx, protocol, missing)
-			if err != nil {
-				return nil, fmt.Errorf("fetch gold active positions for restart-safe tombstone diff: %w", err)
-			}
-			for _, r := range rows {
-				priorKeys[[4]string{r.Address, r.ContractID, r.AssetID, r.PositionType}] = struct{}{}
-			}
+			keys[dirtyKey{r.Address, r.ContractID, r.AssetID, r.PositionType}] = false
 		}
 	}
 
 	var tombstones []bindings.Position
-	for key := range priorKeys {
-		if _, ok := surviving[key]; ok {
-			continue
+	for pair, priorKeys := range priorByPair {
+		surviving := survivingByPair[pair]
+		for key := range priorKeys {
+			if _, ok := surviving[key]; ok {
+				continue
+			}
+			tombstones = append(tombstones, bindings.Position{
+				Address:      key[0],
+				ContractID:   key[1],
+				AssetID:      key[2],
+				PositionType: contracts.PositionType(key[3]),
+				ShareAmount:  "0",
+				AssetAmount:  "0",
+				USDValue:     "0",
+				LedgerSeq:    ledgerSeq,
+				Timestamp:    closeTime,
+				Metadata: map[string]string{
+					"status":           positionStatusClosed,
+					"closed_at_ledger": fmt.Sprintf("%d", ledgerSeq),
+				},
+			})
 		}
-		tombstones = append(tombstones, bindings.Position{
-			Address:      key[0],
-			ContractID:   key[1],
-			AssetID:      key[2],
-			PositionType: contracts.PositionType(key[3]),
-			ShareAmount:  "0",
-			AssetAmount:  "0",
-			USDValue:     "0",
-			LedgerSeq:    ledgerSeq,
-			Timestamp:    closeTime,
-			Metadata: map[string]string{
-				"status":           positionStatusClosed,
-				"closed_at_ledger": fmt.Sprintf("%d", ledgerSeq),
-			},
-		})
 	}
 	return tombstones, nil
 }

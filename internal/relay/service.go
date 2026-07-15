@@ -756,10 +756,6 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 		if reg.Projector == nil || len(bundle.RawMeta) == 0 {
 			continue
 		}
-		// The pre-fold accumulator: a genuine on-chain removal purges its pair
-		// from the folded state, so tombstone rows are derived from THIS state
-		// (see emitDirtyPositions/tombstonesForRemovals).
-		previousState := reg.priorState
 		// Register this ledger's already-known reserve assets (lidapters#8) before
 		// folding it, off the PRIOR state — the same before-the-fold timing
 		// discoverContracts uses for pools, so a reserve asset's own deploy (which
@@ -791,7 +787,10 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 		if goldWrites {
 			configRecords = append(configRecords, records...)
 			if s.Config.EmissionModeDirty() && adapterSupportsDirtyEmission(reg.Adapter) {
-				positions, summaries, _, derr := emitDirtyPositions(ctx, reg.Adapter, next, previousState, bundle.LedgerSeq, bundle.CloseTime, reg.ProtocolID, s.activePositionsFetcher())
+				if reg.priorKeysByPair == nil {
+					reg.priorKeysByPair = map[[2]string]dirtyPairKeys{}
+				}
+				positions, summaries, _, derr := emitDirtyPositions(ctx, reg.Adapter, next, reg.priorKeysByPair, bundle.LedgerSeq, bundle.CloseTime, reg.ProtocolID, s.activePositionsFetcher())
 				if derr != nil {
 					s.Metrics.AdapterFailures.WithLabelValues(reg.AdapterID).Inc()
 					_ = s.Store.MarkAdapterFailure(ctx, reg.AdapterID, "v1", reg.ContractsTracked(), bundle.LedgerSeq, derr)

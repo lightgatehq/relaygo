@@ -79,6 +79,29 @@ func (a *scriptedEmissionAdapter) ProjectPositions(state *bindings.LedgerState, 
 	return out, nil
 }
 
+// cacheFromState mirrors what previousState.Users used to give
+// tombstonesForDroppedKeys directly: a pair is present in the returned cache
+// iff it has at least one row in state.Users. Lets these tests keep
+// expressing "previous state" as a *bindings.LedgerState while emission.go's
+// production path uses a persistent, incrementally-maintained cache instead
+// of rescanning that state's Users slice every ledger.
+func cacheFromState(state *bindings.LedgerState) map[[2]string]dirtyPairKeys {
+	cache := map[[2]string]dirtyPairKeys{}
+	if state == nil {
+		return cache
+	}
+	for _, u := range state.Users {
+		pair := [2]string{u.Address, u.PoolContractID}
+		keys := cache[pair]
+		if keys == nil {
+			keys = dirtyPairKeys{}
+			cache[pair] = keys
+		}
+		keys[dirtyKey{u.Address, u.PoolContractID, u.AssetID, string(u.PositionType)}] = u.Archived
+	}
+	return cache
+}
+
 func userRow(address, pool, asset string, ptype contracts.PositionType, amount string) contracts.UserReservePosition {
 	return contracts.UserReservePosition{
 		Address:        address,
@@ -106,7 +129,7 @@ func TestEmissionCostProjectsOnlyDirtyUsers(t *testing.T) {
 		{Address: "G09999", PoolContractID: pool, Kind: bindings.DirtyUpsert},
 	}}
 
-	positions, _, ok, err := emitDirtyPositions(context.Background(), adapter, state, state, 100, time.Unix(1_700_000_000, 0).UTC(), "blend", nil)
+	positions, _, ok, err := emitDirtyPositions(context.Background(), adapter, state, cacheFromState(state), 100, time.Unix(1_700_000_000, 0).UTC(), "blend", nil)
 	if err != nil {
 		t.Fatalf("emitDirtyPositions: %v", err)
 	}
@@ -141,7 +164,7 @@ func TestEmissionTombstonesRemovalsFromPreviousState(t *testing.T) {
 		{Address: "GCLOSER", PoolContractID: pool, Kind: bindings.DirtyRemoval},
 	}}
 
-	positions, _, ok, err := emitDirtyPositions(context.Background(), adapter, next, previous, 200, time.Unix(1_700_000_100, 0).UTC(), "blend", nil)
+	positions, _, ok, err := emitDirtyPositions(context.Background(), adapter, next, cacheFromState(previous), 200, time.Unix(1_700_000_100, 0).UTC(), "blend", nil)
 	if err != nil || !ok {
 		t.Fatalf("emitDirtyPositions: ok=%v err=%v", ok, err)
 	}
@@ -189,7 +212,7 @@ func TestEmissionEmptyMapUpsertClosesAllKeys(t *testing.T) {
 		{Address: addr, PoolContractID: pool, Kind: bindings.DirtyUpsert},
 	}}
 
-	positions, _, ok, err := emitDirtyPositions(context.Background(), adapter, next, previous, 63_452_614, time.Unix(1_752_500_000, 0).UTC(), "blend", nil)
+	positions, _, ok, err := emitDirtyPositions(context.Background(), adapter, next, cacheFromState(previous), 63_452_614, time.Unix(1_752_500_000, 0).UTC(), "blend", nil)
 	if err != nil || !ok {
 		t.Fatalf("emitDirtyPositions: ok=%v err=%v", ok, err)
 	}
@@ -225,7 +248,7 @@ func TestEmissionPartialClosureClosesOnlyDroppedKey(t *testing.T) {
 		{Address: "GPARTIAL", PoolContractID: pool, Kind: bindings.DirtyUpsert},
 	}}
 
-	positions, _, ok, err := emitDirtyPositions(context.Background(), adapter, next, previous, 300, time.Unix(1_700_000_300, 0).UTC(), "blend", nil)
+	positions, _, ok, err := emitDirtyPositions(context.Background(), adapter, next, cacheFromState(previous), 300, time.Unix(1_700_000_300, 0).UTC(), "blend", nil)
 	if err != nil || !ok {
 		t.Fatalf("emitDirtyPositions: ok=%v err=%v", ok, err)
 	}
@@ -264,7 +287,7 @@ func TestEmissionAnnotatesArchivedNotTombstoned(t *testing.T) {
 		{Address: "GDORMANT", PoolContractID: pool, Kind: bindings.DirtyUpsert},
 	}}
 
-	positions, _, ok, err := emitDirtyPositions(context.Background(), adapter, state, state, 59_972_080, time.Unix(1_700_000_200, 0).UTC(), "blend", nil)
+	positions, _, ok, err := emitDirtyPositions(context.Background(), adapter, state, cacheFromState(state), 59_972_080, time.Unix(1_700_000_200, 0).UTC(), "blend", nil)
 	if err != nil || !ok {
 		t.Fatalf("emitDirtyPositions: ok=%v err=%v", ok, err)
 	}

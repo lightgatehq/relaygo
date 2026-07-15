@@ -55,6 +55,19 @@ type AdapterRegistration struct {
 	// advanced once per ledger in processBundle. Single-goroutine per Service.Run,
 	// so no locking is required.
 	priorState      *bindings.LedgerState
+	// priorKeysByPair caches, per (address, pool) pair that has been dirty at
+	// least once since this process started, the (asset_id, position_type)
+	// keys it held on-chain as of the last ledger it was dirty. It replaces
+	// re-scanning the WHOLE previous accumulator's Users slice
+	// (previousState.Users) every dirty ledger in tombstonesForDroppedKeys
+	// with an O(dirty) cache read: the cache is populated as a byproduct of
+	// the single state.Users scan emitDirtyPositions already does for
+	// "surviving" keys, so it costs nothing extra. A pair absent from the
+	// cache (never dirty yet this process lifetime) falls back to gold via
+	// GoldActivePositionsFetcher exactly as an absent previousState.Users
+	// entry did — same restart-blind-spot semantics, unchanged. Lazily
+	// initialized; single-goroutine per Service.Run, like priorState.
+	priorKeysByPair map[[2]string]dirtyPairKeys
 	FactoryContract map[string]struct{}
 	// DiscoverContracts scans one ledger's bronze raw_meta for this protocol's
 	// factory deploy events and returns the deployed contracts. nil when discovery

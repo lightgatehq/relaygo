@@ -108,7 +108,7 @@ func runEmissionWindow(t *testing.T, pool *pgxpool.Pool, window []scriptedLedger
 		t.Fatalf("reset emission tables: %v", err)
 	}
 	store := orion.New(pool)
-	var prev *bindings.LedgerState
+	priorKeysCache := map[[2]string]dirtyPairKeys{}
 	for _, l := range window {
 		state := &bindings.LedgerState{Users: l.users}
 		adapter := &scriptedEmissionAdapter{dirty: l.dirty}
@@ -116,7 +116,7 @@ func runEmissionWindow(t *testing.T, pool *pgxpool.Pool, window []scriptedLedger
 		if dirtyMode {
 			var ok bool
 			var err error
-			positions, _, ok, err = emitDirtyPositions(context.Background(), adapter, state, prev, l.ledger, closeTimeFor(l.ledger), "blend", nil)
+			positions, _, ok, err = emitDirtyPositions(context.Background(), adapter, state, priorKeysCache, l.ledger, closeTimeFor(l.ledger), "blend", nil)
 			if err != nil || !ok {
 				t.Fatalf("emitDirtyPositions ledger %d: ok=%v err=%v", l.ledger, ok, err)
 			}
@@ -128,7 +128,6 @@ func runEmissionWindow(t *testing.T, pool *pgxpool.Pool, window []scriptedLedger
 			positions = out.Positions
 		}
 		persistWrite(t, store, l.ledger, positions)
-		prev = state
 	}
 }
 
