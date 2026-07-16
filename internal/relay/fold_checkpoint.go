@@ -129,6 +129,12 @@ func (s *Service) restoreFoldCheckpointNamed(ctx context.Context, cursorName str
 			return 0, false, err
 		}
 		reg.priorState = state
+		// Restored state is not a continuation of this process's own fold
+		// output (pointer identity won't match any strategy's carried mirror),
+		// so the next fold reseeds from it regardless — request a full build
+		// for that first post-restore ledger too, so priorState.Users stays
+		// populated until the next checkpoint cadence takes over.
+		reg.needsFullBuild = true
 		delete(expected, checkpoint.AdapterID)
 	}
 	if len(expected) != 0 {

@@ -461,6 +461,11 @@ func (s *Service) seedConfigState(ctx context.Context, cursor int64) error {
 			return fmt.Errorf("hydrate config %s: %w", reg.AdapterID, err)
 		}
 		reg.priorState = seed
+		// This is not a continuation of any prior fold's own output, so the next
+		// fold must reseed the strategy's mirror AND fully materialize its
+		// output — a cold-start ledger is a full-build ledger regardless of
+		// checkpoint cadence.
+		reg.needsFullBuild = true
 		s.Logger.Info("seeded adapter config from gold on cold start", "adapter", reg.AdapterID, "records", len(mine))
 	}
 	return nil
@@ -752,6 +757,13 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 		summaries []bindings.PositionSummary
 	}
 	dirtyEmissions := map[string]dirtyEmission{}
+	// checkpointBoundary is computed once, before any fold runs this ledger, so
+	// it can gate the fold's OWN fullBuild request rather than only the
+	// already-folded state's persistence — shouldCheckpoint depends only on
+	// bundle.LedgerSeq/config, never on this ledger's fold output, so this is
+	// safe to hoist. Reused below (buildFoldCheckpoints call) instead of
+	// recomputing.
+	checkpointBoundary := s.shouldCheckpoint(bundle.LedgerSeq, s.Config.Replay.EndLedger)
 	for _, reg := range s.Registry.All() {
 		if reg.Projector == nil || len(bundle.RawMeta) == 0 {
 			continue
@@ -770,13 +782,22 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 				}
 			}
 		}
+		// fullBuild: either this ledger lands on the checkpoint cadence (its
+		// persisted state must carry the complete Users/PendingUserPositions —
+		// see buildFoldCheckpoints below), or this registration's priorState was
+		// just seeded from somewhere other than its own last fold output (cold
+		// start / checkpoint restore — see needsFullBuild's doc, registry.go).
+		// Every other ledger takes the cheap path: the adapter's dirty-set
+		// (LastDirtyPositions) and per-pair accessor (e.g.
+		// blend.Adapter.UserPositions) are what emission reads instead.
+		fullBuild := checkpointBoundary || reg.needsFullBuild
 		var next *bindings.LedgerState
 		var records []bindings.ConfigRecord
 		var projErr error
 		if pre != nil {
-			next, records, projErr = reg.Projector.ProjectExtractedWithConfig(reg.priorState, pre.changes, pre.closeTime, bundle.LedgerSeq)
+			next, records, projErr = reg.Projector.ProjectExtractedWithConfigMode(reg.priorState, pre.changes, pre.closeTime, bundle.LedgerSeq, fullBuild)
 		} else {
-			next, records, projErr = reg.Projector.ProjectWithConfig(reg.priorState, bundle.RawMeta, bundle.LedgerSeq)
+			next, records, projErr = reg.Projector.ProjectWithConfigMode(reg.priorState, bundle.RawMeta, bundle.LedgerSeq, fullBuild)
 		}
 		if projErr != nil {
 			s.Metrics.AdapterFailures.WithLabelValues(reg.AdapterID).Inc()
@@ -784,6 +805,9 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 			return fmt.Errorf("project state %s ledger %d: %w", reg.AdapterID, bundle.LedgerSeq, projErr)
 		}
 		reg.priorState = next
+		if fullBuild {
+			reg.needsFullBuild = false
+		}
 		if goldWrites {
 			configRecords = append(configRecords, records...)
 			if s.Config.EmissionModeDirty() && adapterSupportsDirtyEmission(reg.Adapter) {
@@ -941,7 +965,7 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 	s.pendingLedgers++
 	s.pendingCursor = bundle.LedgerSeq
 	var checkpoints []orion.FoldCheckpoint
-	if s.shouldCheckpoint(bundle.LedgerSeq, s.Config.Replay.EndLedger) {
+	if checkpointBoundary {
 		var err error
 		checkpoints, err = s.buildFoldCheckpoints(bundle.LedgerSeq)
 		if err != nil {

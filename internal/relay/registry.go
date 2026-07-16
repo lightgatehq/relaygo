@@ -55,6 +55,16 @@ type AdapterRegistration struct {
 	// advanced once per ledger in processBundle. Single-goroutine per Service.Run,
 	// so no locking is required.
 	priorState      *bindings.LedgerState
+	// needsFullBuild marks that the NEXT fold for this adapter must request a
+	// full-build decode (fullBuild=true, ProjectExtractedWithConfigMode)
+	// regardless of checkpoint cadence: set whenever priorState is seeded from
+	// somewhere other than the previous ledger's own fold output — cold-start
+	// config hydration and checkpoint restore (see seedConfigFromGold /
+	// restoreFoldCheckpointNamed) — and cleared once that fold actually runs
+	// with fullBuild=true. Ordinary per-ledger folds never set it; the
+	// checkpoint-cadence gate (shouldCheckpoint) is the other, independent
+	// trigger for fullBuild in the same fold loop.
+	needsFullBuild bool
 	// priorKeysByPair caches, per (address, pool) pair that has been dirty at
 	// least once since this process started, the (asset_id, position_type)
 	// keys it held on-chain as of the last ledger it was dirty. It replaces

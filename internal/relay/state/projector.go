@@ -48,23 +48,63 @@ func (p *Projector) Project(prior *bindings.LedgerState, rawMeta []byte, ledgerS
 // ConfigRecords (pure), which DECLARES the config changes as opaque records. The
 // relay host then PERSISTS them — no I/O happens here, so the fold stays run-twice
 // byte-identical. Adapters that do not implement ConfigStateful yield no records.
+//
+// This is ProjectWithConfigMode with fullBuild=true: every caller here gets the
+// COMPLETE folded state (Users/PendingUserPositions materialized), matching
+// lidapters' behavior before issue #67's fix. The relay's own hot per-ledger
+// fold loop (service.go) calls ProjectWithConfigMode/ProjectExtractedWithConfigMode
+// directly so it can request the cheap path most ledgers and the full build
+// only at checkpoint boundaries and cold-start hydration.
 func (p *Projector) ProjectWithConfig(prior *bindings.LedgerState, rawMeta []byte, ledgerSeq int64) (*bindings.LedgerState, []bindings.ConfigRecord, error) {
+	return p.ProjectWithConfigMode(prior, rawMeta, ledgerSeq, true)
+}
+
+// ProjectWithConfigMode is ProjectWithConfig with fullBuild explicit. See
+// ProjectExtractedWithConfigMode for what the flag controls.
+func (p *Projector) ProjectWithConfigMode(prior *bindings.LedgerState, rawMeta []byte, ledgerSeq int64, fullBuild bool) (*bindings.LedgerState, []bindings.ConfigRecord, error) {
 	changes, closeTime, err := ExtractContractDataChanges(p.networkPassphrase, rawMeta)
 	if err != nil {
 		return nil, nil, err
 	}
-	return p.ProjectExtractedWithConfig(prior, changes, closeTime, ledgerSeq)
+	return p.ProjectExtractedWithConfigMode(prior, changes, closeTime, ledgerSeq, fullBuild)
 }
 
 // ProjectExtractedWithConfig is ProjectWithConfig with the extraction already
-// done — the seam decode-ahead replay feeds. The split line is deliberate: the
-// extraction above (LCM unmarshal + change/TTL/eviction fold) is stateless and
-// safe to run concurrently ahead of the fold cursor, but the OwnsContract
-// filter below is NOT — discovery registers ownership mid-fold, so filtering
-// at decode time could drop a pool's changes in the window between its factory
+// done — the seam decode-ahead replay feeds. It is ProjectExtractedWithConfigMode
+// with fullBuild=true; see that method's doc for what the flag controls.
+func (p *Projector) ProjectExtractedWithConfig(prior *bindings.LedgerState, changes []bindings.ContractDataChange, closeTime time.Time, ledgerSeq int64) (*bindings.LedgerState, []bindings.ConfigRecord, error) {
+	return p.ProjectExtractedWithConfigMode(prior, changes, closeTime, ledgerSeq, true)
+}
+
+// ProjectExtractedWithConfigMode is ProjectExtractedWithConfig with fullBuild
+// explicit. The split line between extraction and here is deliberate: the
+// extraction (LCM unmarshal + change/TTL/eviction fold) is stateless and safe
+// to run concurrently ahead of the fold cursor, but the OwnsContract filter
+// below is NOT — discovery registers ownership mid-fold, so filtering at
+// decode time could drop a pool's changes in the window between its factory
 // deploy and its ledger being folded. Everything from the filter down stays on
 // the single fold thread.
-func (p *Projector) ProjectExtractedWithConfig(prior *bindings.LedgerState, changes []bindings.ContractDataChange, closeTime time.Time, ledgerSeq int64) (*bindings.LedgerState, []bindings.ConfigRecord, error) {
+//
+// fullBuild=true requests the adapter's full-build decode
+// (bindings.FullStateDecoder.DecodeStateFullAt) when the adapter offers it: the
+// returned state's Users/PendingUserPositions are always fully materialized —
+// the behavior every lidapters version before issue #67's fix had
+// unconditionally, on every ledger. fullBuild=false uses the adapter's
+// ordinary DecodeStateAt/DecodeState, which for lidapters' incremental state
+// mode now (post-#67) skips that materialization and leaves those two slices
+// nil, relying on the caller to read the per-ledger dirty set
+// (bindings.DirtyPositionsProvider) and a per-pair accessor (e.g.
+// blend.Adapter.UserPositions) instead of the flat slices. An adapter without
+// FullStateDecoder gets identical behavior regardless of fullBuild (paranoid
+// mode: no cheaper path exists either way).
+//
+// The relay's hot per-ledger fold loop (service.go) calls this directly with
+// fullBuild true only at checkpoint boundaries and cold-start hydration —
+// everywhere else (Project/ProjectWithConfig/ProjectExtractedWithConfig, and
+// every other caller in this repo: the i4 conformance harness, seed-gold,
+// tests) keeps requesting the full build, unchanged from before this flag
+// existed.
+func (p *Projector) ProjectExtractedWithConfigMode(prior *bindings.LedgerState, changes []bindings.ContractDataChange, closeTime time.Time, ledgerSeq int64, fullBuild bool) (*bindings.LedgerState, []bindings.ConfigRecord, error) {
 	var err error
 	owned := make([]bindings.ContractDataChange, 0, len(changes))
 	for _, change := range changes {
@@ -80,7 +120,15 @@ func (p *Projector) ProjectExtractedWithConfig(prior *bindings.LedgerState, chan
 	// staleness window — age a silent price feed out instead of serving its
 	// last price forever.
 	var next *bindings.LedgerState
-	if decoder, ok := p.adapter.(bindings.CloseTimeStateDecoder); ok {
+	if fullBuild {
+		if full, ok := p.adapter.(bindings.FullStateDecoder); ok {
+			next, err = full.DecodeStateFullAt(prior, owned, ledgerSeq, closeTime)
+		} else if decoder, ok := p.adapter.(bindings.CloseTimeStateDecoder); ok {
+			next, err = decoder.DecodeStateAt(prior, owned, ledgerSeq, closeTime)
+		} else {
+			next, err = p.adapter.DecodeState(prior, owned, ledgerSeq)
+		}
+	} else if decoder, ok := p.adapter.(bindings.CloseTimeStateDecoder); ok {
 		next, err = decoder.DecodeStateAt(prior, owned, ledgerSeq, closeTime)
 	} else {
 		next, err = p.adapter.DecodeState(prior, owned, ledgerSeq)

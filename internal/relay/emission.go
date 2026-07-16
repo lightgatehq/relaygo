@@ -27,6 +27,22 @@ type dirtyPositionsProjector interface {
 	ProjectPositions(state *bindings.LedgerState, dirty []bindings.DirtyPosition, ledgerSeq int64, closeTime time.Time) (*bindings.TransformOutput, error)
 }
 
+// dirtyUserPositionsAccessor is the local, structural view of
+// blend.Adapter.UserPositions (lidapters, blend/adapter.go, added alongside
+// issue #67's fix): one (address, pool) pair's raw, Archived-flag-included
+// position rows, in O(1) when the adapter's active state-fold strategy caches
+// per-pair blocks (incremental mode). Used instead of scanning state.Users
+// directly (see emitDirtyPositions' survivingByPair build below) because
+// state.Users is no longer guaranteed populated on an ordinary per-ledger fold
+// — incremental mode's cheap path (the default post-#67) leaves it nil, only
+// materializing it at checkpoint boundaries / cold start. An adapter without
+// this capability falls back to the old direct state.Users scan, which
+// requires state.Users to actually be populated (true for paranoid mode and
+// for any state fetched via the full-build path).
+type dirtyUserPositionsAccessor interface {
+	UserPositions(state *bindings.LedgerState, address, pool string) []contracts.UserReservePosition
+}
+
 const (
 	positionStatusActive = "active"
 	positionStatusClosed = "closed"
@@ -127,7 +143,28 @@ func emitDirtyPositions(ctx context.Context, adapter ProtocolAdapter, state *bin
 		dirtyPairs[[2]string{d.Address, d.PoolContractID}] = struct{}{}
 	}
 	survivingByPair := make(map[[2]string]dirtyPairKeys, len(dirtyPairs))
-	if state != nil {
+	// Gather each dirty pair's rows (Archived flag included) directly, O(dirty)
+	// total, instead of scanning state.Users: under incremental mode's cheap
+	// per-ledger path (the default post-issue-#67), state.Users is nil except
+	// at checkpoint/cold-start boundaries, so a state.Users scan would silently
+	// find nothing on every ordinary ledger — every dirty pair's every
+	// previously-held key would then look dropped, and tombstonesForDroppedKeys
+	// would tombstone live positions. accessor.UserPositions reads the
+	// strategy's own per-pair cache instead, which stays correct regardless of
+	// whether the flat slice was materialized this ledger.
+	if accessor, ok := adapter.(dirtyUserPositionsAccessor); ok {
+		for pair := range dirtyPairs {
+			rows := accessor.UserPositions(state, pair[0], pair[1])
+			if len(rows) == 0 {
+				continue
+			}
+			keys := dirtyPairKeys{}
+			for _, u := range rows {
+				keys[dirtyKey{u.Address, u.PoolContractID, u.AssetID, string(u.PositionType)}] = u.Archived
+			}
+			survivingByPair[pair] = keys
+		}
+	} else if state != nil {
 		for _, u := range state.Users {
 			pair := [2]string{u.Address, u.PoolContractID}
 			if _, ok := dirtyPairs[pair]; !ok {
