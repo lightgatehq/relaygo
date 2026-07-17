@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/daccred/lidapters/bindings"
@@ -34,6 +35,13 @@ type Store struct {
 	// derived from the adapter-declared ConfigSchema. Empty when no config-stateful
 	// adapter is wired, in which case config persistence is a no-op.
 	configTables map[string]string
+	// backstopEmit is the last-emitted-value cache the change-only backstop
+	// writer consults before issuing any SQL at all (see insertBackstopSnapshots).
+	// Guarded by backstopEmitMu: the fold thread is normally single-goroutine,
+	// but Store is exported and a defensive mutex costs nothing on this
+	// low-cardinality (pool-count-sized) map.
+	backstopEmitMu sync.Mutex
+	backstopEmit   map[string]backstopEmitValues
 }
 
 // WriterConfig is the composition-root input to NewWriter.
@@ -91,7 +99,12 @@ func NewWriter(cfg WriterConfig) (*Store, error) {
 	if mode == "" {
 		mode = WriteConstructive
 	}
-	return &Store{pool: cfg.Pool, writeMode: mode, configTables: configKindTables(cfg.ConfigSchemas)}, nil
+	return &Store{
+		pool:         cfg.Pool,
+		writeMode:    mode,
+		configTables: configKindTables(cfg.ConfigSchemas),
+		backstopEmit: make(map[string]backstopEmitValues),
+	}, nil
 }
 
 func (s *Store) UpsertProtocolRegistration(ctx context.Context, write AdapterLedgerWrite) error {
@@ -336,7 +349,7 @@ func (s *Store) persistLedgerInTx(ctx context.Context, tx pgx.Tx, cursorName str
 		}
 		// blend_backstop_snapshots is the pool-level twin of blend_reserve_snapshots:
 		// the sole gold write for a pool's aggregate backstop total.
-		if err := insertBackstopSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.Backstops, changeOnlyFloor); err != nil {
+		if err := s.insertBackstopSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.Backstops, changeOnlyFloor); err != nil {
 			return err
 		}
 		if err := insertActivities(ctx, tx, write.Protocol, write.Output.Activities); err != nil {
@@ -1001,13 +1014,50 @@ func insertReserveEmissionSnapshots(ctx context.Context, tx pgx.Tx, observedAt t
 // ledger only when it differs from the pool's latest snapshot at an EARLIER
 // ledger — same convention as every other snapshot writer, keeping the
 // DISTINCT ON current view fast and bounding growth.
-func insertBackstopSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, protocol string, backstops []bindings.Backstop, changeOnlyFloor int64) error {
+//
+// Change-only is enforced TWICE, deliberately: first by s.backstopEmit, an
+// in-process last-emitted-value cache keyed (protocol, contract) that skips
+// the DB round-trip entirely when nothing changed (see backstopEmitValues
+// and (*Store).backstopUnchanged below) — this is what actually stops the
+// duplicate-row growth live profiling caught (per-statement SQL lookback
+// alone was observed NOT reliably suppressing repeat identical values under
+// this write mode's batching; the mechanism was never fully isolated, so
+// this cache makes the skip decision authoritative and independent of it).
+// Second, the original WHERE NOT EXISTS SQL guard stays in place unchanged,
+// as a belt-and-suspenders check on the DB's actual last row for any write
+// that does reach SQL (first-ever emission for a key, or a genuine change) —
+// harmless, and it protects any writer bypassing this cache (e.g. a repair
+// script).
+//
+// The cache is restart-safe: a key with no in-process history yet is
+// hydrated from gold's own latest row before the first comparison (matching
+// the tombstone-diff gold-fallback convention, internal/relay/emission.go),
+// so a process restart can never mistake "cache is empty" for "nothing was
+// ever emitted" and re-open the duplicate-row flood from ledger one.
+func (s *Store) insertBackstopSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, protocol string, backstops []bindings.Backstop, changeOnlyFloor int64) error {
 	for _, b := range backstops {
+		current := backstopEmitValues{
+			BackstopContract: b.BackstopContract,
+			Shares:           b.SharesRaw,
+			LPTokens:         b.LPTokensRaw,
+			Q4WShares:        b.Q4WSharesRaw,
+			Q4WPct:           b.Q4WPct,
+			BLNDAmount:       b.BLNDAmountRaw,
+			USDCAmount:       b.USDCAmountRaw,
+			USDValue:         b.USDValue,
+		}
+		unchanged, err := s.backstopUnchanged(ctx, tx, protocol, b.ContractID, current)
+		if err != nil {
+			return err
+		}
+		if unchanged {
+			continue
+		}
 		meta := map[string]any{}
 		for k, v := range b.Metadata {
 			meta[k] = v
 		}
-		_, err := tx.Exec(ctx, `
+		_, err = tx.Exec(ctx, `
 			INSERT INTO blend_backstop_snapshots (
 				observed_at, protocol, contract, backstop_contract, shares, lp_tokens,
 				q4w_shares, q4w_pct, blnd_amount, usdc_amount, usd_value, metadata, ledger
@@ -1048,8 +1098,111 @@ func insertBackstopSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Tim
 		if err != nil {
 			return err
 		}
+		s.setBackstopEmit(protocol, b.ContractID, current)
 	}
 	return nil
+}
+
+// backstopEmitValues is the value-column tuple insertBackstopSnapshots
+// compares change-only against: every blend_backstop_snapshots column
+// except observed_at (close time, not state) and metadata (audit, not
+// state) — the same exclusions the SQL guard has always used.
+type backstopEmitValues struct {
+	BackstopContract string
+	Shares           string
+	LPTokens         string
+	Q4WShares        string
+	Q4WPct           string
+	BLNDAmount       string
+	USDCAmount       string
+	USDValue         string
+}
+
+func backstopEmitKey(protocol, contract string) string {
+	return protocol + "\x1f" + contract
+}
+
+// backstopUnchanged reports whether current matches this (protocol,contract)
+// key's last-emitted value, hydrating the cache from gold's own latest row
+// on a first-miss (process restart, or first time this key is seen this
+// run) rather than assuming an empty cache means "never emitted" — the same
+// restart-safety convention as the tombstone diff basis fallback
+// (internal/relay/emission.go, tombstonesForDroppedKeys).
+func (s *Store) backstopUnchanged(ctx context.Context, tx pgx.Tx, protocol, contract string, current backstopEmitValues) (bool, error) {
+	key := backstopEmitKey(protocol, contract)
+
+	s.backstopEmitMu.Lock()
+	cached, ok := s.backstopEmit[key]
+	s.backstopEmitMu.Unlock()
+	if !ok {
+		hydrated, found, err := s.hydrateBackstopEmit(ctx, tx, protocol, contract)
+		if err != nil {
+			return false, err
+		}
+		if !found {
+			// Genuinely nothing in gold for this key yet: the cache stays
+			// absent, current is a first emission (unchanged=false), and
+			// setBackstopEmit (called by the caller after a successful
+			// write) populates it going forward.
+			return false, nil
+		}
+		cached = hydrated
+		ok = true
+	}
+	if !ok {
+		return false, nil
+	}
+	return cached == current, nil
+}
+
+// setBackstopEmit records current as the last-emitted value for
+// (protocol,contract) after a successful write (fresh insert or confirmed
+// change), so the next call's comparison never needs the DB.
+func (s *Store) setBackstopEmit(protocol, contract string, current backstopEmitValues) {
+	s.backstopEmitMu.Lock()
+	if s.backstopEmit == nil {
+		// Defensive: NewWriter always initializes this map, but a Store built
+		// via the plain New(pool) constructor or a bare struct literal (both
+		// exist elsewhere in this package, e.g. tests) would not otherwise —
+		// never let cache construction be a second place that has to remember
+		// this.
+		s.backstopEmit = make(map[string]backstopEmitValues)
+	}
+	s.backstopEmit[backstopEmitKey(protocol, contract)] = current
+	s.backstopEmitMu.Unlock()
+}
+
+// hydrateBackstopEmit loads (protocol,contract)'s latest blend_backstop_snapshots
+// row as the cache's seed value, and caches it, so a key this process
+// has not yet folded (cold start, or first touch since restart) is compared
+// against gold's true prior state instead of silently treated as
+// never-emitted. Runs inside the caller's transaction — the row it reads
+// during a reprojection is whatever this same reprojection has already
+// committed earlier in the batch, or the pre-reprojection row if this is
+// the key's first touch in this run, either way the correct "prior" basis.
+func (s *Store) hydrateBackstopEmit(ctx context.Context, tx pgx.Tx, protocol, contract string) (backstopEmitValues, bool, error) {
+	var v backstopEmitValues
+	row := tx.QueryRow(ctx, `
+		SELECT backstop_contract, COALESCE(shares::text,''), COALESCE(lp_tokens::text,''),
+		       COALESCE(q4w_shares::text,''), COALESCE(q4w_pct::text,''),
+		       COALESCE(blnd_amount::text,''), COALESCE(usdc_amount::text,''), COALESCE(usd_value::text,'')
+		FROM blend_backstop_snapshots
+		WHERE protocol = $1 AND contract = $2
+		ORDER BY ledger DESC
+		LIMIT 1
+	`, protocol, contract)
+	var backstopContract *string
+	if err := row.Scan(&backstopContract, &v.Shares, &v.LPTokens, &v.Q4WShares, &v.Q4WPct, &v.BLNDAmount, &v.USDCAmount, &v.USDValue); err != nil {
+		if err == pgx.ErrNoRows {
+			return backstopEmitValues{}, false, nil
+		}
+		return backstopEmitValues{}, false, fmt.Errorf("hydrate backstop emit cache for %s/%s: %w", protocol, contract, err)
+	}
+	if backstopContract != nil {
+		v.BackstopContract = *backstopContract
+	}
+	s.setBackstopEmit(protocol, contract, v)
+	return v, true, nil
 }
 
 // insertPositionSummarySnapshots is the per-account twin of insertReserveSnapshots:

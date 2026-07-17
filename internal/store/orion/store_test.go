@@ -312,6 +312,162 @@ func TestPersistLedgerAppendsBackstopSnapshot(t *testing.T) {
 	}
 }
 
+// backstopWrite builds a single-pool AdapterLedgerWrite carrying one Backstop
+// at the given ledger, for the change-only cache tests below.
+func backstopWrite(ledger int64, shares string) AdapterLedgerWrite {
+	return AdapterLedgerWrite{
+		AdapterID: "blend",
+		Protocol:  "blend",
+		Output: &bindings.TransformOutput{
+			Backstops: []bindings.Backstop{{
+				Protocol:         "blend",
+				ContractID:       "CPOOL",
+				BackstopContract: "CBACKSTOP",
+				SharesRaw:        shares,
+				LPTokensRaw:      "10000",
+				Q4WSharesRaw:     "800",
+				Q4WPct:           "0.1",
+				LedgerSeq:        ledger,
+			}},
+		},
+	}
+}
+
+// newReprojectStore builds a Store in WriteReprojectWithSweep mode — the
+// row-wise persistLedgerInTx path production's mode=replay actually uses
+// (and where insertBackstopSnapshots + the change-only cache live). The
+// vectorized WriteConstructive path (New(pool)) has its own, separate,
+// already-correct change-only guard (vector_persist.go) and would not
+// exercise this fix at all.
+func newReprojectStore(t *testing.T, pool *pgxpool.Pool) *Store {
+	t.Helper()
+	store, err := NewWriter(WriterConfig{Pool: pool, Mode: WriteReprojectWithSweep})
+	if err != nil {
+		t.Fatalf("new reproject store: %v", err)
+	}
+	return store
+}
+
+func countBackstopRows(t *testing.T, pool *pgxpool.Pool) int {
+	t.Helper()
+	var n int
+	if err := pool.QueryRow(context.Background(), `
+		SELECT count(*) FROM blend_backstop_snapshots WHERE protocol = 'blend' AND contract = 'CPOOL'
+	`).Scan(&n); err != nil {
+		t.Fatalf("count blend_backstop_snapshots: %v", err)
+	}
+	return n
+}
+
+// TestBackstopEmitCacheSkipsUnchangedValue proves the change-only cache
+// (Store.backstopEmit, consulted by insertBackstopSnapshots before any SQL
+// runs) suppresses a second row for a value that has not moved: this is the
+// fix for the live-profile defect (blend_backstop_snapshots dominating
+// INSERT volume at ~1 row/ledger despite the values being unchanged).
+func TestBackstopEmitCacheSkipsUnchangedValue(t *testing.T) {
+	pool := newTestPool(t)
+	store := newReprojectStore(t, pool)
+	ctx := context.Background()
+	closeTime := time.Unix(1_700_000_200, 0).UTC()
+
+	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", 100, closeTime, []AdapterLedgerWrite{backstopWrite(100, "8000")}, nil, nil); err != nil {
+		t.Fatalf("persist ledger 100: %v", err)
+	}
+	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", 101, closeTime, []AdapterLedgerWrite{backstopWrite(101, "8000")}, nil, nil); err != nil {
+		t.Fatalf("persist ledger 101: %v", err)
+	}
+
+	if got := countBackstopRows(t, pool); got != 1 {
+		t.Fatalf("expected 1 row after an unchanged re-emission, got %d", got)
+	}
+}
+
+// TestBackstopEmitCacheEmitsOnChange proves a genuine value change still
+// gets a new row — the cache must not become a one-way latch that never
+// writes again.
+func TestBackstopEmitCacheEmitsOnChange(t *testing.T) {
+	pool := newTestPool(t)
+	store := newReprojectStore(t, pool)
+	ctx := context.Background()
+	closeTime := time.Unix(1_700_000_200, 0).UTC()
+
+	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", 100, closeTime, []AdapterLedgerWrite{backstopWrite(100, "8000")}, nil, nil); err != nil {
+		t.Fatalf("persist ledger 100: %v", err)
+	}
+	if err := store.PersistLedger(ctx, "relay_blend", "event_backfill", 101, closeTime, []AdapterLedgerWrite{backstopWrite(101, "9000")}, nil, nil); err != nil {
+		t.Fatalf("persist ledger 101: %v", err)
+	}
+
+	if got := countBackstopRows(t, pool); got != 2 {
+		t.Fatalf("expected 2 rows across a genuine change, got %d", got)
+	}
+	var lastShares string
+	if err := pool.QueryRow(ctx, `SELECT shares::text FROM blend_backstop_snapshots WHERE ledger = 101`).Scan(&lastShares); err != nil {
+		t.Fatalf("query ledger 101 shares: %v", err)
+	}
+	if lastShares != "9000" {
+		t.Fatalf("expected shares 9000 at ledger 101, got %q", lastShares)
+	}
+}
+
+// TestBackstopEmitCacheHydratesOnRestartInsteadOfReemitting proves the
+// restart-safety half of the fix: a brand-new Store (empty in-process
+// cache, simulating a process restart) hydrates the cache from gold's own
+// latest row on first touch of a key, rather than treating "nothing in my
+// cache yet" as "nothing was ever emitted" — which is exactly the mistake
+// that would silently reopen the duplicate-row flood on every restart.
+func TestBackstopEmitCacheHydratesOnRestartInsteadOfReemitting(t *testing.T) {
+	pool := newTestPool(t)
+	closeTime := time.Unix(1_700_000_200, 0).UTC()
+	ctx := context.Background()
+
+	store1 := newReprojectStore(t, pool)
+	if err := store1.PersistLedger(ctx, "relay_blend", "event_backfill", 100, closeTime, []AdapterLedgerWrite{backstopWrite(100, "8000")}, nil, nil); err != nil {
+		t.Fatalf("persist ledger 100 (store1): %v", err)
+	}
+
+	// A fresh Store, as a restarted process would construct: its in-process
+	// backstopEmit cache starts empty.
+	store2 := newReprojectStore(t, pool)
+	if err := store2.PersistLedger(ctx, "relay_blend", "event_backfill", 200, closeTime, []AdapterLedgerWrite{backstopWrite(200, "8000")}, nil, nil); err != nil {
+		t.Fatalf("persist ledger 200 (store2, unchanged value): %v", err)
+	}
+
+	if got := countBackstopRows(t, pool); got != 1 {
+		t.Fatalf("expected hydration to find the unchanged predecessor and skip, got %d rows", got)
+	}
+}
+
+// TestBackstopEmitCacheEmitsAfterRestartWhenValueChanged is the same
+// restart scenario, but the post-restart value genuinely differs — the
+// hydration path must still detect a real change and write it.
+func TestBackstopEmitCacheEmitsAfterRestartWhenValueChanged(t *testing.T) {
+	pool := newTestPool(t)
+	closeTime := time.Unix(1_700_000_200, 0).UTC()
+	ctx := context.Background()
+
+	store1 := newReprojectStore(t, pool)
+	if err := store1.PersistLedger(ctx, "relay_blend", "event_backfill", 100, closeTime, []AdapterLedgerWrite{backstopWrite(100, "8000")}, nil, nil); err != nil {
+		t.Fatalf("persist ledger 100 (store1): %v", err)
+	}
+
+	store2 := newReprojectStore(t, pool)
+	if err := store2.PersistLedger(ctx, "relay_blend", "event_backfill", 200, closeTime, []AdapterLedgerWrite{backstopWrite(200, "9000")}, nil, nil); err != nil {
+		t.Fatalf("persist ledger 200 (store2, changed value): %v", err)
+	}
+
+	if got := countBackstopRows(t, pool); got != 2 {
+		t.Fatalf("expected hydration to detect the real change and write it, got %d rows", got)
+	}
+	var lastShares string
+	if err := pool.QueryRow(ctx, `SELECT shares::text FROM blend_backstop_snapshots WHERE ledger = 200`).Scan(&lastShares); err != nil {
+		t.Fatalf("query ledger 200 shares: %v", err)
+	}
+	if lastShares != "9000" {
+		t.Fatalf("expected shares 9000 at ledger 200, got %q", lastShares)
+	}
+}
+
 // TestPersistLedgerSummarySnapshotChangeOnly proves the position_summary_snapshots
 // writer is change-only: an account gets a per-ledger row only when its economic
 // state changes. An unchanged summary at a later ledger writes NO new row; a
