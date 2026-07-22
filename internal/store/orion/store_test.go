@@ -741,16 +741,29 @@ func TestReprojectUnchangedKeyKeepsPreRangeSnapshot(t *testing.T) {
 		t.Fatalf("unchanged key must produce no in-range row, got pos=%d res=%d at ledger %d", posInRange, resInRange, lRange)
 	}
 
-	// The current views still resolve the key, via the intact pre-range snapshot.
-	var posCurLedger, resCurLedger int64
-	if err := pool.QueryRow(ctx, `SELECT ledger FROM blend_position_snapshots_current WHERE address='GUSER' AND protocol='blend'`).Scan(&posCurLedger); err != nil {
-		t.Fatalf("query blend_position_snapshots_current: %v", err)
-	}
+	// blend_reserve_snapshots_current is still a DISTINCT-ON view over history:
+	// the unchanged in-range write produced no new row, so it resolves via the
+	// intact pre-range snapshot.
+	var resCurLedger int64
 	if err := pool.QueryRow(ctx, `SELECT ledger FROM blend_reserve_snapshots_current WHERE contract='CPOOL' AND asset_id='CASSET'`).Scan(&resCurLedger); err != nil {
 		t.Fatalf("query blend_reserve_snapshots_current: %v", err)
 	}
-	if posCurLedger != lPre || resCurLedger != lPre {
-		t.Fatalf("current views must resolve the key via the pre-range snapshot at %d, got pos=%d res=%d", lPre, posCurLedger, resCurLedger)
+	if resCurLedger != lPre {
+		t.Fatalf("reserve current view must resolve the key via the pre-range snapshot at %d, got res=%d", lPre, resCurLedger)
+	}
+
+	// blend_position_snapshots_current (migration 014) is no longer a view over
+	// history: it is blend_positions_current, replaced atomically on every
+	// write that touches a key -- "current" now means "last touched", not
+	// "last changed". The reproject at lRange still touches GUSER/CPOOL/CASSET
+	// (even though its value is unchanged and produced no new history row), so
+	// the current row now reports lRange.
+	var posCurLedger int64
+	if err := pool.QueryRow(ctx, `SELECT ledger FROM blend_position_snapshots_current WHERE address='GUSER' AND protocol='blend'`).Scan(&posCurLedger); err != nil {
+		t.Fatalf("query blend_position_snapshots_current: %v", err)
+	}
+	if posCurLedger != lRange {
+		t.Fatalf("position current row must reflect the last ledger the key was touched at (%d), got %d", lRange, posCurLedger)
 	}
 }
 

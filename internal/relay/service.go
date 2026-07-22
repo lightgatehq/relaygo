@@ -726,10 +726,29 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 	// ledger) so the eviction/TTL liveness fold and cross-ledger state stay correct;
 	// Transform below then reads the freshly-advanced state.
 	var configRecords []bindings.ConfigRecord
+	// dirtyEmissions collects each adapter's per-ledger dirty-set projection
+	// (positions + summaries), computed in the fold loop below — PER LEDGER,
+	// not per event ledger: a TTL lapse or an explicit on-chain close is a
+	// ledger-entry change that arrives with no contract event, so hanging the
+	// emission off routed events would silently drop exactly the dirty sets
+	// this fix exists for (the adapter's LastDirtyPositions is overwritten by
+	// the next fold). Entries are merged into the adapter's routed-event write
+	// when one exists this ledger, else appended as a state-only write, so the
+	// emission always commits in the same persist batch as its fold's cursor
+	// advance — a crash can never skip past an emitted-but-unwritten dirty set.
+	type dirtyEmission struct {
+		positions []bindings.Position
+		summaries []bindings.PositionSummary
+	}
+	dirtyEmissions := map[string]dirtyEmission{}
 	for _, reg := range s.Registry.All() {
 		if reg.Projector == nil || len(bundle.RawMeta) == 0 {
 			continue
 		}
+		// The pre-fold accumulator: a genuine on-chain removal purges its pair
+		// from the folded state, so tombstone rows are derived from THIS state
+		// (see emitDirtyPositions/tombstonesForRemovals).
+		previousState := reg.priorState
 		// Register this ledger's already-known reserve assets (lidapters#8) before
 		// folding it, off the PRIOR state — the same before-the-fold timing
 		// discoverContracts uses for pools, so a reserve asset's own deploy (which
@@ -760,6 +779,17 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 		reg.priorState = next
 		if goldWrites {
 			configRecords = append(configRecords, records...)
+			if s.Config.EmissionModeDirty() && adapterSupportsDirtyEmission(reg.Adapter) {
+				positions, summaries, _, derr := emitDirtyPositions(reg.Adapter, next, previousState, bundle.LedgerSeq, bundle.CloseTime)
+				if derr != nil {
+					s.Metrics.AdapterFailures.WithLabelValues(reg.AdapterID).Inc()
+					_ = s.Store.MarkAdapterFailure(ctx, reg.AdapterID, "v1", reg.ContractsTracked(), bundle.LedgerSeq, derr)
+					return fmt.Errorf("project dirty positions %s ledger %d: %w", reg.AdapterID, bundle.LedgerSeq, derr)
+				}
+				if len(positions) > 0 || len(summaries) > 0 {
+					dirtyEmissions[reg.AdapterID] = dirtyEmission{positions: positions, summaries: summaries}
+				}
+			}
 		}
 	}
 
@@ -779,16 +809,38 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 			continue
 		}
 		stateSnapshot := reg.priorState
+		// Dirty-set emission (default; config: emission_mode): Transform gets
+		// the state WITHOUT its per-user slices, so its O(all users) valuation
+		// pass — the <0.1 l/s bottleneck at 11.5k mainnet users — never runs.
+		// The pools loop still emits Contracts/Reserves/ReserveEmissions/pool
+		// backstop totals and the event decode still emits Activities/
+		// Quarantine; this ledger's touched (address, pool) pairs' Positions
+		// and Summaries were already projected in the fold loop above
+		// (dirtyEmissions), at O(dirty), and are merged in below. Adapters
+		// without the dirty capability, and emission_mode: full (the parity
+		// gate's reference leg), keep the whole-state pass unchanged.
+		usesDirtyEmission := s.Config.EmissionModeDirty() && adapterSupportsDirtyEmission(reg.Adapter)
+		transformState := stateSnapshot
+		if usesDirtyEmission {
+			transformState = stateWithoutUserScope(stateSnapshot)
+		}
 		output, err := reg.Adapter.Transform(bindings.TransformInput{
 			LedgerSeq: bundle.LedgerSeq,
 			CloseTime: bundle.CloseTime,
 			Events:    events,
-			State:     stateSnapshot,
+			State:     transformState,
 		})
 		if err != nil {
 			s.Metrics.AdapterFailures.WithLabelValues(adapterID).Inc()
 			_ = s.Store.MarkAdapterFailure(ctx, adapterID, "v1", reg.ContractsTracked(), bundle.LedgerSeq, err)
 			return fmt.Errorf("adapter transform %s ledger %d: %w", adapterID, bundle.LedgerSeq, err)
+		}
+		if usesDirtyEmission {
+			if de, ok := dirtyEmissions[adapterID]; ok {
+				output.Positions = append(output.Positions, de.positions...)
+				output.Summaries = append(output.Summaries, de.summaries...)
+				delete(dirtyEmissions, adapterID)
+			}
 		}
 		for _, q := range output.Quarantine {
 			s.Metrics.QuarantineEvents.WithLabelValues(q.AdapterID).Inc()
@@ -817,6 +869,54 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 			StateUserCount:          stateUserCount,
 			StateBackstopCount:      stateBackstopCount,
 		})
+	}
+
+	// Dirty emissions for adapters WITHOUT routed events this ledger — the
+	// TTL-lapse/eviction/close-only ledgers whose entry changes carry no
+	// contract event. Emitted as a state-only write (positions + summaries
+	// only; reserves/contracts/activities keep their event-ledger cadence) so
+	// the dirty set commits with this ledger's cursor advance instead of being
+	// overwritten by the next fold.
+	if len(dirtyEmissions) > 0 {
+		adapterIDs := make([]string, 0, len(dirtyEmissions))
+		for adapterID := range dirtyEmissions {
+			adapterIDs = append(adapterIDs, adapterID)
+		}
+		sort.Strings(adapterIDs)
+		for _, adapterID := range adapterIDs {
+			reg, ok := s.Registry.Get(adapterID)
+			if !ok {
+				continue
+			}
+			de := dirtyEmissions[adapterID]
+			statePoolCount := 0
+			stateUserCount := 0
+			stateBackstopCount := 0
+			if reg.priorState != nil {
+				statePoolCount = len(reg.priorState.Pools)
+				stateUserCount = len(reg.priorState.Users)
+				stateBackstopCount = len(reg.priorState.Backstops)
+			}
+			writes = append(writes, orion.AdapterLedgerWrite{
+				AdapterID:               adapterID,
+				Protocol:                reg.ProtocolID,
+				ProtocolDisplayName:     reg.ProtocolDisplayName,
+				ProtocolIndexingMode:    reg.ProtocolIndexingMode,
+				ProtocolHasActivityFeed: reg.ProtocolHasActivityFeed,
+				ProtocolStatus:          reg.ProtocolStatus,
+				SupportedPositionTypes:  reg.SupportedPositionTypes,
+				ContractsTracked:        reg.ContractsTracked(),
+				Version:                 "v1",
+				Output: &bindings.TransformOutput{
+					LedgerSeq: bundle.LedgerSeq,
+					Positions: de.positions,
+					Summaries: de.summaries,
+				},
+				StatePoolCount:     statePoolCount,
+				StateUserCount:     stateUserCount,
+				StateBackstopCount: stateBackstopCount,
+			})
+		}
 	}
 
 	for _, q := range routed.Quarantine {
@@ -949,6 +1049,14 @@ func (s *Service) refreshCoverage(ctx context.Context, startLedger int64) {
 	s.Metrics.MainnetLatestLedger.Set(float64(coverage.MainnetLatestLedger))
 	s.Metrics.MainnetLagLedgers.Set(float64(coverage.MainnetLagLedgers))
 	s.Metrics.SpanGapLedgers.Set(float64(coverage.SpanGapLedgers))
+	// Freshness metadata (spec item 4): same cadence as the coverage/metrics
+	// refresh above, so the API can read ledger lag straight from gold instead
+	// of re-deriving it from a snapshot row's updated_at.
+	if s.Store != nil {
+		if err := s.Store.UpsertFoldFreshness(ctx, s.Config.Cursor.Name, currentLedger, coverage.MainnetLatestLedger, coverage.MainnetLagLedgers); err != nil {
+			s.Logger.Debug("update relay fold freshness", "mode", s.Config.Mode, "error", err)
+		}
+	}
 	s.Metrics.RawGapLedgers.Set(float64(coverage.RawGapLedgers))
 }
 

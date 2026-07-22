@@ -273,6 +273,13 @@ func (s *Store) persistLedgerLightInTx(ctx context.Context, tx pgx.Tx, cursorNam
 		if err := upsertAssets(ctx, tx, write.Protocol, write.Output.Reserves); err != nil {
 			return err
 		}
+		// blend_positions_current is low-cardinality per ledger under dirty-mode
+		// emission (O(dirty), the same set blend_position_snapshots' vectorized
+		// insert collects below) so it rides the per-ledger light path, in ledger
+		// order, rather than the batch-wide vectorized flush.
+		if err := applyPositionsCurrent(ctx, tx, write.Protocol, write.Output.Positions); err != nil {
+			return err
+		}
 		status, errText := adapterHealthForWrite(write)
 		if err := upsertAdapterHealth(ctx, tx, write.AdapterID, status, write.ContractsTracked, write.Version, ledgerSeq, errText); err != nil {
 			return err
@@ -335,9 +342,13 @@ func (s *Store) persistLedgerInTx(ctx context.Context, tx pgx.Tx, cursorName str
 		if err := insertActivities(ctx, tx, write.Protocol, write.Output.Activities); err != nil {
 			return err
 		}
-		// blend_position_snapshots is the sole gold write for positions; current state
-		// is the blend_position_snapshots_current view over this history.
+		// blend_position_snapshots is the sole gold write for position HISTORY;
+		// blend_positions_current is the current-state twin (migration 014),
+		// replaced atomically per touched key.
 		if err := insertPositionSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.Positions, changeOnlyFloor); err != nil {
+			return err
+		}
+		if err := applyPositionsCurrent(ctx, tx, write.Protocol, write.Output.Positions); err != nil {
 			return err
 		}
 		// position_summary_snapshots (change-only) is the sole gold write for the
@@ -1421,4 +1432,23 @@ func parseTags(csv string) []string {
 		out = append(out, tag)
 	}
 	return out
+}
+
+// UpsertFoldFreshness writes the fold's freshness snapshot (spec item 4): how
+// far the fold has indexed, where the chain tip currently is, and the ledger
+// gap between them. Written to gold on the same coverage-refresh cadence as
+// the health/metrics gauges (see service.go's refreshCoverage) so the API can
+// derive seconds_behind_network from ledger lag rather than a snapshot row's
+// updated_at, which tracks fold throughput, not the chain.
+func (s *Store) UpsertFoldFreshness(ctx context.Context, cursorName string, lastIndexedLedger, chainTipLedger, ledgerLag int64) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO relay_fold_freshness (cursor_name, last_indexed_ledger, chain_tip_ledger, ledger_lag, updated_at)
+		VALUES ($1, $2, NULLIF($3, 0), NULLIF($4, 0), now())
+		ON CONFLICT (cursor_name) DO UPDATE SET
+			last_indexed_ledger = EXCLUDED.last_indexed_ledger,
+			chain_tip_ledger = EXCLUDED.chain_tip_ledger,
+			ledger_lag = EXCLUDED.ledger_lag,
+			updated_at = now()
+	`, cursorName, lastIndexedLedger, chainTipLedger, ledgerLag)
+	return err
 }
