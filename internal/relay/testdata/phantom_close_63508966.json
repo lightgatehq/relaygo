@@ -1,0 +1,13 @@
+{
+  "comment": "Frozen from bronze raw_ledgers close-meta of mainnet ledger 63,508,966 (relay.lightgate.xyz#76): the wallet's single Positions rewrite on the YieldBlox pool carrying five buckets — collateral reserve 0 = 1272792951119, reserve 1 = 155913891941, reserve 3 = 9, reserve 7 = 26; liabilities reserve 1 = 120223750519. The fold recorded four and fabricated a close for the unchanged reserve-7 dust bucket.",
+  "ledger_seq": 63508966,
+  "close_time": "2026-07-16T21:50:38Z",
+  "contract_id": "CCCCIQSDILITHMM7PBSLVDT5MISSY7R26MNZXCX4H7J5JQ5FPIYOGYFS",
+  "address": "GD2OKD73SK7OHBSJNOMJ3TFZ6HVSXSEQCZGA5NCWGWDOO6QCB277PQ2Q",
+  "asset_reserve_7": "CCCRWH6Q3FNP3I2I57BDLM5AFAT7O6OF6GKQOC6SSJNDAVRZ57SPHGU2",
+  "key_xdr": "AAAAEAAAAAEAAAACAAAADwAAAAlQb3NpdGlvbnMAAAAAAAASAAAAAAAAAAD05Q/7kr7jhklrmJ3MufHrK8iQFkwOtFY1hud6Ag6/9w==",
+  "value_xdr": "AAAAEQAAAAEAAAADAAAADwAAAApjb2xsYXRlcmFsAAAAAAARAAAAAQAAAAQAAAADAAAAAAAAAAoAAAAAAAAAAAAAAShYXylPAAAAAwAAAAEAAAAKAAAAAAAAAAAAAAAkTTEwZQAAAAMAAAADAAAACgAAAAAAAAAAAAAAAAAAAAkAAAADAAAABwAAAAoAAAAAAAAAAAAAAAAAAAAaAAAADwAAAAtsaWFiaWxpdGllcwAAAAARAAAAAQAAAAEAAAADAAAAAQAAAAoAAAAAAAAAAAAAABv95Nl3AAAADwAAAAZzdXBwbHkAAAAAABEAAAABAAAAAA==",
+  "durability": "ContractDataDurabilityPersistent",
+  "change_type": "LedgerEntryChangeTypeLedgerEntryUpdated",
+  "live": true
+}

@@ -766,10 +766,18 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 		var next *bindings.LedgerState
 		var records []bindings.ConfigRecord
 		var projErr error
+		// The change set is held either way (not just consumed inside the
+		// projector): the dirty-emission tombstone gate below reads the raw
+		// written Positions entries out of it.
+		var changes []bindings.ContractDataChange
+		closeTime := bundle.CloseTime
 		if pre != nil {
-			next, records, projErr = reg.Projector.ProjectExtractedWithConfig(reg.priorState, pre.changes, pre.closeTime, bundle.LedgerSeq)
+			changes, closeTime = pre.changes, pre.closeTime
 		} else {
-			next, records, projErr = reg.Projector.ProjectWithConfig(reg.priorState, bundle.RawMeta, bundle.LedgerSeq)
+			changes, closeTime, projErr = reg.Projector.Extract(bundle.RawMeta)
+		}
+		if projErr == nil {
+			next, records, projErr = reg.Projector.ProjectExtractedWithConfig(reg.priorState, changes, closeTime, bundle.LedgerSeq)
 		}
 		if projErr != nil {
 			s.Metrics.AdapterFailures.WithLabelValues(reg.AdapterID).Inc()
@@ -780,11 +788,21 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 		if goldWrites {
 			configRecords = append(configRecords, records...)
 			if s.Config.EmissionModeDirty() && adapterSupportsDirtyEmission(reg.Adapter) {
-				positions, summaries, _, derr := emitDirtyPositions(reg.Adapter, next, previousState, bundle.LedgerSeq, bundle.CloseTime)
+				positions, summaries, suppressed, _, derr := emitDirtyPositions(reg.Adapter, next, previousState, changes, bundle.LedgerSeq, bundle.CloseTime)
 				if derr != nil {
 					s.Metrics.AdapterFailures.WithLabelValues(reg.AdapterID).Inc()
 					_ = s.Store.MarkAdapterFailure(ctx, reg.AdapterID, "v1", reg.ContractsTracked(), bundle.LedgerSeq, derr)
 					return fmt.Errorf("project dirty positions %s ledger %d: %w", reg.AdapterID, bundle.LedgerSeq, derr)
+				}
+				// A suppressed tombstone is a state-builder resolution gap
+				// (the written entry still holds the key), never an on-chain
+				// close — surface it as an alert instead of a fabricated row.
+				for _, sup := range suppressed {
+					s.Logger.Warn("tombstone suppressed: dropped key still present in written Positions entry",
+						"adapter", reg.AdapterID, "ledger", bundle.LedgerSeq,
+						"address", sup.Address, "pool", sup.PoolContractID,
+						"asset", sup.AssetID, "position_type", string(sup.PositionType),
+						"reason", sup.Reason)
 				}
 				if len(positions) > 0 || len(summaries) > 0 {
 					dirtyEmissions[reg.AdapterID] = dirtyEmission{positions: positions, summaries: summaries}
