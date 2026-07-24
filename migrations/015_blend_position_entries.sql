@@ -13,7 +13,10 @@
 -- status is the entry's last adjudicated disposition:
 --   'live'     — entry present on-chain (possibly with empty maps)
 --   'archived' — entry went not-live via TTL lapse or network eviction
---                (CAP-0062); restorable, still owned — NOT closed
+--                (CAP-0062); restorable, still owned — NOT closed. Status is
+--                adjudicated from on-ledger changes, so a TTL that lapses
+--                with no subsequent write reads 'live' until the network's
+--                eviction of the entry is observed.
 --   'removed'  — entry explicitly deleted on-chain (LEDGER_ENTRY_REMOVED)
 -- Rows are never deleted: 'removed' is a status, so history stays queryable
 -- and a re-created entry flips back to 'live' with first_seen_ledger kept.
