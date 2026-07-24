@@ -115,6 +115,11 @@ type LedgerPersist struct {
 	RoutingQuarantine []bindings.QuarantineEvent
 	ConfigRecords     []bindings.ConfigRecord
 	FoldCheckpoints   []FoldCheckpoint
+	// PositionEntries is this ledger's entry-write enrollment set (Refs #81):
+	// one adjudicated row per (address, pool) the fold's dirty set reported
+	// touched — including entries with no decodable legs, which appear in NO
+	// other gold surface.
+	PositionEntries []PositionEntryWrite
 }
 
 func (s *Store) PersistLedger(
@@ -288,6 +293,9 @@ func (s *Store) persistLedgerLightInTx(ctx context.Context, tx pgx.Tx, cursorNam
 	if err := s.putConfig(ctx, tx, lp.ConfigRecords); err != nil {
 		return err
 	}
+	if err := upsertPositionEntries(ctx, tx, lp.PositionEntries); err != nil {
+		return err
+	}
 	return putFoldCheckpoints(ctx, tx, cursorName, lp.FoldCheckpoints)
 }
 
@@ -381,6 +389,9 @@ func (s *Store) persistLedgerInTx(ctx context.Context, tx pgx.Tx, cursorName str
 	// its cursor advance commit atomically — a restart can never read a cursor ahead
 	// of the config that was live at it.
 	if err := s.putConfig(ctx, tx, configRecords); err != nil {
+		return err
+	}
+	if err := upsertPositionEntries(ctx, tx, lp.PositionEntries); err != nil {
 		return err
 	}
 	if err := putFoldCheckpoints(ctx, tx, cursorName, lp.FoldCheckpoints); err != nil {

@@ -741,6 +741,15 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 		summaries []bindings.PositionSummary
 	}
 	dirtyEmissions := map[string]dirtyEmission{}
+	// entryWrites is this ledger's entry-write enrollment set (Refs #81): every
+	// dirty (address, pool) pair adjudicated against the folded state,
+	// INDEPENDENT of emission mode and of whether the entry projects any legs.
+	// An entry whose maps are empty at every close yields zero Users legs and
+	// zero projected positions, so without this its holder appears in NO gold
+	// table — the exact class the census found 19 of. Collected in the fold
+	// loop (the provider's dirty set is overwritten by the next fold) and
+	// committed with this ledger's cursor advance.
+	var entryWrites []orion.PositionEntryWrite
 	for _, reg := range s.Registry.All() {
 		if reg.Projector == nil || len(bundle.RawMeta) == 0 {
 			continue
@@ -779,6 +788,9 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 		reg.priorState = next
 		if goldWrites {
 			configRecords = append(configRecords, records...)
+			if provider, ok := reg.Adapter.(bindings.DirtyPositionsProvider); ok {
+				entryWrites = append(entryWrites, positionEntryWrites(provider.LastDirtyPositions(), next, reg.ProtocolID, bundle.LedgerSeq)...)
+			}
 			if s.Config.EmissionModeDirty() && adapterSupportsDirtyEmission(reg.Adapter) {
 				positions, summaries, _, derr := emitDirtyPositions(reg.Adapter, next, previousState, bundle.LedgerSeq, bundle.CloseTime)
 				if derr != nil {
@@ -938,7 +950,11 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 			return err
 		}
 	}
-	if len(writes) > 0 || len(routed.Quarantine) > 0 || len(configRecords) > 0 || len(checkpoints) > 0 {
+	// entryWrites participates in the buffer condition in its own right: the
+	// empty-map holders' Positions writes land on ledgers with no routed
+	// events and no projectable legs, which would otherwise buffer nothing —
+	// the precise hole that dropped their enrollment (Refs #81).
+	if len(writes) > 0 || len(routed.Quarantine) > 0 || len(configRecords) > 0 || len(checkpoints) > 0 || len(entryWrites) > 0 {
 		s.pendingPersist = append(s.pendingPersist, orion.LedgerPersist{
 			LedgerSeq:         bundle.LedgerSeq,
 			CloseTime:         bundle.CloseTime,
@@ -946,6 +962,7 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 			RoutingQuarantine: routed.Quarantine,
 			ConfigRecords:     configRecords,
 			FoldCheckpoints:   checkpoints,
+			PositionEntries:   entryWrites,
 		})
 	}
 	// The snapshot pin always flushes the open batch first, so the dump below
