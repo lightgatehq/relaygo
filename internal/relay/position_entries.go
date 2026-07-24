@@ -33,6 +33,13 @@ const (
 // 'removed'. next.PendingUserPositions is the adjudication basis — it is the
 // raw ENTRY carry, retaining empty-map holders that never reach next.Users.
 //
+// Partial-state caveat: when the fold starts from carried state that predates
+// an entry's creation, an eviction of that never-seen pair reports as a
+// Removal (lidapters blend applyDelete marks the pair dirty before its
+// hadPrior check), so the entry records 'removed' where ground truth is
+// 'archived'. A full-history fold never hits this, and a later RESTORE of the
+// entry flips it back to 'live'.
+//
 // The builder emits PendingUserPositions sorted by (Address, PoolContractID)
 // (blend's build()), and the fold-checkpoint round-trip preserves order, so
 // lookup is a binary search: O(dirty * log entries). Output is sorted by
