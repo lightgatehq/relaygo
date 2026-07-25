@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -115,7 +116,7 @@ func TestEmissionGateSuppressesPhantomCloseForUnchangedDustBucket(t *testing.T) 
 		{Address: wallet, PoolContractID: pool, Kind: bindings.DirtyUpsert},
 	}}
 
-	positions, _, suppressed, ok, err := emitDirtyPositions(adapter, next, previous, []bindings.ContractDataChange{written}, 63_508_966, time.Unix(1_752_000_000, 0).UTC())
+	positions, _, suppressed, ok, err := emitDirtyPositions(context.Background(), adapter, next, previous, priorKeysOf(previous), []bindings.ContractDataChange{written}, 63_508_966, time.Unix(1_752_000_000, 0).UTC(), "blend", nil)
 	if err != nil || !ok {
 		t.Fatalf("emitDirtyPositions: ok=%v err=%v", ok, err)
 	}
@@ -164,7 +165,7 @@ func TestEmissionGateAllowsGenuineKeyDrop(t *testing.T) {
 		{Address: wallet, PoolContractID: pool, Kind: bindings.DirtyUpsert},
 	}}
 
-	positions, _, suppressed, ok, err := emitDirtyPositions(adapter, next, previous, []bindings.ContractDataChange{written}, 400, time.Unix(1_700_000_400, 0).UTC())
+	positions, _, suppressed, ok, err := emitDirtyPositions(context.Background(), adapter, next, previous, priorKeysOf(previous), []bindings.ContractDataChange{written}, 400, time.Unix(1_700_000_400, 0).UTC(), "blend", nil)
 	if err != nil || !ok {
 		t.Fatalf("emitDirtyPositions: ok=%v err=%v", ok, err)
 	}
@@ -208,7 +209,7 @@ func TestEmissionGateAllowsEmptyMapRewriteClose(t *testing.T) {
 		{Address: wallet, PoolContractID: pool, Kind: bindings.DirtyUpsert},
 	}}
 
-	positions, _, suppressed, ok, err := emitDirtyPositions(adapter, next, previous, []bindings.ContractDataChange{written}, 500, time.Unix(1_700_000_500, 0).UTC())
+	positions, _, suppressed, ok, err := emitDirtyPositions(context.Background(), adapter, next, previous, priorKeysOf(previous), []bindings.ContractDataChange{written}, 500, time.Unix(1_700_000_500, 0).UTC(), "blend", nil)
 	if err != nil || !ok {
 		t.Fatalf("emitDirtyPositions: ok=%v err=%v", ok, err)
 	}
@@ -300,7 +301,7 @@ func TestEmissionGateGoldenPhantomClose63508966(t *testing.T) {
 		{Address: fixture.Address, PoolContractID: fixture.ContractID, Kind: bindings.DirtyUpsert},
 	}}
 
-	positions, _, suppressed, ok, err := emitDirtyPositions(adapter, next, previous, []bindings.ContractDataChange{change}, fixture.LedgerSeq, time.Unix(1_752_699_038, 0).UTC())
+	positions, _, suppressed, ok, err := emitDirtyPositions(context.Background(), adapter, next, previous, priorKeysOf(previous), []bindings.ContractDataChange{change}, fixture.LedgerSeq, time.Unix(1_752_699_038, 0).UTC(), "blend", nil)
 	if err != nil || !ok {
 		t.Fatalf("emitDirtyPositions: ok=%v err=%v", ok, err)
 	}
@@ -335,7 +336,7 @@ func TestEmissionEvictedWindowStaysSilent(t *testing.T) {
 	// this wallet's Positions entry.
 	adapter := &scriptedEmissionAdapter{}
 
-	positions, summaries, suppressed, ok, err := emitDirtyPositions(adapter, state, state, nil, 62_000_000, time.Unix(1_752_000_000, 0).UTC())
+	positions, summaries, suppressed, ok, err := emitDirtyPositions(context.Background(), adapter, state, state, priorKeysOf(state), nil, 62_000_000, time.Unix(1_752_000_000, 0).UTC(), "blend", nil)
 	if err != nil || !ok {
 		t.Fatalf("emitDirtyPositions: ok=%v err=%v", ok, err)
 	}

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/daccred/lidapters/bindings"
-	"github.com/daccred/lidapters/blend/contracts"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
@@ -73,6 +72,12 @@ type Service struct {
 	// boundaries, cursor targets, and the flush-before-snapshot ordering
 	// without a database.
 	persistBatchFn func(ctx context.Context, cursorLedger int64, batch []orion.LedgerPersist) error
+	// goldTombstoneFallback arms the tombstone diff's gold fallback
+	// (activePositionsFetcher). Set only by seedPriorPositions — i.e. only in
+	// run contexts that hydrate their prior from gold (live cold start,
+	// crash/handover resume); from-floor replays leave it false so closes are
+	// re-derived from bronze alone.
+	goldTombstoneFallback bool
 	// listCheckpoints, restoreChunkSeed and advanceCursor are the chunked
 	// replay's gold seams: the checkpoint-ledger listing the chunk planner
 	// reads, the child's seed-checkpoint restore, and the main-cursor
@@ -468,26 +473,28 @@ func (s *Service) seedConfigState(ctx context.Context, cursor int64) error {
 	return nil
 }
 
-// seedPriorPositions hydrates each adapter's priorState.Users from gold's
-// active blend_positions_current keys before the first fold. The tombstone
-// diff (emission.go's tombstonesForDroppedKeys) bases against
-// previousState.Users, which is empty on a fresh process — so a wallet that
-// fully exits on the first dirty ledger after a cold start or crash/handover
-// resume produced no tombstone, leaving its position ghosted active in gold
-// forever. The seeded rows are diff-basis KEYS only (address, pool, asset,
-// position_type; zero-value amounts): the diff never reads amounts, and a key
-// touched this process gets its real decoded values folded over the synthetic
-// placeholder before anything else reads it.
+// seedPriorPositions hydrates each adapter's prior-keys cache
+// (priorKeysByPair) from gold's active blend_positions_current keys before
+// the first fold, and arms the gold fallback for pairs the seed misses. The
+// tombstone diff bases against that cache, which is empty on a fresh process
+// — so a wallet that fully exits on the first dirty ledger after a cold start
+// or crash/handover resume produced no tombstone, leaving its position
+// ghosted active in gold forever (#63). Keys only (address, pool, asset,
+// position_type): the diff never reads amounts. Since #66 Tier 2 the seed
+// fills the cache directly instead of appending synthetic rows into
+// priorState.Users — the accumulator no longer carries ~23k placeholder
+// entries forward every ledger, and the diff no longer walks it.
 //
-// Must run AFTER seedConfigState (which overwrites reg.priorState with its
-// hydrated seed) and only at seedConfigState's own two call sites — the live
-// cold start and the replay crash/handover resume. An explicitly pinned
-// start-ledger / from-floor replay must keep re-deriving closes from bronze
-// itself, not inherit them from gold.
+// Runs only at seedConfigState's two call sites — the live cold start and the
+// replay crash/handover resume, the boundary where gold IS the prior. An
+// explicitly pinned start-ledger / from-floor replay must keep re-deriving
+// closes from bronze itself, not inherit them from gold; there the cache
+// starts empty and the fallback stays disarmed (activePositionsFetcher).
 func (s *Service) seedPriorPositions(ctx context.Context, cursor int64) error {
 	if s.Store == nil || s.Registry == nil {
 		return nil
 	}
+	s.goldTombstoneFallback = true
 	for _, reg := range s.Registry.All() {
 		keys, err := s.Store.LoadActivePositions(ctx, reg.ProtocolID)
 		if err != nil {
@@ -496,20 +503,33 @@ func (s *Service) seedPriorPositions(ctx context.Context, cursor int64) error {
 		if len(keys) == 0 {
 			continue
 		}
-		if reg.priorState == nil {
-			reg.priorState = &bindings.LedgerState{}
+		if reg.priorKeysByPair == nil {
+			reg.priorKeysByPair = map[[2]string]pairKeySet{}
 		}
 		for _, p := range keys {
-			reg.priorState.Users = append(reg.priorState.Users, contracts.UserReservePosition{
-				Address:        p.Address,
-				PoolContractID: p.ContractID,
-				AssetID:        p.AssetID,
-				PositionType:   p.PositionType,
-			})
+			pair := [2]string{p.Address, p.ContractID}
+			set := reg.priorKeysByPair[pair]
+			if set == nil {
+				set = pairKeySet{}
+				reg.priorKeysByPair[pair] = set
+			}
+			set[[4]string{p.Address, p.ContractID, p.AssetID, string(p.PositionType)}] = struct{}{}
 		}
-		s.Logger.Info("seeded prior position keys from gold", "adapter", reg.AdapterID, "keys", len(keys), "cursor", cursor)
+		s.Logger.Info("seeded prior position keys from gold", "adapter", reg.AdapterID, "keys", len(keys), "pairs", len(reg.priorKeysByPair), "cursor", cursor)
 	}
 	return nil
+}
+
+// activePositionsFetcher wires the tombstone diff's gold fallback
+// (emission.go's GoldActivePositionsFetcher) to blend_positions_current. nil
+// — the fallback disarmed — unless this run hydrated its prior from gold
+// (seedPriorPositions): a from-floor or pinned-start replay must never read
+// closes out of gold, whose rows may sit far AHEAD of the fold cursor.
+func (s *Service) activePositionsFetcher() GoldActivePositionsFetcher {
+	if !s.goldTombstoneFallback || s.Store == nil {
+		return nil
+	}
+	return s.Store.LoadActivePositionsForPairs
 }
 
 // seedDiscoveredContracts re-registers the already-ratified (live=true)
@@ -811,9 +831,10 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 		if reg.Projector == nil || len(bundle.RawMeta) == 0 {
 			continue
 		}
-		// The pre-fold accumulator: a genuine on-chain removal purges its pair
-		// from the folded state, so tombstone rows are derived from THIS state
-		// (see emitDirtyPositions/tombstonesForRemovals).
+		// The pre-fold accumulator. Since #66 Tier 2 the tombstone diff bases
+		// against reg.priorKeysByPair, not this state's Users slice; the
+		// capture survives only for the tombstone gate's reserve-index
+		// fallback resolution (O(pools) — see writtenEntryHoldsKey).
 		previousState := reg.priorState
 		// Register this ledger's already-known reserve assets (lidapters#8) before
 		// folding it, off the PRIOR state — the same before-the-fold timing
@@ -857,7 +878,10 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 				entryWrites = append(entryWrites, positionEntryWrites(provider.LastDirtyPositions(), next, reg.ProtocolID, bundle.LedgerSeq)...)
 			}
 			if s.Config.EmissionModeDirty() && adapterSupportsDirtyEmission(reg.Adapter) {
-				positions, summaries, suppressed, _, derr := emitDirtyPositions(reg.Adapter, next, previousState, changes, bundle.LedgerSeq, bundle.CloseTime)
+				if reg.priorKeysByPair == nil {
+					reg.priorKeysByPair = map[[2]string]pairKeySet{}
+				}
+				positions, summaries, suppressed, _, derr := emitDirtyPositions(ctx, reg.Adapter, next, previousState, reg.priorKeysByPair, changes, bundle.LedgerSeq, bundle.CloseTime, reg.ProtocolID, s.activePositionsFetcher())
 				if derr != nil {
 					s.Metrics.AdapterFailures.WithLabelValues(reg.AdapterID).Inc()
 					_ = s.Store.MarkAdapterFailure(ctx, reg.AdapterID, "v1", reg.ContractsTracked(), bundle.LedgerSeq, derr)

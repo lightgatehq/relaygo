@@ -54,7 +54,21 @@ type AdapterRegistration struct {
 	// It lives on the edge (the registration), NOT on the pure projector, and is
 	// advanced once per ledger in processBundle. Single-goroutine per Service.Run,
 	// so no locking is required.
-	priorState      *bindings.LedgerState
+	priorState *bindings.LedgerState
+	// priorKeysByPair caches, per (address, pool) pair, the (asset_id,
+	// position_type) keys the pair held on-chain as of the last ledger this
+	// process saw it — the tombstone diff's prior basis (issue #66 Tier 2),
+	// replacing the whole previousState.Users walk with an O(dirty) read.
+	// Populated three ways: maintained in place by emitDirtyPositions after
+	// every dirty fold (an explicit empty set when a pair holds nothing —
+	// "seen and empty" is distinct from "never seen"), seeded from gold's
+	// active rows at cold start / crash-resume (seedPriorPositions), and
+	// rebuilt from the restored accumulator at a checkpoint restore
+	// (restoreFoldCheckpointNamed). A pair absent here falls back to gold at
+	// diff time when the run context trusts gold (GoldActivePositionsFetcher).
+	// Lazily initialized at the fold call site; single-goroutine per
+	// Service.Run, like priorState.
+	priorKeysByPair map[[2]string]pairKeySet
 	FactoryContract map[string]struct{}
 	// DiscoverContracts scans one ledger's bronze raw_meta for this protocol's
 	// factory deploy events and returns the deployed contracts. nil when discovery
