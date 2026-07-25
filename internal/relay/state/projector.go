@@ -56,6 +56,16 @@ func (p *Projector) ProjectWithConfig(prior *bindings.LedgerState, rawMeta []byt
 	return p.ProjectExtractedWithConfig(prior, changes, closeTime, ledgerSeq)
 }
 
+// Extract runs just the stateless extraction half of ProjectWithConfig — the
+// LCM unmarshal + change/TTL/eviction fold — so a caller that needs the raw
+// per-ledger change set alongside the fold (the tombstone gate reads written
+// Positions entries out of it) can extract once and feed
+// ProjectExtractedWithConfig, instead of the extraction running hidden inside
+// ProjectWithConfig where the changes are discarded.
+func (p *Projector) Extract(rawMeta []byte) ([]bindings.ContractDataChange, time.Time, error) {
+	return ExtractContractDataChanges(p.networkPassphrase, rawMeta)
+}
+
 // ProjectExtractedWithConfig is ProjectWithConfig with the extraction already
 // done — the seam decode-ahead replay feeds. The split line is deliberate: the
 // extraction above (LCM unmarshal + change/TTL/eviction fold) is stateless and
