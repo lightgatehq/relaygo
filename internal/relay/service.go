@@ -853,6 +853,12 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 				output.Summaries = append(output.Summaries, de.summaries...)
 				delete(dirtyEmissions, adapterID)
 			}
+		} else {
+			// Full-emission mode: Transform projects positions from whole state
+			// but stamps no per-position metadata. Mirror the dirty path so
+			// emission_mode:full rows also carry reserve_index (#62). The dirty
+			// rows merged above are already annotated by emitDirtyPositions.
+			output.Positions = annotateReserveIndex(output.Positions, stateSnapshot)
 		}
 		for _, q := range output.Quarantine {
 			s.Metrics.QuarantineEvents.WithLabelValues(q.AdapterID).Inc()
