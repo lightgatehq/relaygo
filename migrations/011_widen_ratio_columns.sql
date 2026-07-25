@@ -122,6 +122,8 @@ SELECT DISTINCT ON (protocol, contract, asset_id, side)
     emission_apy,
     metadata,
     ledger,
-    observed_at
+    observed_at,
+    emission_index,
+    emission_last_time
 FROM blend_reserve_emission_snapshots
 ORDER BY protocol, contract, asset_id, side, ledger DESC;
