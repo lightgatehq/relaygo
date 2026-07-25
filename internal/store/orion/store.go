@@ -721,7 +721,16 @@ func upsertAssets(ctx context.Context, tx pgx.Tx, protocol string, reserves []bi
 				tags = EXCLUDED.tags,
 				price_usd = EXCLUDED.price_usd,
 				price_source = EXCLUDED.price_source,
-				price_updated_at = EXCLUDED.price_updated_at,
+				-- price_updated_at marks when the price last actually moved, not
+				-- when the fold last touched the row. Advancing it every pass
+				-- (the fold rewrites reserves each ledger they appear in) would
+				-- make it a fold-activity timestamp and poison any staleness
+				-- signal built on it, so only advance when the price changes.
+				price_updated_at = CASE
+					WHEN EXCLUDED.price_usd IS DISTINCT FROM assets.price_usd
+					THEN EXCLUDED.price_updated_at
+					ELSE assets.price_updated_at
+				END,
 				price_ledger = EXCLUDED.price_ledger,
 				metadata = EXCLUDED.metadata
 			-- Ledger-guarded: chunked replay commits disjoint ranges in arbitrary
