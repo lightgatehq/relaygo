@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -342,6 +343,11 @@ func (s *Store) persistLedgerInTx(ctx context.Context, tx pgx.Tx, cursorName str
 		if err := insertReserveEmissionSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.ReserveEmissions, changeOnlyFloor); err != nil {
 			return err
 		}
+		// blend_user_emission_snapshots is the per-user emission accrual twin;
+		// current state is blend_user_emission_snapshots_current.
+		if err := insertUserEmissionSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.UserEmissions, changeOnlyFloor); err != nil {
+			return err
+		}
 		// blend_backstop_snapshots is the pool-level twin of blend_reserve_snapshots:
 		// the sole gold write for a pool's aggregate backstop total.
 		if err := insertBackstopSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.Backstops, changeOnlyFloor); err != nil {
@@ -450,6 +456,17 @@ var snapshotSweeps = []entitySweep{
 		},
 	},
 	{
+		table:        "blend_user_emission_snapshots",
+		identityCols: "address, protocol, contract, reserve_token_id::text",
+		keys: func(w AdapterLedgerWrite) []string {
+			out := make([]string, 0, len(w.Output.UserEmissions))
+			for _, u := range w.Output.UserEmissions {
+				out = append(out, userEmissionSnapshotKey(w.Protocol, u))
+			}
+			return out
+		},
+	},
+	{
 		table:        "position_summary_snapshots",
 		identityCols: "address, protocol",
 		keys: func(w AdapterLedgerWrite) []string {
@@ -524,6 +541,10 @@ func reserveEmissionSnapshotKey(protocol string, e bindings.ReserveEmission) str
 	return strings.Join([]string{protocol, e.ContractID, e.AssetID, e.Side}, "\x1f")
 }
 
+func userEmissionSnapshotKey(protocol string, u bindings.UserEmission) string {
+	return strings.Join([]string{u.Address, protocol, u.ContractID, strconv.Itoa(int(u.ReserveTokenID))}, "\x1f")
+}
+
 func positionSummarySnapshotKey(protocol string, s bindings.PositionSummary) string {
 	return strings.Join([]string{s.Address, protocol}, "\x1f")
 }
@@ -536,6 +557,11 @@ func adapterHealthForWrite(write AdapterLedgerWrite) (string, string) {
 	if write.Output == nil {
 		return "degraded", "adapter output missing"
 	}
+	// ReserveEmissions and UserEmissions are deliberately excluded from the
+	// normalized count: both are legitimately empty for pools with no emission
+	// state (absent-not-zero), so counting them would neither strengthen the
+	// "state produced no output" signal nor change the quarantine-volume ratio
+	// the thresholds below were tuned against.
 	normalized := len(write.Output.Contracts) + len(write.Output.Reserves) + len(write.Output.Positions) + len(write.Output.Summaries) + len(write.Output.Activities)
 	stateInputs := write.StatePoolCount + write.StateUserCount + write.StateBackstopCount
 	if stateInputs > 0 && normalized == 0 {
@@ -957,10 +983,13 @@ func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time
 // have an active config (see the blend adapter's computeState).
 //
 // Change-only like its siblings: a side only gets a new row when its
-// eps/expiration/emission_apy differ from its latest snapshot at an earlier
-// ledger, so an unchanged emission config does not accumulate a redundant row
-// every ledger. emission_apy is "" today (no emitted-token price feed exists
-// yet) and lands as NULL, never a fabricated rate.
+// eps/expiration/emission_apy or accrual checkpoint differ from its latest
+// snapshot at an earlier ledger, so an unchanged emission config does not
+// accumulate a redundant row every ledger. emission_apy is "" today (no
+// emitted-token price feed exists yet) and lands as NULL, never a fabricated
+// rate. emission_index / emission_last_time are the side's on-chain accrual
+// checkpoint (lidapters v0.11.0, relay#26); "" when the accrual half is
+// absent on-chain lands as NULL — absent stays absent, never zero.
 func insertReserveEmissionSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, protocol string, emissions []bindings.ReserveEmission, changeOnlyFloor int64) error {
 	for _, e := range emissions {
 		meta := map[string]any{}
@@ -974,28 +1003,89 @@ func insertReserveEmissionSnapshots(ctx context.Context, tx pgx.Tx, observedAt t
 		}
 		_, err := tx.Exec(ctx, `
 			INSERT INTO blend_reserve_emission_snapshots (
-				observed_at, protocol, contract, asset_id, side, eps, expiration, emission_apy, metadata, ledger
+				observed_at, protocol, contract, asset_id, side, eps, expiration, emission_apy,
+				emission_index, emission_last_time, metadata, ledger
 			)
 			SELECT
-				$1, $2, $3, $4, $5, NULLIF($6,'')::numeric, $7, NULLIF($8,'')::numeric, $9, $10
+				$1, $2, $3, $4, $5, NULLIF($6,'')::numeric, $7, NULLIF($8,'')::numeric,
+				NULLIF($9,'')::numeric, NULLIF($10,'')::bigint, $11, $12
 			WHERE NOT EXISTS (
 				SELECT 1 FROM (
 					SELECT * FROM blend_reserve_emission_snapshots
-					WHERE protocol = $2 AND contract = $3 AND asset_id = $4 AND side = $5 AND ledger < $10 AND ledger >= $11
+					WHERE protocol = $2 AND contract = $3 AND asset_id = $4 AND side = $5 AND ledger < $12 AND ledger >= $13
 					ORDER BY ledger DESC
 					LIMIT 1
 				) prev
-				WHERE prev.eps          IS NOT DISTINCT FROM NULLIF($6,'')::numeric
-				  AND prev.expiration   IS NOT DISTINCT FROM $7
-				  AND prev.emission_apy IS NOT DISTINCT FROM NULLIF($8,'')::numeric
+				WHERE prev.eps                IS NOT DISTINCT FROM NULLIF($6,'')::numeric
+				  AND prev.expiration         IS NOT DISTINCT FROM $7
+				  AND prev.emission_apy       IS NOT DISTINCT FROM NULLIF($8,'')::numeric
+				  AND prev.emission_index     IS NOT DISTINCT FROM NULLIF($9,'')::numeric
+				  AND prev.emission_last_time IS NOT DISTINCT FROM NULLIF($10,'')::bigint
 			)
 			ON CONFLICT (protocol, contract, asset_id, side, ledger) DO UPDATE SET
-				observed_at  = EXCLUDED.observed_at,
-				eps          = EXCLUDED.eps,
-				expiration   = EXCLUDED.expiration,
-				emission_apy = EXCLUDED.emission_apy,
-				metadata     = EXCLUDED.metadata
-		`, observedAt.UTC(), protocol, e.ContractID, e.AssetID, e.Side, e.EPSRaw, expiration, e.APY, mapJSONAny(meta), e.LedgerSeq, changeOnlyFloor)
+				observed_at        = EXCLUDED.observed_at,
+				eps                = EXCLUDED.eps,
+				expiration         = EXCLUDED.expiration,
+				emission_apy       = EXCLUDED.emission_apy,
+				emission_index     = EXCLUDED.emission_index,
+				emission_last_time = EXCLUDED.emission_last_time,
+				metadata           = EXCLUDED.metadata
+		`, observedAt.UTC(), protocol, e.ContractID, e.AssetID, e.Side, e.EPSRaw, expiration, e.APY,
+			e.IndexRaw, e.LastTimeRaw, mapJSONAny(meta), e.LedgerSeq, changeOnlyFloor)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// insertUserEmissionSnapshots is the per-user twin of
+// insertReserveEmissionSnapshots: one row per (address, protocol, contract,
+// reserve_token_id) into the per-ledger blend_user_emission_snapshots table,
+// backing blend_user_emission_snapshots_current. UserEmissions only carries
+// entries that exist on-chain (the pool's UserEmis(UserReserveKey) storage),
+// so an absent entry produces no row — never a zero-filled one — and asset_id
+// stays NULL when the adapter could not resolve the reserve token to an asset
+// (never guessed; the raw reserve_token_id always rides in the key).
+//
+// Change-only like its siblings: a key only gets a new row when its resolved
+// asset/side or accrual values differ from its latest snapshot at an earlier
+// ledger.
+func insertUserEmissionSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, protocol string, emissions []bindings.UserEmission, changeOnlyFloor int64) error {
+	for _, u := range emissions {
+		meta := map[string]any{}
+		for k, v := range u.Metadata {
+			meta[k] = v
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO blend_user_emission_snapshots (
+				observed_at, address, protocol, contract, reserve_token_id, asset_id, side,
+				emission_index, accrued, metadata, ledger
+			)
+			SELECT
+				$1, $2, $3, $4, $5, NULLIF($6,''), $7,
+				NULLIF($8,'')::numeric, NULLIF($9,'')::numeric, $10, $11
+			WHERE NOT EXISTS (
+				SELECT 1 FROM (
+					SELECT * FROM blend_user_emission_snapshots
+					WHERE address = $2 AND protocol = $3 AND contract = $4 AND reserve_token_id = $5 AND ledger < $11 AND ledger >= $12
+					ORDER BY ledger DESC
+					LIMIT 1
+				) prev
+				WHERE prev.asset_id       IS NOT DISTINCT FROM NULLIF($6,'')
+				  AND prev.side           IS NOT DISTINCT FROM $7
+				  AND prev.emission_index IS NOT DISTINCT FROM NULLIF($8,'')::numeric
+				  AND prev.accrued        IS NOT DISTINCT FROM NULLIF($9,'')::numeric
+			)
+			ON CONFLICT (address, protocol, contract, reserve_token_id, ledger) DO UPDATE SET
+				observed_at    = EXCLUDED.observed_at,
+				asset_id       = EXCLUDED.asset_id,
+				side           = EXCLUDED.side,
+				emission_index = EXCLUDED.emission_index,
+				accrued        = EXCLUDED.accrued,
+				metadata       = EXCLUDED.metadata
+		`, observedAt.UTC(), u.Address, protocol, u.ContractID, u.ReserveTokenID, u.AssetID, u.Side,
+			u.IndexRaw, u.AccruedRaw, mapJSONAny(meta), u.LedgerSeq, changeOnlyFloor)
 		if err != nil {
 			return err
 		}

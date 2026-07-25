@@ -57,7 +57,11 @@ func chunkWrite(l int64, val string, contractStatus string) AdapterLedgerWrite {
 			}},
 			ReserveEmissions: []bindings.ReserveEmission{{
 				Protocol: "blend", ContractID: "CPOOL", AssetID: "CASSET", Side: "supply",
-				EPSRaw: val, LedgerSeq: l,
+				EPSRaw: val, IndexRaw: val, LastTimeRaw: val, LedgerSeq: l,
+			}},
+			UserEmissions: []bindings.UserEmission{{
+				Protocol: "blend", ContractID: "CPOOL", Address: "GUSER", AssetID: "CASSET",
+				ReserveTokenID: 1, Side: "supply", IndexRaw: val, AccruedRaw: val, LedgerSeq: l,
 			}},
 			Backstops: []bindings.Backstop{{
 				Protocol: "blend", ContractID: "CPOOL", BackstopContract: "CBACK",
@@ -108,7 +112,8 @@ func chunkFixture() (chunk1, chunk2 []LedgerPersist) {
 var chunkParityTables = map[string][2]string{
 	"blend_position_snapshots":         {"address, protocol, contract, asset_id, position_type, ledger", "(t.address, t.protocol, t.contract, t.asset_id, t.position_type, t.share_amount, t.asset_amount, t.usd_value, t.apy, t.ledger, t.metadata)"},
 	"blend_reserve_snapshots":          {"protocol, contract, asset_id, ledger", "(t.protocol, t.contract, t.asset_id, t.total_supplied, t.total_borrowed, t.utilization, t.supply_apy, t.borrow_apy, t.supply_cap, t.borrow_cap, t.c_factor, t.l_factor, t.b_rate, t.d_rate, t.oracle_contract, t.reserve_config, t.metadata, t.ledger)"},
-	"blend_reserve_emission_snapshots": {"protocol, contract, asset_id, side, ledger", "(t.protocol, t.contract, t.asset_id, t.side, t.eps, t.expiration, t.emission_apy, t.metadata, t.ledger)"},
+	"blend_reserve_emission_snapshots": {"protocol, contract, asset_id, side, ledger", "(t.protocol, t.contract, t.asset_id, t.side, t.eps, t.expiration, t.emission_apy, t.emission_index, t.emission_last_time, t.metadata, t.ledger)"},
+	"blend_user_emission_snapshots":    {"address, protocol, contract, reserve_token_id, ledger", "(t.address, t.protocol, t.contract, t.reserve_token_id, t.asset_id, t.side, t.emission_index, t.accrued, t.metadata, t.ledger)"},
 	"blend_backstop_snapshots":         {"protocol, contract, ledger", "(t.protocol, t.contract, t.backstop_contract, t.shares, t.lp_tokens, t.q4w_shares, t.q4w_pct, t.blnd_amount, t.usdc_amount, t.usd_value, t.metadata, t.ledger)"},
 	"position_summary_snapshots":       {"address, protocol, ledger", "(t.address, t.protocol, t.deposited_usd, t.borrowed_usd, t.effective_collateral_usd, t.effective_liability_usd, t.net_apy, t.net_apy_weight_usd, t.health_factor, t.borrow_limit_pct, t.borrow_cap_usd, t.liquidation_price, t.metadata, t.ledger)"},
 	"assets":                           {"contract_id", "(t.contract_id, t.symbol, t.name, t.decimals, t.asset_type, t.issuer, t.tags, t.price_usd, t.price_source, t.price_ledger, t.metadata)"},
@@ -243,9 +248,9 @@ func TestChunkedCommitParityC1BatchOrders(t *testing.T) {
 		truncateGold(t, pool)
 		persistChunk(t, "relay_parity_chunk_200", 299, chunk2, 200)
 		persistChunk(t, "relay_parity_chunk_100", 199, chunk1, 100)
-		// The unchanged 205 boundary row lands in all five snapshot tables
-		// (bounded baseline) and the repair pass removes all five.
-		repairBoundaries(t, "phantom", 5)
+		// The unchanged 205 boundary row lands in all six snapshot tables
+		// (bounded baseline) and the repair pass removes all six.
+		repairBoundaries(t, "phantom", 6)
 		assertSnapshotLedgers(t, "phantom", snapshotLedgers(t, ctx, pool), []int64{110, 190, 220, 250})
 		assertChunkParity(t, "phantom", serial, chunkParityDigest(t, ctx, pool))
 	})
@@ -255,7 +260,7 @@ func TestChunkedCommitParityC1BatchOrders(t *testing.T) {
 		persistChunk(t, "relay_parity_chunk_100", 110, chunk1[:1], 100)
 		persistChunk(t, "relay_parity_chunk_200", 299, chunk2, 200)
 		persistChunk(t, "relay_parity_chunk_100", 199, chunk1[1:], 100)
-		repairBoundaries(t, "stale-baseline", 5)
+		repairBoundaries(t, "stale-baseline", 6)
 		assertSnapshotLedgers(t, "stale-baseline", snapshotLedgers(t, ctx, pool), []int64{110, 190, 220, 250})
 		assertChunkParity(t, "stale-baseline", serial, chunkParityDigest(t, ctx, pool))
 	})
