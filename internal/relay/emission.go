@@ -1,7 +1,9 @@
 package relay
 
 import (
+	"context"
 	"fmt"
+	"sort"
 	"strconv"
 	"time"
 
@@ -9,6 +11,35 @@ import (
 	"github.com/daccred/lidapters/blend/contracts"
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
+
+// pairKeySet is one (address, pool) pair's on-chain (asset_id, position_type)
+// keys, each as the full [address, pool, asset_id, position_type] 4-tuple.
+type pairKeySet map[[4]string]struct{}
+
+// GoldActivePositionsFetcher queries gold's blend_positions_current for the
+// active key rows of specific (address, pool contract) pairs — the tombstone
+// diff's fallback basis for pairs never seen this process lifetime (see
+// tombstonesForDroppedKeys). nil disables the fallback: a from-floor replay
+// must re-derive closes from bronze, never inherit them from gold.
+type GoldActivePositionsFetcher func(ctx context.Context, protocol string, pairs [][2]string) ([]bindings.Position, error)
+
+// priorKeysFromUsers groups a Users slice into the per-pair key-set shape the
+// prior-keys cache stores — the O(all users) conversion run ONCE at a
+// checkpoint restore (fold_checkpoint.go) so the cache starts exactly where
+// previousState.Users used to, instead of per dirty ledger.
+func priorKeysFromUsers(users []contracts.UserReservePosition) map[[2]string]pairKeySet {
+	out := make(map[[2]string]pairKeySet)
+	for _, u := range users {
+		pair := [2]string{u.Address, u.PoolContractID}
+		set := out[pair]
+		if set == nil {
+			set = pairKeySet{}
+			out[pair] = set
+		}
+		set[[4]string{u.Address, u.PoolContractID, u.AssetID, string(u.PositionType)}] = struct{}{}
+	}
+	return out
+}
 
 // dirtyPositionsProjector is the local, structural view of the ProjectPositions
 // method blend.Adapter exposes (lidapters v0.9.0, blend/adapter.go). Kept local
@@ -87,7 +118,16 @@ func stateWithoutUserScope(state *bindings.LedgerState) *bindings.LedgerState {
 // of it so a key still present in the written bytes can never be tombstoned
 // (see tombstonesForDroppedKeys). suppressed reports every tombstone the gate
 // refused; the caller surfaces them as resolution-gap warnings.
-func emitDirtyPositions(adapter ProtocolAdapter, state *bindings.LedgerState, previousState *bindings.LedgerState, changes []bindings.ContractDataChange, ledgerSeq int64, closeTime time.Time) (positions []bindings.Position, summaries []bindings.PositionSummary, suppressed []suppressedTombstone, ok bool, err error) {
+//
+// priorKeys is the tombstone diff's basis cache (AdapterRegistration.
+// priorKeysByPair): each dirty pair's on-chain keys as of the last ledger this
+// process saw it, maintained in place here at O(dirty) per ledger — replacing
+// the whole previousState.Users walk (issue #66 Tier 2). previousState is
+// retained ONLY for the gate's reserve-index fallback resolution (an O(pools)
+// read of previousState.Pools; its Users slice is never walked). fetchActive
+// is the gold fallback for pairs absent from the cache; nil disables it (the
+// from-floor replay contract).
+func emitDirtyPositions(ctx context.Context, adapter ProtocolAdapter, state *bindings.LedgerState, previousState *bindings.LedgerState, priorKeys map[[2]string]pairKeySet, changes []bindings.ContractDataChange, ledgerSeq int64, closeTime time.Time, protocol string, fetchActive GoldActivePositionsFetcher) (positions []bindings.Position, summaries []bindings.PositionSummary, suppressed []suppressedTombstone, ok bool, err error) {
 	provider, isProvider := adapter.(bindings.DirtyPositionsProvider)
 	projector, isProjector := adapter.(dirtyPositionsProjector)
 	if !isProvider || !isProjector {
@@ -101,7 +141,10 @@ func emitDirtyPositions(adapter ProtocolAdapter, state *bindings.LedgerState, pr
 	if perr != nil {
 		return nil, nil, nil, false, perr
 	}
-	tombstones, suppressed, archived := tombstonesForDroppedKeys(dirty, previousState, state, changes, ledgerSeq, closeTime)
+	tombstones, suppressed, archived, terr := tombstonesForDroppedKeys(ctx, dirty, priorKeys, previousState, state, changes, ledgerSeq, closeTime, protocol, fetchActive)
+	if terr != nil {
+		return nil, nil, nil, false, terr
+	}
 	positions = append(positions, annotateArchived(out.Positions, archived)...)
 	positions = append(positions, tombstones...)
 	positions = annotateReserveIndex(positions, state)
@@ -172,9 +215,9 @@ func annotateReserveIndex(positions []bindings.Position, state *bindings.LedgerS
 }
 
 // tombstonesForDroppedKeys builds one closed, zero-amount Position row per
-// (asset_id, position_type) key a dirty (address, pool) pair held in
-// previousState but no longer holds in the freshly folded state — a per-KEY
-// diff, applied to EVERY dirty pair regardless of DirtyKind. The kind alone
+// (asset_id, position_type) key a dirty (address, pool) pair held previously
+// but no longer holds in the freshly folded state — a per-KEY diff, applied
+// to EVERY dirty pair regardless of DirtyKind. The kind alone
 // cannot identify a close on Blend: closing a position usually rewrites the
 // Positions entry with EMPTIED maps (the entry survives, so lidapters
 // correctly reports an Upsert — 1,381 such empty-but-present entries exist on
@@ -186,17 +229,34 @@ func annotateReserveIndex(positions []bindings.Position, state *bindings.LedgerS
 // in-window closers all of the empty-map-upsert shape, zero tombstoned by the
 // kind-filtered predecessor of this function.
 //
-// The diff basis is state-vs-state (previousState.Users vs state.Users), NOT
-// previous-state-vs-projection-output: ProjectPositions can drop a live key
-// for valuation-only reasons (an unresolvable reserve on a config-cold-start
-// ledger drops the leg and flags data-partial), and a valuation hiccup must
-// never fabricate an on-chain close. state.Users is the decoded on-chain
-// truth; a key absent from it is genuinely gone.
+// The surviving side of the diff is state.Users, NOT the projection output:
+// ProjectPositions can drop a live key for valuation-only reasons (an
+// unresolvable reserve on a config-cold-start ledger drops the leg and flags
+// data-partial), and a valuation hiccup must never fabricate an on-chain
+// close. state.Users is the decoded on-chain truth; a key absent from it is
+// genuinely gone.
 //
-// previousState is the fold's accumulator BEFORE this ledger's DecodeState
-// call — the only place a dropped key's shape is still readable. A pair that
-// never appears in previousState.Users (e.g. a same-ledger open+close)
-// produces no tombstone rows, matching "there was nothing to close". An
+// The diff basis is priorKeys — the per-pair on-chain key cache maintained by
+// this function itself (issue #66 Tier 2): each dirty pair's cache entry is
+// replaced after the diff with its keys as of THIS ledger (an explicit empty
+// set when the pair now holds nothing), so the next diff of that pair reads
+// O(its keys) instead of re-walking the whole previous accumulator's Users
+// slice — the last O(all-accumulated-positions) pass in the emission path.
+// An explicit empty entry is exactly how "seen before, holds nothing" is
+// told apart from "never seen": only a pair ABSENT from the cache falls back.
+//
+// A pair absent from the cache is either brand new this process (a same-ledger
+// open+close: nothing to close) or last touched before this process booted —
+// structurally indistinguishable in memory, and silently treating both as
+// "nothing to close" is the ghost-position failure class (#63/#81). fetchActive
+// (gold's blend_positions_current, status='active', pair-scoped) is the
+// tiebreaker: gold rows for the pair are the prior basis; no gold rows means
+// genuinely nothing to close. fetchActive is non-nil ONLY where gold is a
+// trusted prior — the live cold start and crash/handover resume, the same
+// boundary seedPriorPositions hydrates at — and nil in from-floor replays,
+// where gold may sit AHEAD of the fold cursor and using it would fabricate
+// closes from future state. A fetch error fails the ledger loudly: silent
+// under-tombstoning is the exact defect this path exists to prevent. An
 // archived (TTL-lapsed) pair keeps its rows in state.Users, so nothing diffs
 // out — archival is never a close.
 //
@@ -209,41 +269,109 @@ func annotateReserveIndex(positions []bindings.Position, state *bindings.LedgerS
 // present in those bytes is never tombstoned — it is reported as suppressed
 // and the caller logs a resolution-gap warning. A pair with no written entry
 // this ledger (the DirtyRemoval shape: the entry was deleted, so its change
-// carries no value) is untouched by the gate.
+// carries no value) is untouched by the gate. The gate applies to
+// fallback-sourced keys identically: when gold says active but the written
+// bytes still hold the key, the disagreement resolves to suppression, never
+// to a fabricated close. A suppressed key follows previousState.Users
+// semantics in the cache too: it is NOT retained (the accumulator had
+// dropped it), so the suppression stays one-shot per drop, as before.
 //
 // The single dirty-pair-filtered state.Users pass this function already runs
 // to find surviving keys also carries each key's archived flag, returned as
-// the archived map for annotateArchived to consume (issue #66) — folding what
-// was a second, whole-state O(all users) scan into this one.
-func tombstonesForDroppedKeys(dirty []bindings.DirtyPosition, previousState, state *bindings.LedgerState, changes []bindings.ContractDataChange, ledgerSeq int64, closeTime time.Time) (tombstones []bindings.Position, suppressed []suppressedTombstone, archived map[[4]string]bool) {
+// the archived map for annotateArchived to consume (issue #66 Tier 1).
+// previousState participates ONLY in the gate's reserve-index fallback
+// resolution (O(pools)); its Users slice is never read.
+func tombstonesForDroppedKeys(ctx context.Context, dirty []bindings.DirtyPosition, priorKeys map[[2]string]pairKeySet, previousState, state *bindings.LedgerState, changes []bindings.ContractDataChange, ledgerSeq int64, closeTime time.Time, protocol string, fetchActive GoldActivePositionsFetcher) (tombstones []bindings.Position, suppressed []suppressedTombstone, archived map[[4]string]bool, err error) {
 	dirtyPairs := make(map[[2]string]struct{}, len(dirty))
 	dirtyPools := make(map[string]struct{}, len(dirty))
 	for _, d := range dirty {
 		dirtyPairs[[2]string{d.Address, d.PoolContractID}] = struct{}{}
 		dirtyPools[d.PoolContractID] = struct{}{}
 	}
-	// Dirty-pair-filtered pass over state.Users, shared by both consumers: a
+	// Dirty-pair-filtered pass over state.Users, shared by all consumers: a
 	// key's presence marks it surviving this ledger (suppressing its tombstone
-	// below), and the bool value is its archived flag (used by annotateArchived).
+	// below), the bool value is its archived flag (used by annotateArchived),
+	// and the per-pair grouping becomes the pair's next cache entry.
 	archived = make(map[[4]string]bool)
+	survivingByPair := make(map[[2]string]pairKeySet, len(dirtyPairs))
 	if state != nil {
 		for _, u := range state.Users {
-			if _, ok := dirtyPairs[[2]string{u.Address, u.PoolContractID}]; !ok {
+			pair := [2]string{u.Address, u.PoolContractID}
+			if _, ok := dirtyPairs[pair]; !ok {
 				continue
 			}
-			archived[[4]string{u.Address, u.PoolContractID, u.AssetID, string(u.PositionType)}] = u.Archived
+			key := [4]string{u.Address, u.PoolContractID, u.AssetID, string(u.PositionType)}
+			archived[key] = u.Archived
+			set := survivingByPair[pair]
+			if set == nil {
+				set = pairKeySet{}
+				survivingByPair[pair] = set
+			}
+			set[key] = struct{}{}
 		}
 	}
-	if previousState == nil || len(dirty) == 0 {
-		return nil, nil, archived
+	if len(dirty) == 0 {
+		return nil, nil, archived, nil
 	}
+
+	// The prior basis: the cache entry for pairs this process has seen, the
+	// gold fallback for pairs it hasn't (when enabled).
+	basisByPair := make(map[[2]string]pairKeySet, len(dirtyPairs))
+	var missing [][2]string
+	for pair := range dirtyPairs {
+		if cached, ok := priorKeys[pair]; ok {
+			basisByPair[pair] = cached
+			continue
+		}
+		missing = append(missing, pair)
+	}
+	if len(missing) > 0 && fetchActive != nil {
+		sort.Slice(missing, func(i, j int) bool {
+			return missing[i][0] < missing[j][0] || (missing[i][0] == missing[j][0] && missing[i][1] < missing[j][1])
+		})
+		rows, ferr := fetchActive(ctx, protocol, missing)
+		if ferr != nil {
+			return nil, nil, nil, fmt.Errorf("gold prior-keys fallback for %d unseen dirty pairs: %w", len(missing), ferr)
+		}
+		for _, r := range rows {
+			pair := [2]string{r.Address, r.ContractID}
+			set := basisByPair[pair]
+			if set == nil {
+				set = pairKeySet{}
+				basisByPair[pair] = set
+			}
+			set[[4]string{r.Address, r.ContractID, r.AssetID, string(r.PositionType)}] = struct{}{}
+		}
+	}
+
+	// Deterministic emission order: the old code followed previousState.Users
+	// slice order; map iteration would jitter it, so sort the basis keys.
+	var droppedKeys [][4]string
+	for pair, basis := range basisByPair {
+		surviving := survivingByPair[pair]
+		for key := range basis {
+			if _, ok := surviving[key]; ok {
+				continue
+			}
+			droppedKeys = append(droppedKeys, key)
+		}
+	}
+	sort.Slice(droppedKeys, func(i, j int) bool {
+		for c := 0; c < 4; c++ {
+			if droppedKeys[i][c] != droppedKeys[j][c] {
+				return droppedKeys[i][c] < droppedKeys[j][c]
+			}
+		}
+		return false
+	})
+
 	written := writtenPositionEntries(changes, dirtyPools)
-	for _, u := range previousState.Users {
-		if _, ok := dirtyPairs[[2]string{u.Address, u.PoolContractID}]; !ok {
-			continue
-		}
-		if _, ok := archived[[4]string{u.Address, u.PoolContractID, u.AssetID, string(u.PositionType)}]; ok {
-			continue
+	for _, key := range droppedKeys {
+		u := contracts.UserReservePosition{
+			Address:        key[0],
+			PoolContractID: key[1],
+			AssetID:        key[2],
+			PositionType:   contracts.PositionType(key[3]),
 		}
 		if reason, keep := writtenEntryHoldsKey(written, u, state, previousState); keep {
 			suppressed = append(suppressed, suppressedTombstone{
@@ -271,7 +399,23 @@ func tombstonesForDroppedKeys(dirty []bindings.DirtyPosition, previousState, sta
 			},
 		})
 	}
-	return tombstones, suppressed, archived
+
+	// Cache maintenance: every dirty pair's entry is replaced with its keys as
+	// of THIS ledger — an explicit empty set when it now holds nothing — the
+	// O(dirty) analog of "previousState.Users next time", which used to come
+	// free from the accumulator advancing. Pairs that missed both cache and
+	// fallback get the empty entry too: gold is consulted at most once per
+	// pair per process lifetime.
+	if priorKeys != nil {
+		for pair := range dirtyPairs {
+			set := survivingByPair[pair]
+			if set == nil {
+				set = pairKeySet{}
+			}
+			priorKeys[pair] = set
+		}
+	}
+	return tombstones, suppressed, archived, nil
 }
 
 // suppressedTombstone describes a close the tombstone gate refused to emit:

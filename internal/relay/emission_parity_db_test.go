@@ -109,6 +109,11 @@ func runEmissionWindow(t *testing.T, pool *pgxpool.Pool, window []scriptedLedger
 	}
 	store := orion.New(pool)
 	var prev *bindings.LedgerState
+	// The prior-keys cache threads across the window exactly as production's
+	// AdapterRegistration.priorKeysByPair does — maintained in place by
+	// emitDirtyPositions itself, so the parity gate exercises the real cache
+	// lifecycle, not a per-ledger rebuild.
+	priorKeys := map[[2]string]pairKeySet{}
 	for _, l := range window {
 		state := &bindings.LedgerState{Users: l.users}
 		adapter := &scriptedEmissionAdapter{dirty: l.dirty}
@@ -116,7 +121,7 @@ func runEmissionWindow(t *testing.T, pool *pgxpool.Pool, window []scriptedLedger
 		if dirtyMode {
 			var ok bool
 			var err error
-			positions, _, _, ok, err = emitDirtyPositions(adapter, state, prev, nil, l.ledger, closeTimeFor(l.ledger))
+			positions, _, _, ok, err = emitDirtyPositions(context.Background(), adapter, state, prev, priorKeys, nil, l.ledger, closeTimeFor(l.ledger), "blend", nil)
 			if err != nil || !ok {
 				t.Fatalf("emitDirtyPositions ledger %d: ok=%v err=%v", l.ledger, ok, err)
 			}
