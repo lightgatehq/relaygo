@@ -129,6 +129,13 @@ func (s *Service) restoreFoldCheckpointNamed(ctx context.Context, cursorName str
 			return 0, false, err
 		}
 		reg.priorState = state
+		// Seed the tombstone diff's prior-keys cache from the restored
+		// accumulator — the one-time O(users) conversion that keeps the diff
+		// basis exactly where previousState.Users used to leave it after a
+		// restore (issue #66 Tier 2). Without this, the first dirty ledger
+		// after a checkpoint restore would miss the cache and (in from-floor
+		// chunks, where the gold fallback is disarmed) silently skip closes.
+		reg.priorKeysByPair = priorKeysFromUsers(state.Users)
 		delete(expected, checkpoint.AdapterID)
 	}
 	if len(expected) != 0 {

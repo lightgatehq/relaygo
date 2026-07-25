@@ -56,6 +56,46 @@ func (s *Store) LoadActivePositions(ctx context.Context, protocol string) ([]bin
 	return out, nil
 }
 
+// LoadActivePositionsForPairs is LoadActivePositions scoped to specific
+// (address, pool contract) pairs — the tombstone diff's gold fallback for
+// dirty pairs never seen this process lifetime (relay GoldActivePositionsFetcher).
+// Same key-only contract: identity 4-tuple populated, amounts zero-value.
+func (s *Store) LoadActivePositionsForPairs(ctx context.Context, protocol string, pairs [][2]string) ([]bindings.Position, error) {
+	if len(pairs) == 0 {
+		return nil, nil
+	}
+	addresses := make([]string, len(pairs))
+	poolContracts := make([]string, len(pairs))
+	for i, pair := range pairs {
+		addresses[i] = pair[0]
+		poolContracts[i] = pair[1]
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT address, contract, asset_id, position_type::text
+		FROM blend_positions_current
+		WHERE protocol = $1 AND status = 'active'
+		  AND (address, contract) IN (SELECT * FROM unnest($2::text[], $3::text[]))`,
+		protocol, addresses, poolContracts)
+	if err != nil {
+		return nil, fmt.Errorf("load active positions for pairs %s: %w", protocol, err)
+	}
+	defer rows.Close()
+	var out []bindings.Position
+	for rows.Next() {
+		var p bindings.Position
+		var positionType string
+		if err := rows.Scan(&p.Address, &p.ContractID, &p.AssetID, &positionType); err != nil {
+			return nil, fmt.Errorf("scan active position %s: %w", protocol, err)
+		}
+		p.PositionType = contracts.PositionType(positionType)
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate active positions for pairs %s: %w", protocol, err)
+	}
+	return out, nil
+}
+
 // applyPositionsCurrent replaces blend_positions_current's rows for exactly
 // the (address, contract, asset_id, position_type) keys this write's Positions
 // touched -- O(len(positions)), matching the dirty-set emission's cost, not
