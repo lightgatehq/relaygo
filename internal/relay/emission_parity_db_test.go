@@ -116,7 +116,7 @@ func runEmissionWindow(t *testing.T, pool *pgxpool.Pool, window []scriptedLedger
 		if dirtyMode {
 			var ok bool
 			var err error
-			positions, _, ok, err = emitDirtyPositions(adapter, state, prev, l.ledger, closeTimeFor(l.ledger))
+			positions, _, _, ok, err = emitDirtyPositions(adapter, state, prev, nil, l.ledger, closeTimeFor(l.ledger))
 			if err != nil || !ok {
 				t.Fatalf("emitDirtyPositions ledger %d: ok=%v err=%v", l.ledger, ok, err)
 			}
