@@ -92,8 +92,9 @@ func emitDirtyPositions(adapter ProtocolAdapter, state *bindings.LedgerState, pr
 	if perr != nil {
 		return nil, nil, false, perr
 	}
-	positions = append(positions, annotateArchived(out.Positions, state)...)
-	positions = append(positions, tombstonesForDroppedKeys(dirty, previousState, state, ledgerSeq, closeTime)...)
+	tombstones, archived := tombstonesForDroppedKeys(dirty, previousState, state, ledgerSeq, closeTime)
+	positions = append(positions, annotateArchived(out.Positions, archived)...)
+	positions = append(positions, tombstones...)
 	return positions, out.Summaries, true, nil
 }
 
@@ -104,13 +105,14 @@ func emitDirtyPositions(adapter ProtocolAdapter, state *bindings.LedgerState, pr
 // (blend_positions_current.archived) reads it out of this metadata key. An
 // archived position is never a removal (spec item 5): it stays active here,
 // just flagged.
-func annotateArchived(positions []bindings.Position, state *bindings.LedgerState) []bindings.Position {
-	if state == nil || len(positions) == 0 {
+//
+// The archived flags come prebuilt from tombstonesForDroppedKeys' single
+// dirty-pair-filtered state.Users pass (issue #66) rather than a second
+// whole-state scan here: every projected position belongs to a dirty pair, so
+// that dirty-pair-scoped map covers every key this function can stamp.
+func annotateArchived(positions []bindings.Position, archived map[[4]string]bool) []bindings.Position {
+	if len(positions) == 0 {
 		return positions
-	}
-	archived := make(map[[4]string]bool, len(state.Users))
-	for _, u := range state.Users {
-		archived[[4]string{u.Address, u.PoolContractID, u.AssetID, string(u.PositionType)}] = u.Archived
 	}
 	for i := range positions {
 		p := &positions[i]
@@ -153,29 +155,36 @@ func annotateArchived(positions []bindings.Position, state *bindings.LedgerState
 // produces no tombstone rows, matching "there was nothing to close". An
 // archived (TTL-lapsed) pair keeps its rows in state.Users, so nothing diffs
 // out — archival is never a close.
-func tombstonesForDroppedKeys(dirty []bindings.DirtyPosition, previousState, state *bindings.LedgerState, ledgerSeq int64, closeTime time.Time) []bindings.Position {
-	if previousState == nil || len(dirty) == 0 {
-		return nil
-	}
+//
+// The single dirty-pair-filtered state.Users pass this function already runs
+// to find surviving keys also carries each key's archived flag, returned as
+// the archived map for annotateArchived to consume (issue #66) — folding what
+// was a second, whole-state O(all users) scan into this one.
+func tombstonesForDroppedKeys(dirty []bindings.DirtyPosition, previousState, state *bindings.LedgerState, ledgerSeq int64, closeTime time.Time) (tombstones []bindings.Position, archived map[[4]string]bool) {
 	dirtyPairs := make(map[[2]string]struct{}, len(dirty))
 	for _, d := range dirty {
 		dirtyPairs[[2]string{d.Address, d.PoolContractID}] = struct{}{}
 	}
-	surviving := map[[4]string]struct{}{}
+	// Dirty-pair-filtered pass over state.Users, shared by both consumers: a
+	// key's presence marks it surviving this ledger (suppressing its tombstone
+	// below), and the bool value is its archived flag (used by annotateArchived).
+	archived = make(map[[4]string]bool)
 	if state != nil {
 		for _, u := range state.Users {
 			if _, ok := dirtyPairs[[2]string{u.Address, u.PoolContractID}]; !ok {
 				continue
 			}
-			surviving[[4]string{u.Address, u.PoolContractID, u.AssetID, string(u.PositionType)}] = struct{}{}
+			archived[[4]string{u.Address, u.PoolContractID, u.AssetID, string(u.PositionType)}] = u.Archived
 		}
 	}
-	var tombstones []bindings.Position
+	if previousState == nil || len(dirty) == 0 {
+		return nil, archived
+	}
 	for _, u := range previousState.Users {
 		if _, ok := dirtyPairs[[2]string{u.Address, u.PoolContractID}]; !ok {
 			continue
 		}
-		if _, ok := surviving[[4]string{u.Address, u.PoolContractID, u.AssetID, string(u.PositionType)}]; ok {
+		if _, ok := archived[[4]string{u.Address, u.PoolContractID, u.AssetID, string(u.PositionType)}]; ok {
 			continue
 		}
 		tombstones = append(tombstones, bindings.Position{
@@ -194,5 +203,5 @@ func tombstonesForDroppedKeys(dirty []bindings.DirtyPosition, previousState, sta
 			},
 		})
 	}
-	return tombstones
+	return tombstones, archived
 }
