@@ -14,11 +14,47 @@ package orion
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 
 	"github.com/daccred/lidapters/bindings"
+	"github.com/daccred/lidapters/blend/contracts"
 	"github.com/jackc/pgx/v5"
 )
+
+// LoadActivePositions returns the key of every status='active' row in
+// blend_positions_current for the protocol — a diff-basis key list, not a
+// valuation: only the identity 4-tuple (address, contract, asset_id,
+// position_type) is populated; amounts stay zero-value. The relay's
+// seedPriorPositions hydrates the in-memory prior-state accumulator from this
+// on cold start / crash-resume so the first live fold's tombstone diff sees
+// the positions a previous process left active in gold — without it a full
+// exit on the first dirty ledger after a restart produces no tombstone and
+// the position ghosts in gold forever.
+func (s *Store) LoadActivePositions(ctx context.Context, protocol string) ([]bindings.Position, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT address, contract, asset_id, position_type::text
+		FROM blend_positions_current
+		WHERE protocol = $1 AND status = 'active'`, protocol)
+	if err != nil {
+		return nil, fmt.Errorf("load active positions %s: %w", protocol, err)
+	}
+	defer rows.Close()
+	var out []bindings.Position
+	for rows.Next() {
+		var p bindings.Position
+		var positionType string
+		if err := rows.Scan(&p.Address, &p.ContractID, &p.AssetID, &positionType); err != nil {
+			return nil, fmt.Errorf("scan active position %s: %w", protocol, err)
+		}
+		p.PositionType = contracts.PositionType(positionType)
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate active positions %s: %w", protocol, err)
+	}
+	return out, nil
+}
 
 // applyPositionsCurrent replaces blend_positions_current's rows for exactly
 // the (address, contract, asset_id, position_type) keys this write's Positions
