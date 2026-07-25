@@ -1269,9 +1269,21 @@ func normalizePositionType(v string) string {
 	}
 }
 
+// normalizeActivityType is the Go-side allow-list guarding the $3::activity_type
+// cast in insertActivities. It must stay in lock-step with the activity_type
+// Postgres enum (migrations 001 + 017): a name the enum knows but this list does
+// not gets silently coerced to contract_status_change, then fails the
+// lifecycle_synthetic_identity CHECK for any real wallet-actor row. The exact
+// contract event names (migration 017, #75) are passed through unchanged so
+// auction/emission events — liquidations surface as fill_auction (#65) — land
+// under their own type instead of being dropped. The contract_status_change
+// default stays as defense-in-depth for genuinely unrecognized input.
 func normalizeActivityType(v string) string {
 	switch strings.ToLower(v) {
-	case "deposit", "withdraw", "borrow", "repay", "liquidation", "claim_rewards", "flash_loan", "bad_debt", "swap", "add_liquidity", "remove_liquidity", "mint", "burn", "contract_status_change":
+	case "deposit", "withdraw", "borrow", "repay", "liquidation", "claim_rewards", "flash_loan", "bad_debt", "swap", "add_liquidity", "remove_liquidity", "mint", "burn", "contract_status_change",
+		"supply", "supply_collateral", "withdraw_collateral", "claim", "new_auction", "fill_auction", "delete_auction",
+		"set_status", "set_reserve", "queue_set_reserve", "cancel_set_reserve", "update_pool", "set_admin",
+		"gulp", "gulp_emissions", "reserve_emission_update", "defaulted_debt":
 		return strings.ToLower(v)
 	default:
 		return "contract_status_change"
