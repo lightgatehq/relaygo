@@ -302,3 +302,36 @@ func (plainAdapter) Protocol() string { return "plain" }
 func (plainAdapter) Transform(input bindings.TransformInput) (*bindings.TransformOutput, error) {
 	return &bindings.TransformOutput{LedgerSeq: input.LedgerSeq}, nil
 }
+
+// BenchmarkEmitDirtyPositions makes the issue #66 scan-count reduction
+// CI-visible: a handful of dirty pairs among a large accumulated state. After
+// the merge the emission path runs one dirty-pair-filtered state.Users pass
+// (for surviving keys + archived flags) plus one previousState.Users pass,
+// instead of that plus a separate whole-state annotateArchived scan — so the
+// per-call cost stops carrying an O(all accumulated users) term. Run
+// `go test ./internal/relay/... -run=^$ -bench=BenchmarkEmitDirtyPositions
+// -benchmem` to watch it not scale with stateSize.
+func BenchmarkEmitDirtyPositions(b *testing.B) {
+	const pool = "CPOOL"
+	for _, stateSize := range []int{1_000, 10_000, 50_000} {
+		state := &bindings.LedgerState{}
+		for i := 0; i < stateSize; i++ {
+			state.Users = append(state.Users, userRow(fmt.Sprintf("G%06d", i), pool, "CASSET", contracts.PositionTypeSupply, "100"))
+		}
+		adapter := &scriptedEmissionAdapter{dirty: []bindings.DirtyPosition{
+			{Address: "G000007", PoolContractID: pool, Kind: bindings.DirtyUpsert},
+			{Address: "G004242", PoolContractID: pool, Kind: bindings.DirtyUpsert},
+			{Address: fmt.Sprintf("G%06d", stateSize-1), PoolContractID: pool, Kind: bindings.DirtyUpsert},
+		}}
+		closeTime := time.Unix(1_700_000_000, 0).UTC()
+		b.Run(fmt.Sprintf("users_%d", stateSize), func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				_, _, ok, err := emitDirtyPositions(adapter, state, state, 100, closeTime)
+				if err != nil || !ok {
+					b.Fatalf("emitDirtyPositions: ok=%v err=%v", ok, err)
+				}
+			}
+		})
+	}
+}

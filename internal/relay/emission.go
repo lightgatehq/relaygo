@@ -5,8 +5,6 @@ import (
 	"time"
 
 	"github.com/daccred/lidapters/bindings"
-	"github.com/daccred/lidapters/blend/contracts"
-	"github.com/stellar/go-stellar-sdk/xdr"
 )
 
 // dirtyPositionsProjector is the local, structural view of the ProjectPositions
@@ -80,30 +78,24 @@ func stateWithoutUserScope(state *bindings.LedgerState) *bindings.LedgerState {
 // but the dirty set is empty, positions/summaries are both nil: this ledger's
 // routed events touched activities but no position moved (already covered by
 // Transform's own Activities output, kept regardless of emission mode).
-//
-// changes is the same per-ledger contract-data change set the fold itself
-// consumed — the tombstone gate reads the raw written Positions entries out
-// of it so a key still present in the written bytes can never be tombstoned
-// (see tombstonesForDroppedKeys). suppressed reports every tombstone the gate
-// refused; the caller surfaces them as resolution-gap warnings.
-func emitDirtyPositions(adapter ProtocolAdapter, state *bindings.LedgerState, previousState *bindings.LedgerState, changes []bindings.ContractDataChange, ledgerSeq int64, closeTime time.Time) (positions []bindings.Position, summaries []bindings.PositionSummary, suppressed []suppressedTombstone, ok bool, err error) {
+func emitDirtyPositions(adapter ProtocolAdapter, state *bindings.LedgerState, previousState *bindings.LedgerState, ledgerSeq int64, closeTime time.Time) (positions []bindings.Position, summaries []bindings.PositionSummary, ok bool, err error) {
 	provider, isProvider := adapter.(bindings.DirtyPositionsProvider)
 	projector, isProjector := adapter.(dirtyPositionsProjector)
 	if !isProvider || !isProjector {
-		return nil, nil, nil, false, nil
+		return nil, nil, false, nil
 	}
 	dirty := provider.LastDirtyPositions()
 	if len(dirty) == 0 {
-		return nil, nil, nil, true, nil
+		return nil, nil, true, nil
 	}
 	out, perr := projector.ProjectPositions(state, dirty, ledgerSeq, closeTime)
 	if perr != nil {
-		return nil, nil, nil, false, perr
+		return nil, nil, false, perr
 	}
-	positions = append(positions, annotateArchived(out.Positions, state)...)
-	tombstones, suppressed := tombstonesForDroppedKeys(dirty, previousState, state, changes, ledgerSeq, closeTime)
+	tombstones, archived := tombstonesForDroppedKeys(dirty, previousState, state, ledgerSeq, closeTime)
+	positions = append(positions, annotateArchived(out.Positions, archived)...)
 	positions = append(positions, tombstones...)
-	return positions, out.Summaries, suppressed, true, nil
+	return positions, out.Summaries, true, nil
 }
 
 // annotateArchived stamps Metadata["archived"]="true" on every Position whose
@@ -113,13 +105,14 @@ func emitDirtyPositions(adapter ProtocolAdapter, state *bindings.LedgerState, pr
 // (blend_positions_current.archived) reads it out of this metadata key. An
 // archived position is never a removal (spec item 5): it stays active here,
 // just flagged.
-func annotateArchived(positions []bindings.Position, state *bindings.LedgerState) []bindings.Position {
-	if state == nil || len(positions) == 0 {
+//
+// The archived flags come prebuilt from tombstonesForDroppedKeys' single
+// dirty-pair-filtered state.Users pass (issue #66) rather than a second
+// whole-state scan here: every projected position belongs to a dirty pair, so
+// that dirty-pair-scoped map covers every key this function can stamp.
+func annotateArchived(positions []bindings.Position, archived map[[4]string]bool) []bindings.Position {
+	if len(positions) == 0 {
 		return positions
-	}
-	archived := make(map[[4]string]bool, len(state.Users))
-	for _, u := range state.Users {
-		archived[[4]string{u.Address, u.PoolContractID, u.AssetID, string(u.PositionType)}] = u.Archived
 	}
 	for i := range positions {
 		p := &positions[i]
@@ -163,53 +156,35 @@ func annotateArchived(positions []bindings.Position, state *bindings.LedgerState
 // archived (TTL-lapsed) pair keeps its rows in state.Users, so nothing diffs
 // out — archival is never a close.
 //
-// The state-vs-state diff has one residual hazard (issue #76): the state
-// builder can silently drop a key that IS present in the written entry — an
-// unresolvable reserve index or unparsable amount removes it from state.Users,
-// and the diff would read that as an on-chain close. So the diff is gated on
-// the written entry itself: for every dirty pair whose Positions entry was
-// WRITTEN this ledger (changes carries its raw value bytes), a key still
-// present in those bytes is never tombstoned — it is reported as suppressed
-// and the caller logs a resolution-gap warning. A pair with no written entry
-// this ledger (the DirtyRemoval shape: the entry was deleted, so its change
-// carries no value) is untouched by the gate.
-func tombstonesForDroppedKeys(dirty []bindings.DirtyPosition, previousState, state *bindings.LedgerState, changes []bindings.ContractDataChange, ledgerSeq int64, closeTime time.Time) ([]bindings.Position, []suppressedTombstone) {
-	if previousState == nil || len(dirty) == 0 {
-		return nil, nil
-	}
+// The single dirty-pair-filtered state.Users pass this function already runs
+// to find surviving keys also carries each key's archived flag, returned as
+// the archived map for annotateArchived to consume (issue #66) — folding what
+// was a second, whole-state O(all users) scan into this one.
+func tombstonesForDroppedKeys(dirty []bindings.DirtyPosition, previousState, state *bindings.LedgerState, ledgerSeq int64, closeTime time.Time) (tombstones []bindings.Position, archived map[[4]string]bool) {
 	dirtyPairs := make(map[[2]string]struct{}, len(dirty))
-	dirtyPools := make(map[string]struct{}, len(dirty))
 	for _, d := range dirty {
 		dirtyPairs[[2]string{d.Address, d.PoolContractID}] = struct{}{}
-		dirtyPools[d.PoolContractID] = struct{}{}
 	}
-	surviving := map[[4]string]struct{}{}
+	// Dirty-pair-filtered pass over state.Users, shared by both consumers: a
+	// key's presence marks it surviving this ledger (suppressing its tombstone
+	// below), and the bool value is its archived flag (used by annotateArchived).
+	archived = make(map[[4]string]bool)
 	if state != nil {
 		for _, u := range state.Users {
 			if _, ok := dirtyPairs[[2]string{u.Address, u.PoolContractID}]; !ok {
 				continue
 			}
-			surviving[[4]string{u.Address, u.PoolContractID, u.AssetID, string(u.PositionType)}] = struct{}{}
+			archived[[4]string{u.Address, u.PoolContractID, u.AssetID, string(u.PositionType)}] = u.Archived
 		}
 	}
-	written := writtenPositionEntries(changes, dirtyPools)
-	var tombstones []bindings.Position
-	var suppressed []suppressedTombstone
+	if previousState == nil || len(dirty) == 0 {
+		return nil, archived
+	}
 	for _, u := range previousState.Users {
 		if _, ok := dirtyPairs[[2]string{u.Address, u.PoolContractID}]; !ok {
 			continue
 		}
-		if _, ok := surviving[[4]string{u.Address, u.PoolContractID, u.AssetID, string(u.PositionType)}]; ok {
-			continue
-		}
-		if reason, keep := writtenEntryHoldsKey(written, u, state, previousState); keep {
-			suppressed = append(suppressed, suppressedTombstone{
-				Address:        u.Address,
-				PoolContractID: u.PoolContractID,
-				AssetID:        u.AssetID,
-				PositionType:   u.PositionType,
-				Reason:         reason,
-			})
+		if _, ok := archived[[4]string{u.Address, u.PoolContractID, u.AssetID, string(u.PositionType)}]; ok {
 			continue
 		}
 		tombstones = append(tombstones, bindings.Position{
@@ -228,155 +203,5 @@ func tombstonesForDroppedKeys(dirty []bindings.DirtyPosition, previousState, sta
 			},
 		})
 	}
-	return tombstones, suppressed
-}
-
-// suppressedTombstone describes a close the tombstone gate refused to emit:
-// the key vanished from the folded state, but the raw written Positions entry
-// still holds it — a state-builder resolution gap, not an on-chain close.
-type suppressedTombstone struct {
-	Address        string
-	PoolContractID string
-	AssetID        string
-	PositionType   contracts.PositionType
-	Reason         string
-}
-
-// positionsBucketField maps a position type to its field name inside the
-// on-chain Positions entry value (a map of three bucket maps keyed by
-// reserve index).
-func positionsBucketField(positionType contracts.PositionType) string {
-	if positionType == contracts.PositionTypeLiability {
-		return "liabilities"
-	}
-	return string(positionType)
-}
-
-// writtenEntryKeys is the raw per-bucket reserve-index key set decoded from
-// one written Positions entry — presence in the entry's own bytes, before any
-// index-to-asset resolution.
-type writtenEntryKeys struct {
-	buckets map[string]map[int32]struct{}
-}
-
-// writtenPositionEntries decodes, for every dirty pool, the raw bucket key
-// sets of the Positions entries WRITTEN this ledger, keyed by (address, pool).
-// Only entries carrying value bytes participate (a removal/eviction has none).
-// A bucket key with a provably zero amount is treated as absent — the chain
-// never stores zero-amount keys, and the state builder correctly drops them —
-// while an unparsable amount keeps the key present: uncertainty must gate
-// toward "still open", never toward a fabricated close.
-func writtenPositionEntries(changes []bindings.ContractDataChange, pools map[string]struct{}) map[[2]string]writtenEntryKeys {
-	var written map[[2]string]writtenEntryKeys
-	for _, change := range changes {
-		if _, ok := pools[change.ContractID]; !ok || change.ValueXDR == nil {
-			continue
-		}
-		var key xdr.ScVal
-		if err := xdr.SafeUnmarshalBase64(change.KeyXDR, &key); err != nil {
-			continue
-		}
-		vec, ok := key.GetVec()
-		if !ok || vec == nil || len(*vec) < 2 {
-			continue
-		}
-		sym, ok := (*vec)[0].GetSym()
-		if !ok || string(sym) != "Positions" {
-			continue
-		}
-		scAddr, ok := (*vec)[1].GetAddress()
-		if !ok {
-			continue
-		}
-		address, err := scAddr.String()
-		if err != nil {
-			continue
-		}
-		var value xdr.ScVal
-		if err := xdr.SafeUnmarshalBase64(*change.ValueXDR, &value); err != nil {
-			continue
-		}
-		entry := writtenEntryKeys{buckets: map[string]map[int32]struct{}{}}
-		valueMap, ok := value.GetMap()
-		if !ok || valueMap == nil {
-			continue
-		}
-		for _, field := range *valueMap {
-			name, ok := field.Key.GetSym()
-			if !ok {
-				continue
-			}
-			bucket, ok := field.Val.GetMap()
-			if !ok || bucket == nil {
-				continue
-			}
-			set := map[int32]struct{}{}
-			for _, e := range *bucket {
-				idx, ok := e.Key.GetU32()
-				if !ok {
-					continue
-				}
-				if amount, ok := e.Val.GetI128(); ok && amount.Hi == 0 && amount.Lo == 0 {
-					continue
-				}
-				set[int32(idx)] = struct{}{}
-			}
-			entry.buckets[string(name)] = set
-		}
-		if written == nil {
-			written = map[[2]string]writtenEntryKeys{}
-		}
-		// Last write wins when the entry is rewritten more than once this ledger.
-		written[[2]string{address, change.ContractID}] = entry
-	}
-	return written
-}
-
-// writtenEntryHoldsKey reports whether the dropped key u is still present in
-// its pair's written Positions entry this ledger. keep=true means the
-// tombstone must be suppressed. The dropped asset's reserve index is resolved
-// through the folded state's pool reserve list (falling back to the previous
-// state's — the mapping that named the asset in the first place); when the
-// index cannot be resolved at all, a non-empty written bucket suppresses
-// conservatively, since absence from the written bytes cannot be proven and
-// the exact failure being gated is an index-resolution gap.
-func writtenEntryHoldsKey(written map[[2]string]writtenEntryKeys, u contracts.UserReservePosition, state, previousState *bindings.LedgerState) (reason string, keep bool) {
-	entry, ok := written[[2]string{u.Address, u.PoolContractID}]
-	if !ok {
-		return "", false
-	}
-	bucket := entry.buckets[positionsBucketField(u.PositionType)]
-	if len(bucket) == 0 {
-		return "", false
-	}
-	index, resolved := resolveReserveIndex(state, u.PoolContractID, u.AssetID)
-	if !resolved {
-		index, resolved = resolveReserveIndex(previousState, u.PoolContractID, u.AssetID)
-	}
-	if !resolved {
-		return "reserve index unresolvable for dropped key; written bucket non-empty", true
-	}
-	if _, present := bucket[index]; present {
-		return "key present in written entry bytes", true
-	}
-	return "", false
-}
-
-// resolveReserveIndex maps an asset to its reserve index through a state's
-// pool reserve list.
-func resolveReserveIndex(state *bindings.LedgerState, pool, assetID string) (int32, bool) {
-	if state == nil {
-		return 0, false
-	}
-	for _, p := range state.Pools {
-		if p.ContractID != pool {
-			continue
-		}
-		for _, reserve := range p.Reserves {
-			if reserve.AssetID == assetID {
-				return reserve.ReserveIndex, true
-			}
-		}
-	}
-	return 0, false
+	return tombstones, archived
 }
