@@ -2,6 +2,7 @@ package relay
 
 import (
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/daccred/lidapters/bindings"
@@ -95,6 +96,7 @@ func emitDirtyPositions(adapter ProtocolAdapter, state *bindings.LedgerState, pr
 	tombstones, archived := tombstonesForDroppedKeys(dirty, previousState, state, ledgerSeq, closeTime)
 	positions = append(positions, annotateArchived(out.Positions, archived)...)
 	positions = append(positions, tombstones...)
+	positions = annotateReserveIndex(positions, state)
 	return positions, out.Summaries, true, nil
 }
 
@@ -123,6 +125,40 @@ func annotateArchived(positions []bindings.Position, archived map[[4]string]bool
 			p.Metadata = map[string]string{}
 		}
 		p.Metadata["archived"] = "true"
+	}
+	return positions
+}
+
+// annotateReserveIndex stamps Metadata["reserve_index"] on every Position whose
+// (pool, asset) matches a reserve in state. The reserve index is the pool's
+// stable per-asset slot (res_token_id = ReserveIndex*2 + side); gold and the
+// API key per-asset valuation off it, but bindings.Position carries no
+// first-class field, so it travels in metadata. A position with no matching
+// reserve — a backstop LP leg, or a leg whose reserve isn't in state — is left
+// untouched rather than given a fabricated default.
+func annotateReserveIndex(positions []bindings.Position, state *bindings.LedgerState) []bindings.Position {
+	if state == nil || len(positions) == 0 {
+		return positions
+	}
+	index := make(map[[2]string]int32)
+	for _, pool := range state.Pools {
+		for _, r := range pool.Reserves {
+			index[[2]string{pool.ContractID, r.AssetID}] = r.ReserveIndex
+		}
+	}
+	if len(index) == 0 {
+		return positions
+	}
+	for i := range positions {
+		p := &positions[i]
+		idx, ok := index[[2]string{p.ContractID, p.AssetID}]
+		if !ok {
+			continue
+		}
+		if p.Metadata == nil {
+			p.Metadata = map[string]string{}
+		}
+		p.Metadata["reserve_index"] = strconv.Itoa(int(idx))
 	}
 	return positions
 }

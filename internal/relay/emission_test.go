@@ -282,6 +282,47 @@ func TestEmissionAnnotatesArchivedNotTombstoned(t *testing.T) {
 	}
 }
 
+// TestEmissionAnnotatesReserveIndex: a dirty-emitted position whose (pool,
+// asset) matches a reserve in state carries Metadata["reserve_index"] equal to
+// that reserve's index, and a position for an asset with no matching reserve is
+// left without the key rather than given a fabricated default (#62).
+func TestEmissionAnnotatesReserveIndex(t *testing.T) {
+	t.Parallel()
+	const pool = "CPOOL"
+	state := &bindings.LedgerState{
+		Pools: []contracts.PoolState{{
+			ContractID: pool,
+			Reserves: []contracts.ReserveState{
+				{ReserveIndex: 0, AssetID: "CUSDC"},
+				{ReserveIndex: 3, AssetID: "CXLM"},
+			},
+		}},
+		Users: []contracts.UserReservePosition{
+			userRow("G1", pool, "CXLM", contracts.PositionTypeSupply, "100"),
+			userRow("G1", pool, "CNOTARESERVE", contracts.PositionTypeSupply, "50"),
+		},
+	}
+	adapter := &scriptedEmissionAdapter{dirty: []bindings.DirtyPosition{
+		{Address: "G1", PoolContractID: pool, Kind: bindings.DirtyUpsert},
+	}}
+
+	positions, _, ok, err := emitDirtyPositions(adapter, state, state, 400, time.Unix(1_700_000_000, 0).UTC())
+	if err != nil || !ok {
+		t.Fatalf("emitDirtyPositions: ok=%v err=%v", ok, err)
+	}
+
+	byAsset := map[string]bindings.Position{}
+	for _, p := range positions {
+		byAsset[p.AssetID] = p
+	}
+	if got := byAsset["CXLM"].Metadata["reserve_index"]; got != "3" {
+		t.Fatalf("CXLM position must carry reserve_index=3, got %q", got)
+	}
+	if _, present := byAsset["CNOTARESERVE"].Metadata["reserve_index"]; present {
+		t.Fatalf("a position for an asset with no matching reserve must not fabricate reserve_index")
+	}
+}
+
 // TestEmissionFallsBackWithoutDirtyCapability: an adapter without the dirty
 // capabilities reports ok=false so the caller keeps Transform's own output.
 func TestEmissionFallsBackWithoutDirtyCapability(t *testing.T) {
