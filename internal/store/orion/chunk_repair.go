@@ -60,7 +60,12 @@ var boundaryRepairEntities = []boundaryRepairEntity{
 	{
 		table:   "blend_reserve_emission_snapshots",
 		keyCols: []string{"protocol", "contract", "asset_id", "side"},
-		cmpCols: []string{"eps", "expiration", "emission_apy"},
+		cmpCols: []string{"eps", "expiration", "emission_apy", "emission_index", "emission_last_time"},
+	},
+	{
+		table:   "blend_user_emission_snapshots",
+		keyCols: []string{"address", "protocol", "contract", "reserve_token_id"},
+		cmpCols: []string{"asset_id", "side", "emission_index", "accrued"},
 	},
 	{
 		table:   "blend_backstop_snapshots",

@@ -21,6 +21,7 @@ var vectorGoldTables = map[string][2]string{
 	"blend_position_snapshots":         {"address, protocol, contract, asset_id, position_type, ledger", "t"},
 	"blend_reserve_snapshots":          {"protocol, contract, asset_id, ledger", "t"},
 	"blend_reserve_emission_snapshots": {"protocol, contract, asset_id, side, ledger", "t"},
+	"blend_user_emission_snapshots":    {"address, protocol, contract, reserve_token_id, ledger", "t"},
 	"blend_backstop_snapshots":         {"protocol, contract, ledger", "t"},
 	"position_summary_snapshots":       {"address, protocol, ledger", "t"},
 	"adapter_quarantine_events":        {"id", "(t.id, t.adapter_id, t.ledger_seq, t.tx_hash, t.event_index, t.contract_id, t.reason, t.raw_event, t.metadata)"},
@@ -78,8 +79,21 @@ func vectorFixtureBatches() ([][]LedgerPersist, int64) {
 				}},
 				ReserveEmissions: []bindings.ReserveEmission{{
 					Protocol: "blend", ContractID: "CPOOL", AssetID: "CASSET", Side: "supply",
-					EPSRaw: resSupplied, LedgerSeq: l,
+					EPSRaw: resSupplied, IndexRaw: resSupplied, LastTimeRaw: resSupplied, LedgerSeq: l,
 				}},
+				UserEmissions: []bindings.UserEmission{
+					// Resolved asset + supply side; accrual tracks the position value.
+					{
+						Protocol: "blend", ContractID: "CPOOL", Address: "GUSER", AssetID: "CASSET",
+						ReserveTokenID: 1, Side: "supply", IndexRaw: resSupplied, AccruedRaw: posShare, LedgerSeq: l,
+					},
+					// Unresolvable asset (NULL asset_id) on the borrow side — the
+					// NULL-bearing coverage for the user-emission stage.
+					{
+						Protocol: "blend", ContractID: "CPOOL", Address: "GUSER", AssetID: "",
+						ReserveTokenID: 2, Side: "borrow", IndexRaw: resSupplied, AccruedRaw: "", LedgerSeq: l,
+					},
+				},
 				Backstops: []bindings.Backstop{{
 					Protocol: "blend", ContractID: "CPOOL", BackstopContract: "CBACK",
 					SharesRaw: resSupplied, Q4WPct: "0.1", LedgerSeq: l,
