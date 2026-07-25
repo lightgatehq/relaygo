@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/daccred/lidapters/bindings"
+	"github.com/daccred/lidapters/blend/contracts"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
@@ -198,6 +199,12 @@ func (s *Service) runReplay(ctx context.Context) error {
 				if err := s.seedConfigState(ctx, cursor); err != nil {
 					return fmt.Errorf("seed config state on replay resume: %w", err)
 				}
+				// Same axis for positions: the tombstone diff bases against
+				// priorState.Users, so hydrate the active position keys from gold
+				// or a full exit in the resumed tail leaves a ghost row (#63).
+				if err := s.seedPriorPositions(ctx, cursor); err != nil {
+					return fmt.Errorf("seed prior positions on replay resume: %w", err)
+				}
 			}
 		} else {
 			startLedger = 1
@@ -301,6 +308,12 @@ func (s *Service) runLive(ctx context.Context) error {
 	// for the restart bug where a null-priced re-fold overwrote good gold.
 	if err := s.seedConfigState(ctx, currentCursor); err != nil {
 		return fmt.Errorf("seed config state on cold start: %w", err)
+	}
+	// Same axis for positions: without the active gold keys in priorState.Users
+	// the first dirty ledger's tombstone diff sees an empty prior, so a full
+	// exit right after a restart never tombstones — the ghost-position bug (#63).
+	if err := s.seedPriorPositions(ctx, currentCursor); err != nil {
+		return fmt.Errorf("seed prior positions on cold start: %w", err)
 	}
 	s.Health.Update(func(h *observability.HealthState) {
 		h.SpanStartLedger = 1
@@ -451,6 +464,50 @@ func (s *Service) seedConfigState(ctx context.Context, cursor int64) error {
 		}
 		reg.priorState = seed
 		s.Logger.Info("seeded adapter config from gold on cold start", "adapter", reg.AdapterID, "records", len(mine))
+	}
+	return nil
+}
+
+// seedPriorPositions hydrates each adapter's priorState.Users from gold's
+// active blend_positions_current keys before the first fold. The tombstone
+// diff (emission.go's tombstonesForDroppedKeys) bases against
+// previousState.Users, which is empty on a fresh process — so a wallet that
+// fully exits on the first dirty ledger after a cold start or crash/handover
+// resume produced no tombstone, leaving its position ghosted active in gold
+// forever. The seeded rows are diff-basis KEYS only (address, pool, asset,
+// position_type; zero-value amounts): the diff never reads amounts, and a key
+// touched this process gets its real decoded values folded over the synthetic
+// placeholder before anything else reads it.
+//
+// Must run AFTER seedConfigState (which overwrites reg.priorState with its
+// hydrated seed) and only at seedConfigState's own two call sites — the live
+// cold start and the replay crash/handover resume. An explicitly pinned
+// start-ledger / from-floor replay must keep re-deriving closes from bronze
+// itself, not inherit them from gold.
+func (s *Service) seedPriorPositions(ctx context.Context, cursor int64) error {
+	if s.Store == nil || s.Registry == nil {
+		return nil
+	}
+	for _, reg := range s.Registry.All() {
+		keys, err := s.Store.LoadActivePositions(ctx, reg.ProtocolID)
+		if err != nil {
+			return fmt.Errorf("load active positions %s: %w", reg.ProtocolID, err)
+		}
+		if len(keys) == 0 {
+			continue
+		}
+		if reg.priorState == nil {
+			reg.priorState = &bindings.LedgerState{}
+		}
+		for _, p := range keys {
+			reg.priorState.Users = append(reg.priorState.Users, contracts.UserReservePosition{
+				Address:        p.Address,
+				PoolContractID: p.ContractID,
+				AssetID:        p.AssetID,
+				PositionType:   p.PositionType,
+			})
+		}
+		s.Logger.Info("seeded prior position keys from gold", "adapter", reg.AdapterID, "keys", len(keys), "cursor", cursor)
 	}
 	return nil
 }
