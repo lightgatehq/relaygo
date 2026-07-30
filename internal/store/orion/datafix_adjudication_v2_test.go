@@ -1,0 +1,196 @@
+package orion
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// Pins for the V1-01 v2 re-adjudication (issue #101). Two things are pinned
+// here:
+//
+//  1. The SUPERSEDED 2026-07 artifacts (old CSV, transcript, both SQLs, old
+//     generator) — preserved byte-for-byte as the record of what executed
+//     (D-04); any silent historical rewrite fails this test.
+//  2. The v2 adjudication artifacts (manifest + committed evidence) —
+//     any hand-edit fails this test; the Python classifier suite
+//     (migrations/data-fixes/test_adjudicate_v2.py) covers the boundary
+//     semantics.
+//
+// The manifest's D-03 gate status is asserted explicitly: while any row is
+// UNRESOLVED there must be no adjudication-v2.csv and no repair SQL.
+
+// oldArtifactDigests pins the superseded artifacts byte-for-byte (D-04).
+var oldArtifactDigests = map[string]string{
+	"retract-evicted-window-rows.csv":            "02767021e3c15f9336cfb9aa674c066dae782edebf97bb4fbc557dd2a52f8d00",
+	"retract-evicted-window-rows.transcript.txt": "8473c2b0c5e0193a1948745638cb9627eec0dea75b5506ec4db3f12f49bbf87b",
+	"2026-07-retract-evicted-window-rows.sql":    "e0396c8cd50566a30a1acf84623f6c9bfd2d099f57592fc133bb8c8d4c8cab8a",
+	"2026-07-retract-phantom-close-63508966.sql": "2f1d7bb699524425bed38a4e65ed6a80fa1571fbb345a03e46969152a99c3a95",
+	"generate-evicted-window-retraction.py":      "0071d6021e5e42c16a09deb432d207856d75b7c553b6fd4e268c5081b7f455c3",
+}
+
+// v2ArtifactDigests pins the v2 adjudication outputs.
+var v2ArtifactDigests = map[string]string{
+	"adjudication-v2.manifest.json":          "a461f058920a4b49b8e6bbedb4c45408eb8eeb92b56f4a42a324de5040c36a56",
+	"testdata/adjudication-v2.evidence.json": "93f7c1c5f01dc95a10a4ce80093af5d945f8763a328a3e888f60dde16d523afa",
+}
+
+func sha256File(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func TestOldDataFixArtifactsPreservedByteForByte(t *testing.T) {
+	t.Parallel()
+	for name, want := range oldArtifactDigests {
+		if got := sha256File(t, filepath.Join(dataFixDir, name)); got != want {
+			t.Fatalf("superseded artifact %s changed: sha256 %s, want %s (D-04: preserve byte-for-byte)", name, got, want)
+		}
+	}
+}
+
+func TestV2AdjudicationArtifactsPinned(t *testing.T) {
+	t.Parallel()
+	for name, want := range v2ArtifactDigests {
+		if got := sha256File(t, filepath.Join(dataFixDir, name)); got != want {
+			t.Fatalf("v2 artifact %s changed: sha256 %s, want %s", name, got, want)
+		}
+	}
+}
+
+type v2Identity struct {
+	Address      string `json:"address"`
+	Protocol     string `json:"protocol"`
+	Contract     string `json:"contract"`
+	AssetID      string `json:"asset_id"`
+	PositionType string `json:"position_type"`
+	Ledger       int64  `json:"ledger"`
+}
+
+type v2Row struct {
+	Identity         v2Identity `json:"identity"`
+	Class            string     `json:"class"`
+	FinalBucketShare string     `json:"final_bucket_share"`
+}
+
+type v2Manifest struct {
+	Schema string         `json:"schema"`
+	Status string         `json:"status"`
+	Counts map[string]int `json:"counts"`
+	Rows   []v2Row        `json:"rows"`
+}
+
+func TestV2ManifestGateAndKnownRows(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile(filepath.Join(dataFixDir, "adjudication-v2.manifest.json"))
+	if err != nil {
+		t.Fatalf("read v2 manifest: %v", err)
+	}
+	var m v2Manifest
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatalf("parse v2 manifest: %v", err)
+	}
+	if m.Schema != "v1-01-adjudication/1" {
+		t.Fatalf("unexpected manifest schema %q", m.Schema)
+	}
+	if len(m.Rows) != 58 {
+		t.Fatalf("manifest must cover exactly 58 rows, got %d", len(m.Rows))
+	}
+	seen := map[v2Identity]bool{}
+	for _, r := range m.Rows {
+		if seen[r.Identity] {
+			t.Fatalf("duplicate identity in manifest: %+v", r.Identity)
+		}
+		seen[r.Identity] = true
+		if _, ok := m.Counts[r.Class]; !ok {
+			t.Fatalf("row class %q missing from counts", r.Class)
+		}
+	}
+	sum := 0
+	for _, c := range m.Counts {
+		sum += c
+	}
+	if sum != 58 {
+		t.Fatalf("class counts must sum to 58, got %d (%v)", sum, m.Counts)
+	}
+
+	// The three previously proven rows must classify VALID_RESTORE with
+	// their exact shares (cross-check against issues #101/P0.2).
+	known := map[[2]interface{}]string{
+		{"GA7UQ5XCAELHS5UOSW7UEEJVS36FJ6I47YTKENYJKRTBW7YRKYK2NNL6", int64(62957936)}: "17999621615",
+		{"GACVXJR24H4OTVWSD5QJHPF7AS4OD2KCZI434YSUE2OYEM3UBAEWXYCI", int64(62978223)}: "69998552",
+		{"GCBDC5AVPZEOSO3IAASQZSVRJMHX3UCCZH5O7S53FPZ636LQ5RHEW65H", int64(62971287)}: "174600882",
+	}
+	for _, r := range m.Rows {
+		k := [2]interface{}{r.Identity.Address, r.Identity.Ledger}
+		want, ok := known[k]
+		if !ok {
+			continue
+		}
+		if r.Class != "VALID_RESTORE" || r.FinalBucketShare != want {
+			t.Fatalf("known row %v: class=%s share=%s, want VALID_RESTORE %s",
+				k, r.Class, r.FinalBucketShare, want)
+		}
+		delete(known, k)
+	}
+	if len(known) != 0 {
+		t.Fatalf("known rows missing from manifest: %v", known)
+	}
+
+	// D-03 gate: while any row is UNRESOLVED the gate is failed and no CSV
+	// or repair SQL may exist. Current adjudication: 52 VALID_RESTORE,
+	// 4 GHOST, 2 UNRESOLVED.
+	if m.Counts["UNRESOLVED"] != 2 || m.Counts["VALID_RESTORE"] != 52 || m.Counts["GHOST"] != 4 {
+		t.Fatalf("unexpected class counts: %v", m.Counts)
+	}
+	if m.Status != "FAILED-D03-unresolved" {
+		t.Fatalf("manifest status must record the failed D-03 gate, got %q", m.Status)
+	}
+	if _, err := os.Stat(filepath.Join(dataFixDir, "adjudication-v2.csv")); !os.IsNotExist(err) {
+		t.Fatalf("adjudication-v2.csv must not exist while the D-03 gate is failed")
+	}
+}
+
+func TestV2EvidenceStructure(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile(filepath.Join(dataFixDir, "testdata", "adjudication-v2.evidence.json"))
+	if err != nil {
+		t.Fatalf("read v2 evidence: %v", err)
+	}
+	var e struct {
+		Schema          string `json:"schema"`
+		IntegritySHA256 string `json:"integrity_sha256"`
+		ByteIdentity    struct {
+			Runs      int  `json:"runs"`
+			Identical bool `json:"identical"`
+		} `json:"byte_identity"`
+		Ledgers    map[string]json.RawMessage `json:"ledgers"`
+		Identities []json.RawMessage          `json:"identities"`
+	}
+	if err := json.Unmarshal(b, &e); err != nil {
+		t.Fatalf("parse v2 evidence: %v", err)
+	}
+	if e.Schema != "v1-01-evidence/1" {
+		t.Fatalf("unexpected evidence schema %q", e.Schema)
+	}
+	if len(e.Identities) != 58 {
+		t.Fatalf("evidence must carry 58 identities, got %d", len(e.Identities))
+	}
+	if len(e.Ledgers) != 104 {
+		t.Fatalf("evidence must pin 104 CDP ledgers, got %d", len(e.Ledgers))
+	}
+	if e.ByteIdentity.Runs < 2 || !e.ByteIdentity.Identical {
+		t.Fatalf("evidence requires two byte-identical fetch runs")
+	}
+	if len(e.IntegritySHA256) != 64 {
+		t.Fatalf("evidence must carry an integrity root")
+	}
+}
