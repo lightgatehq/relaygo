@@ -36,6 +36,29 @@ EvictedLedgerKeys. Legs, in precedence order:
       a checkpoint's full bucket list, but proving absence requires the
       entire live+hot-archive bucket set per checkpoint (~40 distinct
       checkpoints for this row set) — not practically available.
+  (4) history-archive hot-archive fingerprint (Route B of sprint
+      D12-OPTIONS.md): for rows silent at L with verified W, passing the
+      leg-(1) arithmetic, but with NO post-L live post-image (legs 1+2
+      unavailable). The Stellar history archive's hot-archive section is
+      read at two checkpoints from raw HotArchiveBucketEntry XDR: C_early,
+      the last checkpoint strictly before L, and C_late, the checkpoint
+      containing L. GHOST requires, at BOTH checkpoints: the Positions entry
+      present as an ARCHIVED entry with lastModifiedLedgerSeq == W (a write
+      or restore after W would reset it — restore semantics chain-verified)
+      and the archived value byte-identical (SHA-256) to the final
+      post-image at W. Archive membership at C_early < L proves eviction
+      E <= C_early < L directly; archived-at-C_late with lastModified == W
+      is bounded no-restore evidence reaching past L (through C_late).
+      Because eviction is proven by membership, a pure TTL extension in
+      (W, L) is MOOT — it could only have delayed eviction, and eviction
+      before L is proven directly. Any other shape (LIVE key, entry ABSENT
+      from the hot archive at a required checkpoint, lastModified != W,
+      value mismatch) is a refusal: UNRESOLVED, never forced.
+      Implementation note: the hot archive carries no TTL entries (zero
+      LedgerEntryData::Ttl across all hot buckets at both checkpoints —
+      empirically verified), so liveUntil is not recoverable from the
+      archive; the two-checkpoint membership proof replaces the
+      liveUntil-fingerprint design sketched in D12-OPTIONS.md.
 
 Blend TTL note (recorded for D-12 review): the pool extends a Positions
 entry's TTL on reads as well as writes (pool/src/storage.rs
@@ -43,6 +66,8 @@ get_persistent_default). A pure TTL extension in (W, L) that never touches
 the entry's value is not visible in ContractData close-meta; leg (1) assumes
 none occurred. Misclassification risk is asymmetric-safe: a wrongly-ghosted
 row stays absent (status quo), a valid class never rests on inferred E.
+Leg (4) rows need no such assumption: eviction before L is proven by
+hot-archive membership, not by TTL arithmetic.
 
 Fail-closed (D-03): duplicate identities, missing endpoints, malformed or
 contradictory digests, contradictory post-images, unexpected row count, or
@@ -176,6 +201,64 @@ def _validate_events(k, row, ledgers):
             raise Fatal(f"{k}: {role} references unknown ledger")
         if not is_hex64(ev.get("value_sha256", "")):
             raise Fatal(f"{k}: {role} missing value digest")
+    ha = row.get("hot_archive")
+    if ha is not None:
+        _validate_hot_archive(k, ha, row["entry_key_sha256"])
+
+
+def _validate_hot_archive(k, ha, key_sha256):
+    """A-01 leg (4) evidence integrity: well-formed checkpoints, pinned
+    digests, content-verified buckets, consistent disposition fields."""
+    obs = ha.get("observations")
+    if not isinstance(obs, list) or not obs:
+        raise Fatal(f"{k}: hot_archive observations missing")
+    prev = -1
+    for o in obs:
+        cp = o.get("checkpoint")
+        if not isinstance(cp, int) or cp <= 0 or cp % 64 != 63:
+            raise Fatal(f"{k}: bad hot-archive checkpoint {cp!r}")
+        if cp <= prev:
+            raise Fatal(f"{k}: hot-archive observations out of order")
+        prev = cp
+        if not is_hex64(o.get("has_sha256", "")):
+            raise Fatal(f"{k}: hot-archive checkpoint {cp} missing HAS digest")
+        if o.get("has_current_ledger") != cp:
+            raise Fatal(f"{k}: hot-archive checkpoint {cp} HAS currentLedger "
+                        "mismatch")
+        buckets = o.get("buckets")
+        if not isinstance(buckets, list) or not buckets:
+            raise Fatal(f"{k}: hot-archive checkpoint {cp} has no buckets")
+        for b in buckets:
+            for field in ("hash", "raw_gz_sha256", "xdr_sha256"):
+                if not is_hex64(b.get(field, "")):
+                    raise Fatal(f"{k}: hot-archive checkpoint {cp} bucket "
+                                f"missing {field}")
+            if b.get("content_hash_verified") is not True:
+                raise Fatal(f"{k}: hot-archive checkpoint {cp} bucket "
+                            f"{b.get('hash', '')[:8]} failed content-hash "
+                            "verification")
+            if b["hash"] != b["xdr_sha256"]:
+                raise Fatal(f"{k}: hot-archive checkpoint {cp} bucket hash "
+                            "!= decompressed-content digest")
+        if not is_hex64(o.get("key_sha256", "")):
+            raise Fatal(f"{k}: hot-archive checkpoint {cp} missing key digest")
+        if o.get("key_sha256") != key_sha256:
+            raise Fatal(f"{k}: hot-archive checkpoint {cp} key digest "
+                        "mismatch")
+        disp = o.get("disposition")
+        if disp not in ("ARCHIVED", "LIVE", "ABSENT"):
+            raise Fatal(f"{k}: hot-archive checkpoint {cp} bad disposition "
+                        f"{disp!r}")
+        if "bucket_share" not in o:
+            raise Fatal(f"{k}: hot-archive checkpoint {cp} missing "
+                        "bucket_share")
+        if disp == "ARCHIVED":
+            if not isinstance(o.get("last_modified"), int):
+                raise Fatal(f"{k}: hot-archive checkpoint {cp} ARCHIVED "
+                            "without last_modified")
+            if not is_hex64(o.get("value_sha256", "")):
+                raise Fatal(f"{k}: hot-archive checkpoint {cp} ARCHIVED "
+                            "without value digest")
 
 
 def classify(row):
@@ -265,6 +348,9 @@ def classify(row):
 
     s = row.get("s_event")
     if s is None:
+        ha = row.get("hot_archive")
+        if ha is not None:
+            return _classify_leg4(row, out, w, W, L, old, ha)
         scan = row.get("scan") or {}
         out["class"] = "UNRESOLVED"
         reason = (
@@ -316,6 +402,84 @@ def classify(row):
         "(storage.rs get_persistent_default): a pure TTL extension in (W, "
         "L) invisible to ContractData meta is assumed absent; risk is "
         "asymmetric-safe (a wrongly-ghosted row stays absent)")
+    return out
+
+
+def _classify_leg4(row, out, w, W, L, old, ha):
+    """A-01 leg (4): history-archive hot-archive fingerprint (Route B).
+
+    Decisive shape: ARCHIVED at C_early (last checkpoint < L, > W) and at
+    C_late (checkpoint containing L), both with lastModified == W and value
+    byte-identical to the final post-image at W. Anything else refuses."""
+    obs = ha["observations"]
+    early = [o for o in obs if W < o["checkpoint"] < L]
+    late = [o for o in obs
+            if o["checkpoint"] >= L and o["checkpoint"] - 63 <= L]
+
+    def refuse(reason):
+        out["class"] = "UNRESOLVED"
+        out["reason"] = reason
+        return out
+
+    if not early:
+        return refuse(
+            "hot-archive evidence has no checkpoint strictly between W and "
+            "L; cannot bound E < L")
+    if not late:
+        return refuse(
+            "hot-archive evidence has no checkpoint containing L; cannot "
+            "bound restore/write state through L")
+    c_early = early[-1]
+    c_late = late[0]
+    for o in (c_early, c_late):
+        cp = o["checkpoint"]
+        disp = o["disposition"]
+        if disp == "LIVE":
+            return refuse(
+                f"hot-archive LIVE key at checkpoint {cp}: the entry left "
+                "the hot archive (restored to live state); outside the "
+                "strict classes, refusing to classify")
+        if disp == "ABSENT":
+            return refuse(
+                f"entry not in the hot archive at checkpoint {cp}: either "
+                "still live there or purged; eviction before L cannot be "
+                "bounded from this evidence, refusing to classify")
+        if o["last_modified"] != W:
+            return refuse(
+                f"archived entry at checkpoint {cp} has "
+                f"lastModifiedLedgerSeq={o['last_modified']} != W={W}: an "
+                "unaccounted write/restore in (W, C]; refusing to classify")
+        if o["value_sha256"] != w["value_sha256"]:
+            return refuse(
+                f"archived value at checkpoint {cp} differs (SHA-256) from "
+                "the final post-image at W: unaccounted intervening value "
+                "write; refusing to classify")
+
+    ce, cl = c_early["checkpoint"], c_late["checkpoint"]
+    out["class"] = "GHOST"
+    out["proof_leg"] = "A01-leg4:hot-archive-fingerprint"
+    out["E_bound"] = ce
+    out["E_how"] = (
+        f"ARCHIVED in the history-archive hot archive at checkpoint {ce} "
+        f"(< L={L}) and at checkpoint {cl} (contains L), both with "
+        f"lastModifiedLedgerSeq == W == {W} and value byte-identical "
+        "(SHA-256) to the final post-image at W: no write or restore in "
+        f"(W, {cl}] ⊇ (W, L]; eviction E <= {ce} < L proven by archive "
+        "membership, so any pure TTL extension in (W, L) is moot")
+    out["S_ledger"] = cl
+    out["S_variant"] = "HOT_ARCHIVE_ARCHIVED"
+    share = c_late.get("bucket_share")
+    if share is not None:
+        out["final_bucket_share"] = str(share)
+        out["share_matches_old"] = str(
+            str(share) == str(old.get("share_amount", ""))).lower()
+    out["reason"] = (
+        "no live post-image at L; strict E < L proven by A-01 leg (4): "
+        "history-archive hot-archive membership at a checkpoint before L "
+        "and archived state (lastModified == W, W-image value) at the "
+        "checkpoint containing L. Chain-pinned: HAS + hot-archive buckets "
+        "SHA-256-pinned in the evidence manifest, two byte-identical fetch "
+        "runs, bucket content hashes verified against their names")
     return out
 
 
@@ -372,7 +536,7 @@ def main():
         return 3
 
     with open(args.out_csv, "w", newline="") as f:
-        w = csv.writer(f)
+        w = csv.writer(f, lineterminator="\n")
         w.writerow(CSV_COLUMNS)
         for d in sorted(decisions, key=lambda d: identity_key(d["identity"])):
             ident = d["identity"]

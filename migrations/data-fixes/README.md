@@ -32,7 +32,7 @@ authority).
 
 | Superseded file | Issue | What it did |
 |---|---|---|
-| `2026-07-retract-evicted-window-rows.sql` | #77 | Deleted 58 valuation rows; 56 of 58 are now chain-adjudicated (52 VALID_RESTORE + 4 GHOST), 2 UNRESOLVED. |
+| `2026-07-retract-evicted-window-rows.sql` | #77 | Deleted 58 valuation rows; all 58 are now chain-adjudicated (52 VALID_RESTORE + 6 GHOST). |
 | `retract-evicted-window-rows.csv` | #77 | Old per-row audit record — evidence to re-check, never authority. |
 | `retract-evicted-window-rows.transcript.txt` | #77 | Run log of the executed DELETE. |
 | `generate-evicted-window-retraction.py` | #77 | Old TTL-heuristic classifier (superseded; kept for history). |
@@ -48,11 +48,20 @@ Pipeline (deterministic; fail-closed):
    never collapsed to `Updated`). Every ledger is fetched **twice**
    (independent network runs) and must be byte-identical (SHA-256 of the
    raw object, batch XDR, and per-ledger close-meta).
-2. `build-evidence-manifest-v2.py` merges the two runs into the evidence
+2. For rows with no post-`L` live post-image (A-01 legs 1+2 unavailable),
+   fetch the Stellar history-archive hot archive with the same scratch bin
+   (`cdp-proof hot-archive <outdir> <ledger> <pool> <wallets>`): the HAS at
+   the last checkpoint before `L` and at the checkpoint containing `L`,
+   plus only the hot-archive bucket files (~13 MB per checkpoint), walked
+   as raw `HotArchiveBucketEntry` XDR (`chain`'s `push_archived` drops
+   lastModified/value, so the fingerprint is read directly). Every artifact
+   is fetched **twice** and must be byte-identical; each bucket's
+   decompressed-content SHA-256 must equal its content-hash filename.
+3. `build-evidence-manifest-v2.py` merges the two runs into the evidence
    manifest (`testdata/adjudication-v2.evidence.json`): per-identity ordered
    events with variants, final values, source coordinates, SHA-256 digests,
    and an `integrity_sha256` root over the payload.
-3. `adjudicate-evicted-window-v2.py` — the operative strict classifier —
+4. `adjudicate-evicted-window-v2.py` — the operative strict classifier —
    emits only `VALID_RESTORE` / `VALID_LIVE` / `GHOST` / `UNRESOLVED`
    (D-02 + amendment A-01; min-TTL and engine silence are not decisive).
    Duplicate identities, missing endpoints, digest/integrity mismatches,
@@ -61,42 +70,56 @@ Pipeline (deterministic; fail-closed):
 
 Tests: `python3 -m unittest test_adjudicate_v2` (boundary fixtures under
 `testdata/`: L=E, E<L<S, L==S, same-ledger restore+update, absent S,
-old-empty-R restore, A-01 proof legs; digest/event-order mutations fail).
+old-empty-R restore, A-01 proof legs incl. the leg-(4) hot-archive ghost
+and its refusal shapes; digest/event-order mutations fail, leg-(4) shape
+mutations refuse to classify).
 Artifact digests are pinned in
 `internal/store/orion/datafix_adjudication_v2_test.go`.
 
-### Adjudication status (2026-07-30)
+### Adjudication status (2026-07-30, Route B complete)
 
-`adjudication-v2.manifest.json` — **status FAILED-D03-unresolved**:
+`adjudication-v2.manifest.json` — **status RESOLVED, 58/58**:
 
 - **52 VALID_RESTORE** — every one a raw `LedgerEntryRestored` post-image of
   the wallet's Positions entry exactly at the row ledger, final same-ledger
   image containing the candidate bucket; all three previously proven rows
   match their exact shares (17,999,621,615 / 69,998,552 / 174,600,882).
-- **4 GHOST** — strict open interval `E < L < S`: verified last write `W`
-  with `L - W > maxEntryTTL (3,110,400)` and the first live post-image after
-  `L` a `LedgerEntryRestored` at `S` whose restored image is byte-identical
-  to the final post-image at `W` (no intervening value write). All four sit
-  at ledger 60,065,049.
-- **2 UNRESOLVED** (`GBVWJ5KB…` and `GCG7DFGU…` at ledger 60,065,049) — no
-  live post-image at `L`, no restore/live post-image found after `L`, so
-  A-01 leg (1) cannot bound intervening writes; RPC corroboration (recorded
-  in the manifest) is consistent with the entries being untouched since `W`
-  and archived, but is not chain-pinned authority and cannot exclude a pure
-  TTL extension in `(W, L)`. Per D-03 no repair artifact is emitted; these
-  two rows need either a D-12-accepted corroboration leg or a bounded
-  `(W, L)` TTL-touch scan before Plan 2 can proceed.
+- **6 GHOST** — four via the strict open interval `E < L < S` (A-01 legs
+  1+2: verified last write `W` with `L - W > maxEntryTTL` and a
+  byte-identical `LedgerEntryRestored` image at `S > L`), and the two
+  formerly UNRESOLVED rows (`GBVWJ5KB…` reserve 3 and `GCG7DFGU…` reserve 0,
+  both at ledger 60,065,049, YieldBlox pool) via **A-01 leg (4)**, the
+  history-archive hot-archive fingerprint (Route B of the sprint's
+  D12-OPTIONS analysis): both entries are `ARCHIVED` in the hot archive at
+  checkpoint 60,065,023 (the last checkpoint strictly before `L`) and at
+  checkpoint 60,065,087 (the checkpoint containing `L`), both with
+  `lastModifiedLedgerSeq == W` (56,902,211 / 56,827,071) and values
+  byte-identical (SHA-256) to the final post-image at `W`. Archive
+  membership at 60,065,023 proves `E <= 60,065,023 < L` directly; the
+  archived state at 60,065,087 is bounded no-restore evidence reaching past
+  `L`. Any pure TTL extension in `(W, L)` is moot — it could only have
+  delayed the eviction that archive membership proves. Archived share
+  amounts match the old CSV exactly (834,362,243,837 / 9,997,678).
 
-No `adjudication-v2.csv` exists while the D-03 gate is failed; the manifest
+`adjudication-v2.csv` now exists (the D-03 gate is green); the manifest
 carries the full per-row record. Evidence: 104 CDP ledgers, two independent
-fetch runs, byte-identical; per-ledger coordinates and digests in
+fetch runs, byte-identical, plus the history-archive artifacts (2 HAS files
++ 12 hot-archive bucket files per checkpoint, each fetched twice,
+byte-identical, bucket content hashes verified against their filenames);
+per-ledger coordinates and digests in
 `testdata/adjudication-v2.evidence.json`.
 
-A-01 proof legs used: (1) protocol-forced + (2) restore-implied window.
-Leg (3) bucket-list snapshot absence was **dropped**: relay.rs
-`ArchiveSource.snapshot` reads a checkpoint's *entire* live + hot-archive
-bucket list, and this row set spans ~40 distinct checkpoints — not
-practically available.
+A-01 proof legs used: (1) protocol-forced + (2) restore-implied window +
+(4) history-archive hot-archive fingerprint. Leg (3) bucket-list snapshot
+absence was **dropped**: relay.rs `ArchiveSource.snapshot` reads a
+checkpoint's *entire* live + hot-archive bucket list, and this row set
+spans ~40 distinct checkpoints — not practically available. Leg (4)
+implementation note: the hot archive carries **no TTL entries** (zero
+`LedgerEntryData::Ttl` across all hot buckets at both checkpoints,
+empirically verified), so `liveUntil` is not recoverable from the archive;
+the two-checkpoint membership proof replaces the liveUntil-fingerprint
+variant sketched in the Route B analysis and needs no TTL arithmetic at
+all.
 
 Both old scripts run in a single transaction with an exact row-count guard:
 any count mismatch raises, which aborts the transaction (the trailing

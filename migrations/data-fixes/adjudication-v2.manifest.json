@@ -1,6 +1,6 @@
 {
   "schema": "v1-01-adjudication/1",
-  "status": "FAILED-D03-unresolved",
+  "status": "RESOLVED",
   "evidence_schema": "v1-01-evidence/1",
   "source": {
     "base_url": "https://aws-public-blockchain.s3.amazonaws.com/v1.1/stellar/ledgers/pubnet",
@@ -994,8 +994,7 @@
   },
   "counts": {
     "VALID_RESTORE": 52,
-    "GHOST": 4,
-    "UNRESOLVED": 2
+    "GHOST": 6
   },
   "rows": [
     {
@@ -1728,19 +1727,19 @@
         "ledger": 60065049
       },
       "reserve_index": 3,
-      "class": "UNRESOLVED",
-      "proof_leg": "",
+      "class": "GHOST",
+      "proof_leg": "A01-leg4:hot-archive-fingerprint",
       "event_variants_at_L": "",
-      "E_bound": "",
-      "E_how": "",
-      "S_ledger": "",
-      "S_variant": "",
-      "final_bucket_share": "",
+      "E_bound": 60065023,
+      "E_how": "ARCHIVED in the history-archive hot archive at checkpoint 60065023 (< L=60065049) and at checkpoint 60065087 (contains L), both with lastModifiedLedgerSeq == W == 56902211 and value byte-identical (SHA-256) to the final post-image at W: no write or restore in (W, 60065087] \u2287 (W, L]; eviction E <= 60065023 < L proven by archive membership, so any pure TTL extension in (W, L) is moot",
+      "S_ledger": 60065087,
+      "S_variant": "HOT_ARCHIVE_ARCHIVED",
+      "final_bucket_share": "834362243837",
       "old_share_amount": "834362243837",
-      "share_matches_old": "",
+      "share_matches_old": "true",
       "W_ledger": 56902211,
       "W_verified": "true",
-      "reason": "no live post-image at L and no restore/live post-image found within the documented scan bound (start=None, cap=None); cannot bound intervening writes in (W, L), so leg (1) is unusable for this row. Non-authoritative corroboration recorded for D-12 review: entry returned with lastModifiedLedgerSeq=56902211 (== W), liveUntilLedgerSeq=0, latestLedger=63724588; no ContractData write and no restore since W (restore resets lastModified \u2014 chain-verified). liveUntil=0 reads as archived-now, but gateway.fm field population is unverifiable; a pure TTL extension in (W, L) \u2014 Blend extends Positions TTL on reads (pool/src/storage.rs get_persistent_default) and extensions do not touch lastModified \u2014 cannot be excluded without scanning (W, L)."
+      "reason": "no live post-image at L; strict E < L proven by A-01 leg (4): history-archive hot-archive membership at a checkpoint before L and archived state (lastModified == W, W-image value) at the checkpoint containing L. Chain-pinned: HAS + hot-archive buckets SHA-256-pinned in the evidence manifest, two byte-identical fetch runs, bucket content hashes verified against their names"
     },
     {
       "identity": {
@@ -1872,19 +1871,19 @@
         "ledger": 60065049
       },
       "reserve_index": 0,
-      "class": "UNRESOLVED",
-      "proof_leg": "",
+      "class": "GHOST",
+      "proof_leg": "A01-leg4:hot-archive-fingerprint",
       "event_variants_at_L": "",
-      "E_bound": "",
-      "E_how": "",
-      "S_ledger": "",
-      "S_variant": "",
-      "final_bucket_share": "",
+      "E_bound": 60065023,
+      "E_how": "ARCHIVED in the history-archive hot archive at checkpoint 60065023 (< L=60065049) and at checkpoint 60065087 (contains L), both with lastModifiedLedgerSeq == W == 56827071 and value byte-identical (SHA-256) to the final post-image at W: no write or restore in (W, 60065087] \u2287 (W, L]; eviction E <= 60065023 < L proven by archive membership, so any pure TTL extension in (W, L) is moot",
+      "S_ledger": 60065087,
+      "S_variant": "HOT_ARCHIVE_ARCHIVED",
+      "final_bucket_share": "9997678",
       "old_share_amount": "9997678",
-      "share_matches_old": "",
+      "share_matches_old": "true",
       "W_ledger": 56827071,
       "W_verified": "true",
-      "reason": "no live post-image at L and no restore/live post-image found within the documented scan bound (start=None, cap=None); cannot bound intervening writes in (W, L), so leg (1) is unusable for this row. Non-authoritative corroboration recorded for D-12 review: entry returned with lastModifiedLedgerSeq=56827071 (== W), liveUntilLedgerSeq=0, latestLedger=63724588; same as above."
+      "reason": "no live post-image at L; strict E < L proven by A-01 leg (4): history-archive hot-archive membership at a checkpoint before L and archived state (lastModified == W, W-image value) at the checkpoint containing L. Chain-pinned: HAS + hot-archive buckets SHA-256-pinned in the evidence manifest, two byte-identical fetch runs, bucket content hashes verified against their names"
     },
     {
       "identity": {

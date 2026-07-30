@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -20,8 +21,10 @@ import (
 //     (migrations/data-fixes/test_adjudicate_v2.py) covers the boundary
 //     semantics.
 //
-// The manifest's D-03 gate status is asserted explicitly: while any row is
-// UNRESOLVED there must be no adjudication-v2.csv and no repair SQL.
+// The manifest's D-03 gate status is asserted explicitly: with all 58 rows
+// resolved (Route B / A-01 leg 4 history-archive hot-archive fingerprint
+// closed the final 2) the manifest must be RESOLVED and the adjudication CSV
+// must exist.
 
 // oldArtifactDigests pins the superseded artifacts byte-for-byte (D-04).
 var oldArtifactDigests = map[string]string{
@@ -34,8 +37,9 @@ var oldArtifactDigests = map[string]string{
 
 // v2ArtifactDigests pins the v2 adjudication outputs.
 var v2ArtifactDigests = map[string]string{
-	"adjudication-v2.manifest.json":          "a461f058920a4b49b8e6bbedb4c45408eb8eeb92b56f4a42a324de5040c36a56",
-	"testdata/adjudication-v2.evidence.json": "93f7c1c5f01dc95a10a4ce80093af5d945f8763a328a3e888f60dde16d523afa",
+	"adjudication-v2.manifest.json":          "035715feffa8cd77d780e4d1c2228674541a1cf0378ffce64de489d7f02aac5b",
+	"adjudication-v2.csv":                    "23aa1c187262cee51868482ba945ce516c01a4f733aef5ed8b37b560cb2cbbf1",
+	"testdata/adjudication-v2.evidence.json": "b7164608898baa325f59223358554d896f6a3127d7f5109a282abd162154b0a9",
 }
 
 func sha256File(t *testing.T, path string) string {
@@ -145,17 +149,43 @@ func TestV2ManifestGateAndKnownRows(t *testing.T) {
 		t.Fatalf("known rows missing from manifest: %v", known)
 	}
 
-	// D-03 gate: while any row is UNRESOLVED the gate is failed and no CSV
-	// or repair SQL may exist. Current adjudication: 52 VALID_RESTORE,
-	// 4 GHOST, 2 UNRESOLVED.
-	if m.Counts["UNRESOLVED"] != 2 || m.Counts["VALID_RESTORE"] != 52 || m.Counts["GHOST"] != 4 {
+	// The two rows that were UNRESOLVED until the Route B history-archive
+	// proof (A-01 leg 4) must classify GHOST.
+	leg4 := map[string]bool{
+		"GBVWJ5KBWJCFUCIKGIXBRXQURRNZVRSMDGTTRCO7GUUXIHUMFT5KLNWZ": false,
+		"GCG7DFGUFGDOPG74T77MS5SVWKVCQFKDX6KP4HN2QWHMJYBSUWBFBYOV": false,
+	}
+	for _, r := range m.Rows {
+		if _, ok := leg4[r.Identity.Address]; !ok {
+			continue
+		}
+		if r.Class != "GHOST" {
+			t.Fatalf("leg-4 row %s: class=%s, want GHOST", r.Identity.Address, r.Class)
+		}
+		leg4[r.Identity.Address] = true
+	}
+	for addr, seen := range leg4 {
+		if !seen {
+			t.Fatalf("leg-4 row %s missing from manifest", addr)
+		}
+	}
+
+	// D-03 gate: with all 58 rows resolved (Route B / A-01 leg 4 closed the
+	// final 2 via the history-archive hot-archive fingerprint) the gate is
+	// green and the adjudication CSV exists. Current adjudication:
+	// 52 VALID_RESTORE, 6 GHOST, 0 UNRESOLVED.
+	if m.Counts["UNRESOLVED"] != 0 || m.Counts["VALID_RESTORE"] != 52 || m.Counts["GHOST"] != 6 {
 		t.Fatalf("unexpected class counts: %v", m.Counts)
 	}
-	if m.Status != "FAILED-D03-unresolved" {
-		t.Fatalf("manifest status must record the failed D-03 gate, got %q", m.Status)
+	if m.Status != "RESOLVED" {
+		t.Fatalf("manifest status must be RESOLVED with the D-03 gate green, got %q", m.Status)
 	}
-	if _, err := os.Stat(filepath.Join(dataFixDir, "adjudication-v2.csv")); !os.IsNotExist(err) {
-		t.Fatalf("adjudication-v2.csv must not exist while the D-03 gate is failed")
+	csvBytes, err := os.ReadFile(filepath.Join(dataFixDir, "adjudication-v2.csv"))
+	if err != nil {
+		t.Fatalf("adjudication-v2.csv must exist with the D-03 gate green: %v", err)
+	}
+	if got := len(strings.Split(strings.TrimRight(string(csvBytes), "\n"), "\n")); got != 59 {
+		t.Fatalf("adjudication-v2.csv must carry a header + 58 rows, got %d lines", got)
 	}
 }
 

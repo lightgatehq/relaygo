@@ -16,8 +16,14 @@ Boundary coverage (packet P1.1 / sprint 01-PLAN Task 1):
   old-empty-R restore (old CSV had no restore_R; chain shows restore at L),
   A-01 leg fixtures: legs (1)+(2) via ghost_strict_interval; leg (3) is
   dropped (bucket snapshots not practically available — see classifier
-  docstring), so it has no fixture.
-Mutation tests: mutating a source digest or the event order is fatal (D-03).
+  docstring), so it has no fixture; leg (4) history-archive hot-archive
+  fingerprint via hot_archive_ghost (untouched-since-W ghost),
+  hot_archive_live_at_early (entry not yet archived at the pre-L
+  checkpoint — refusal), hot_archive_absent (entry missing from the hot
+  archive — refusal).
+Mutation tests: mutating a source digest or the event order is fatal (D-03);
+leg-(4) shape mutations (LIVE key, lastModified != W, value mismatch,
+early checkpoint not before L) refuse to classify.
 """
 
 import importlib.util
@@ -102,6 +108,25 @@ def ev(order, variant, vsha, share="777"):
             "key_sha256": KEY, "value_sha256": vsha, "bucket_share": share}
 
 
+def hot_obs(cp, disposition, last_modified=None, vsha=None, share="777"):
+    """One hot-archive checkpoint observation (A-01 leg 4 evidence)."""
+    return {"checkpoint": cp, "has_url": "fixture", "has_sha256": digest(cp),
+            "has_current_ledger": cp,
+            "buckets": [{"hash": digest(cp + 1), "url": "fixture",
+                         "raw_gz_sha256": digest(cp + 2), "raw_gz_bytes": 100,
+                         "xdr_sha256": digest(cp + 1),
+                         "content_hash_verified": True}],
+            "disposition": disposition, "last_modified": last_modified,
+            "live_until": None, "value_sha256": vsha, "key_sha256": KEY,
+            "bucket_share": share}
+
+
+def with_hot_archive(row, observations):
+    row["hot_archive"] = {"archive_base_url": "fixture",
+                          "observations": observations}
+    return row
+
+
 def fixtures():
     L = 5_000_000
     W = 1_000
@@ -167,6 +192,35 @@ def fixtures():
                                  "value_sha256": V_R2},
                                 restore_R=S)]
     f["intervening_write"] = (e, 3, {"UNRESOLVED": 1})
+
+    # A-01 leg (4): ARCHIVED at the last checkpoint before L (4,999,999) and
+    # at the checkpoint containing L (5,000,063), both lastModified == W with
+    # the W-image value -> untouched since W, E <= 4,999,999 < L -> GHOST.
+    e = base_evidence()
+    e["identities"] = [with_hot_archive(
+        identity(L, W, [], w_evt, None, restore_R=None),
+        [hot_obs(4_999_999, "ARCHIVED", W, V_W),
+         hot_obs(5_000_063, "ARCHIVED", W, V_W)])]
+    f["hot_archive_ghost"] = (e, 0, {"GHOST": 1})
+
+    # Leg (4) refusal: not yet archived at the pre-L checkpoint (an
+    # extension or late eviction leaves the entry live at 4,999,999);
+    # archived only at the checkpoint containing L cannot bound E < L.
+    e = base_evidence()
+    e["identities"] = [with_hot_archive(
+        identity(L, W, [], w_evt, None, restore_R=None),
+        [hot_obs(4_999_999, "ABSENT"),
+         hot_obs(5_000_063, "ARCHIVED", W, V_W)])]
+    f["hot_archive_live_at_early"] = (e, 3, {"UNRESOLVED": 1})
+
+    # Leg (4) refusal: entry missing from the hot archive at both
+    # checkpoints (purged or never evicted) — never force a classification.
+    e = base_evidence()
+    e["identities"] = [with_hot_archive(
+        identity(L, W, [], w_evt, None, restore_R=None),
+        [hot_obs(4_999_999, "ABSENT"),
+         hot_obs(5_000_063, "ABSENT")])]
+    f["hot_archive_absent"] = (e, 3, {"UNRESOLVED": 1})
     for e, _, _ in f.values():
         e["integrity_sha256"] = evidence_integrity(e)
     return f
@@ -261,6 +315,36 @@ class TestBoundaries(unittest.TestCase):
         rc, counts, _ = run_classifier(e, expect_count=1)
         self.assertEqual(rc, 3)
         self.assertEqual(counts, {"UNRESOLVED": 1})
+
+    def _leg4_mutation(self, mutate):
+        e, _, _ = fixtures()["hot_archive_ghost"]
+        obs = e["identities"][0]["hot_archive"]["observations"]
+        mutate(obs)
+        e["integrity_sha256"] = evidence_integrity(e)
+        rc, counts, _ = run_classifier(e, expect_count=1)
+        self.assertEqual(rc, 3)
+        self.assertEqual(counts, {"UNRESOLVED": 1})
+
+    def test_leg4_live_key_refuses(self):
+        self._leg4_mutation(lambda obs: obs[1].update(
+            disposition="LIVE", last_modified=None, value_sha256=None))
+
+    def test_leg4_last_modified_mismatch_refuses(self):
+        self._leg4_mutation(lambda obs: obs[0].update(last_modified=4242))
+
+    def test_leg4_value_mismatch_refuses(self):
+        self._leg4_mutation(lambda obs: obs[1].update(value_sha256=V_R2))
+
+    def test_leg4_no_checkpoint_before_L_refuses(self):
+        self._leg4_mutation(lambda obs: obs.pop(0))
+
+    def test_leg4_unverified_bucket_fatal(self):
+        e, _, _ = fixtures()["hot_archive_ghost"]
+        e["identities"][0]["hot_archive"]["observations"][0]["buckets"][0][
+            "content_hash_verified"] = False
+        e["integrity_sha256"] = evidence_integrity(e)
+        rc, _, _ = run_classifier(e, expect_count=1)
+        self.assertEqual(rc, 2)
 
 
 if __name__ == "__main__":

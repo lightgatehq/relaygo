@@ -20,7 +20,18 @@ position_type, ledger L) it records:
     in the fetched evidence set (LedgerEntryRestored image digest enables
     the no-intervening-value-write bound of A-01 leg 1+2);
   - corroboration: non-authoritative hints (e.g. RPC point checks) recorded
-    for D-12 review — never used by the classifier.
+    for D-12 review — never used by the classifier;
+  - hot_archive (A-01 leg 4, optional): for identities with no post-L live
+    post-image, the history-archive hot-archive fingerprint — per checkpoint,
+    the wallet's Positions disposition (ARCHIVED/LIVE/ABSENT) read from raw
+    `HotArchiveBucketEntry` XDR (relay.rs chain::bucket::push_archived drops
+    lastModified/value, so this is read directly), with every fetched
+    artifact (HAS + each hot-archive bucket) URL- and SHA-256-pinned. NOTE:
+    the hot archive carries NO TTL entries (verified empirically: zero
+    LedgerEntryData::Ttl across all hot buckets), so liveUntil is not
+    recoverable there; the proof uses archive membership at a checkpoint
+    strictly before L plus archived-at the checkpoint covering L instead
+    (see the classifier docstring, leg 4).
 
 The reserve map (asset_id -> reserve index per pool) is anchored by the
 chain-pinned ResList CREATED events (index 0 = XLM on both pools, identical
@@ -30,11 +41,17 @@ and derived for indices >= 1 by share-consistency across all rows live at L
 three proven rows). A full scan of the ResList append history was not run
 (cost); the derivation is recorded here for D-12 review.
 
+Hot-archive inputs are produced by `cdp-proof hot-archive` (two independent
+fresh fetch runs per checkpoint; the builder requires identical artifact
+digests and findings across runs, same discipline as the CDP ledger runs).
+
 Usage:
   build-evidence-manifest-v2.py --rows retract-evicted-window-rows.csv \
       --run1 DIR [--run1 DIR ...] --run2 DIR [--run2 DIR ...] \
       --reslist JSON [--reslist JSON ...] \
-      --corroboration rpc-corroboration.json --out evidence.json
+      --corroboration rpc-corroboration.json \
+      [--hot-archive-run1 JSON ...] [--hot-archive-run2 JSON ...] \
+      --out evidence.json
 """
 import argparse
 import csv
@@ -120,6 +137,51 @@ def with_bucket_share(ev, ptype, rindex):
     return out
 
 
+def load_hot_archive(paths):
+    """Load cdp-proof hot-archive outputs keyed by checkpoint."""
+    out = {}
+    for p in paths:
+        with open(p) as f:
+            doc = json.load(f)
+        cp = doc["checkpoint"]
+        if cp in out:
+            raise SystemExit(f"FATAL: duplicate hot-archive checkpoint {cp}")
+        out[cp] = doc
+    return out
+
+
+FINDING_FIELDS = ("disposition", "last_modified", "live_until",
+                  "value_sha256", "key_sha256", "ttl_key_hash")
+
+
+def check_hot_archive_runs(run1, run2):
+    """Byte-identity across the two independent hot-archive fetch runs."""
+    if set(run1) != set(run2):
+        raise SystemExit(f"FATAL: hot-archive checkpoint set mismatch "
+                         f"run1={sorted(run1)} run2={sorted(run2)}")
+    for cp in run1:
+        a, b = run1[cp], run2[cp]
+        if a["has_sha256"] != b["has_sha256"]:
+            raise SystemExit(f"FATAL: hot-archive HAS digest mismatch at "
+                             f"checkpoint {cp}")
+        da = [x["raw_gz_sha256"] for x in a["hot_buckets"]]
+        db = [x["raw_gz_sha256"] for x in b["hot_buckets"]]
+        if da != db:
+            raise SystemExit(f"FATAL: hot-archive bucket digests mismatch "
+                             f"at checkpoint {cp}")
+        fa = {f["wallet"]: f for f in a["findings"]}
+        fb = {f["wallet"]: f for f in b["findings"]}
+        if set(fa) != set(fb):
+            raise SystemExit(f"FATAL: hot-archive wallet set mismatch at "
+                             f"checkpoint {cp}")
+        for w in fa:
+            for field in FINDING_FIELDS:
+                if fa[w].get(field) != fb[w].get(field):
+                    raise SystemExit(
+                        f"FATAL: hot-archive finding mismatch for {w[:8]} "
+                        f"field {field} at checkpoint {cp}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--rows", required=True)
@@ -127,6 +189,8 @@ def main():
     ap.add_argument("--run2", action="append", required=True)
     ap.add_argument("--reslist", action="append", default=[])
     ap.add_argument("--corroboration", default=None)
+    ap.add_argument("--hot-archive-run1", action="append", default=[])
+    ap.add_argument("--hot-archive-run2", action="append", default=[])
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
@@ -176,6 +240,13 @@ def main():
     if args.corroboration:
         with open(args.corroboration) as f:
             corroboration = json.load(f)
+
+    hot_archive = None
+    if args.hot_archive_run1 or args.hot_archive_run2:
+        ha_run1 = load_hot_archive(args.hot_archive_run1)
+        ha_run2 = load_hot_archive(args.hot_archive_run2)
+        check_hot_archive_runs(ha_run1, ha_run2)
+        hot_archive = ha_run1
 
     identities = []
     for r in rows:
@@ -237,6 +308,43 @@ def main():
             for chk in corroboration.get("checks", []):
                 if chk.get("address") == address and chk.get("contract") == contract:
                     entry["corroboration"] = chk
+        if hot_archive:
+            observations = []
+            for cp in sorted(hot_archive):
+                doc = hot_archive[cp]
+                if doc["pool"] != contract:
+                    continue
+                hit = next((f for f in doc["findings"]
+                            if f["wallet"] == address), None)
+                if hit is None:
+                    continue
+                observations.append({
+                    "checkpoint": cp,
+                    "has_url": doc["has_url"],
+                    "has_sha256": doc["has_sha256"],
+                    "has_current_ledger": doc["has_current_ledger"],
+                    "buckets": [{
+                        "hash": b["hash"], "url": b["url"],
+                        "raw_gz_bytes": b["raw_gz_bytes"],
+                        "raw_gz_sha256": b["raw_gz_sha256"],
+                        "xdr_sha256": b["xdr_sha256"],
+                        "content_hash_verified": b["content_hash_verified"],
+                    } for b in doc["hot_buckets"]],
+                    "disposition": hit["disposition"],
+                    "last_modified": hit["last_modified"],
+                    "live_until": hit["live_until"],
+                    "value_sha256": hit["value_sha256"],
+                    "key_sha256": hit["key_sha256"],
+                    "bucket_share": hit.get(PTYPE_MAP[ptype], {}).get(
+                        str(rindex)),
+                })
+            if observations:
+                entry["hot_archive"] = {
+                    "archive_base_url": hot_archive[observations[0]
+                                                  ["checkpoint"]]
+                    ["archive_base_url"],
+                    "observations": observations,
+                }
         identities.append(entry)
 
     manifest = {
