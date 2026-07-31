@@ -60,13 +60,14 @@ func withChangeOnlyFloor(sql string, floor int64) string {
 // ascending, output order within a ledger), which the window functions and
 // last-wins dedupe below rely on.
 type vectorRows struct {
-	activities [][]any
-	positions  [][]any
-	reserves   [][]any
-	emissions  [][]any
-	backstops  [][]any
-	summaries  [][]any
-	quarantine [][]any
+	activities    [][]any
+	positions     [][]any
+	reserves      [][]any
+	emissions     [][]any
+	userEmissions [][]any
+	backstops     [][]any
+	summaries     [][]any
+	quarantine    [][]any
 }
 
 func (v *vectorRows) collectLedger(lp LedgerPersist) {
@@ -136,7 +137,18 @@ func (v *vectorRows) collectLedger(lp LedgerPersist) {
 				expiration = &t
 			}
 			v.emissions = append(v.emissions, []any{
-				closeTime, protocol, e.ContractID, e.AssetID, e.Side, e.EPSRaw, expiration, e.APY, mapJSONAny(meta), e.LedgerSeq,
+				closeTime, protocol, e.ContractID, e.AssetID, e.Side, e.EPSRaw, expiration, e.APY,
+				e.IndexRaw, e.LastTimeRaw, mapJSONAny(meta), e.LedgerSeq,
+			})
+		}
+		for _, u := range write.Output.UserEmissions {
+			meta := map[string]any{}
+			for k, val := range u.Metadata {
+				meta[k] = val
+			}
+			v.userEmissions = append(v.userEmissions, []any{
+				closeTime, u.Address, protocol, u.ContractID, u.ReserveTokenID, u.AssetID, u.Side,
+				u.IndexRaw, u.AccruedRaw, mapJSONAny(meta), u.LedgerSeq,
 			})
 		}
 		for _, b := range write.Output.Backstops {
@@ -429,9 +441,10 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows, changeOnly
 	if err := stageAndInsert(ctx, tx, "_stage_emissions", `
 		CREATE TEMP TABLE _stage_emissions (
 			observed_at TIMESTAMPTZ, protocol TEXT, contract TEXT, asset_id TEXT, side TEXT,
-			eps TEXT, expiration TIMESTAMPTZ, emission_apy TEXT, metadata TEXT, ledger BIGINT, ord BIGINT
+			eps TEXT, expiration TIMESTAMPTZ, emission_apy TEXT, emission_index TEXT,
+			emission_last_time TEXT, metadata TEXT, ledger BIGINT, ord BIGINT
 		) ON COMMIT DROP`,
-		[]string{"observed_at", "protocol", "contract", "asset_id", "side", "eps", "expiration", "emission_apy", "metadata", "ledger", "ord"},
+		[]string{"observed_at", "protocol", "contract", "asset_id", "side", "eps", "expiration", "emission_apy", "emission_index", "emission_last_time", "metadata", "ledger", "ord"},
 		withOrd(v.emissions), withChangeOnlyFloor(`
 		WITH deduped AS (
 			SELECT DISTINCT ON (protocol, contract, asset_id, side, ledger) *
@@ -441,21 +454,27 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows, changeOnly
 			SELECT s.observed_at, s.protocol, s.contract, s.asset_id, s.side, s.ledger, s.metadata, s.expiration,
 			       NULLIF(s.eps,'')::numeric AS eps,
 			       NULLIF(s.emission_apy,'')::numeric AS emission_apy,
+			       NULLIF(s.emission_index,'')::numeric AS emission_index,
+			       NULLIF(s.emission_last_time,'')::bigint AS emission_last_time,
 			       ROW_NUMBER() OVER w AS rn,
 			       LAG(NULLIF(s.eps,'')::numeric) OVER w AS l_eps,
 			       LAG(s.expiration) OVER w AS l_exp,
 			       LAG(NULLIF(s.emission_apy,'')::numeric) OVER w AS l_apy,
+			       LAG(NULLIF(s.emission_index,'')::numeric) OVER w AS l_idx,
+			       LAG(NULLIF(s.emission_last_time,'')::bigint) OVER w AS l_lt,
 			       LAG(TRUE) OVER w AS l_present
 			FROM deduped s
 			WINDOW w AS (PARTITION BY s.protocol, s.contract, s.asset_id, s.side ORDER BY s.ledger)
 		)
 		INSERT INTO blend_reserve_emission_snapshots (
-			observed_at, protocol, contract, asset_id, side, eps, expiration, emission_apy, metadata, ledger
+			observed_at, protocol, contract, asset_id, side, eps, expiration, emission_apy,
+			emission_index, emission_last_time, metadata, ledger
 		)
-		SELECT c.observed_at, c.protocol, c.contract, c.asset_id, c.side, c.eps, c.expiration, c.emission_apy, c.metadata::jsonb, c.ledger
+		SELECT c.observed_at, c.protocol, c.contract, c.asset_id, c.side, c.eps, c.expiration, c.emission_apy,
+		       c.emission_index, c.emission_last_time, c.metadata::jsonb, c.ledger
 		FROM staged c
 		LEFT JOIN LATERAL (
-			SELECT t.eps, t.expiration, t.emission_apy, TRUE AS found
+			SELECT t.eps, t.expiration, t.emission_apy, t.emission_index, t.emission_last_time, TRUE AS found
 			FROM blend_reserve_emission_snapshots t
 			WHERE t.protocol = c.protocol AND t.contract = c.contract AND t.asset_id = c.asset_id
 			  AND t.side = c.side AND t.ledger < c.ledger AND t.ledger >= __CHANGE_ONLY_FLOOR__
@@ -465,13 +484,72 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows, changeOnly
 		WHERE NOT ((CASE WHEN c.rn = 1 THEN COALESCE(prev.found, FALSE) ELSE TRUE END)
 			AND (CASE WHEN c.rn = 1 THEN prev.eps ELSE c.l_eps END) IS NOT DISTINCT FROM c.eps
 			AND (CASE WHEN c.rn = 1 THEN prev.expiration ELSE c.l_exp END) IS NOT DISTINCT FROM c.expiration
-			AND (CASE WHEN c.rn = 1 THEN prev.emission_apy ELSE c.l_apy END) IS NOT DISTINCT FROM c.emission_apy)
+			AND (CASE WHEN c.rn = 1 THEN prev.emission_apy ELSE c.l_apy END) IS NOT DISTINCT FROM c.emission_apy
+			AND (CASE WHEN c.rn = 1 THEN prev.emission_index ELSE c.l_idx END) IS NOT DISTINCT FROM c.emission_index
+			AND (CASE WHEN c.rn = 1 THEN prev.emission_last_time ELSE c.l_lt END) IS NOT DISTINCT FROM c.emission_last_time)
 		ON CONFLICT (protocol, contract, asset_id, side, ledger) DO UPDATE SET
-			observed_at  = EXCLUDED.observed_at,
-			eps          = EXCLUDED.eps,
-			expiration   = EXCLUDED.expiration,
-			emission_apy = EXCLUDED.emission_apy,
-			metadata     = EXCLUDED.metadata`, changeOnlyFloor)); err != nil {
+			observed_at        = EXCLUDED.observed_at,
+			eps                = EXCLUDED.eps,
+			expiration         = EXCLUDED.expiration,
+			emission_apy       = EXCLUDED.emission_apy,
+			emission_index     = EXCLUDED.emission_index,
+			emission_last_time = EXCLUDED.emission_last_time,
+			metadata           = EXCLUDED.metadata`, changeOnlyFloor)); err != nil {
+		return err
+	}
+
+	// blend_user_emission_snapshots.
+	if err := stageAndInsert(ctx, tx, "_stage_user_emissions", `
+		CREATE TEMP TABLE _stage_user_emissions (
+			observed_at TIMESTAMPTZ, address TEXT, protocol TEXT, contract TEXT, reserve_token_id INT,
+			asset_id TEXT, side TEXT, emission_index TEXT, accrued TEXT, metadata TEXT, ledger BIGINT, ord BIGINT
+		) ON COMMIT DROP`,
+		[]string{"observed_at", "address", "protocol", "contract", "reserve_token_id", "asset_id", "side", "emission_index", "accrued", "metadata", "ledger", "ord"},
+		withOrd(v.userEmissions), withChangeOnlyFloor(`
+		WITH deduped AS (
+			SELECT DISTINCT ON (address, protocol, contract, reserve_token_id, ledger) *
+			FROM _stage_user_emissions
+			ORDER BY address, protocol, contract, reserve_token_id, ledger, ord DESC
+		), staged AS (
+			SELECT s.observed_at, s.address, s.protocol, s.contract, s.reserve_token_id, s.side, s.ledger, s.metadata,
+			       NULLIF(s.asset_id,'') AS asset_id,
+			       NULLIF(s.emission_index,'')::numeric AS emission_index,
+			       NULLIF(s.accrued,'')::numeric AS accrued,
+			       ROW_NUMBER() OVER w AS rn,
+			       LAG(NULLIF(s.asset_id,'')) OVER w AS l_asset,
+			       LAG(s.side) OVER w AS l_side,
+			       LAG(NULLIF(s.emission_index,'')::numeric) OVER w AS l_idx,
+			       LAG(NULLIF(s.accrued,'')::numeric) OVER w AS l_acc
+			FROM deduped s
+			WINDOW w AS (PARTITION BY s.address, s.protocol, s.contract, s.reserve_token_id ORDER BY s.ledger)
+		)
+		INSERT INTO blend_user_emission_snapshots (
+			observed_at, address, protocol, contract, reserve_token_id, asset_id, side,
+			emission_index, accrued, metadata, ledger
+		)
+		SELECT c.observed_at, c.address, c.protocol, c.contract, c.reserve_token_id, c.asset_id, c.side,
+		       c.emission_index, c.accrued, c.metadata::jsonb, c.ledger
+		FROM staged c
+		LEFT JOIN LATERAL (
+			SELECT t.asset_id, t.side, t.emission_index, t.accrued, TRUE AS found
+			FROM blend_user_emission_snapshots t
+			WHERE t.address = c.address AND t.protocol = c.protocol AND t.contract = c.contract
+			  AND t.reserve_token_id = c.reserve_token_id AND t.ledger < c.ledger AND t.ledger >= __CHANGE_ONLY_FLOOR__
+			ORDER BY t.ledger DESC
+			LIMIT 1
+		) prev ON c.rn = 1
+		WHERE NOT ((CASE WHEN c.rn = 1 THEN COALESCE(prev.found, FALSE) ELSE TRUE END)
+			AND (CASE WHEN c.rn = 1 THEN prev.asset_id ELSE c.l_asset END) IS NOT DISTINCT FROM c.asset_id
+			AND (CASE WHEN c.rn = 1 THEN prev.side ELSE c.l_side END) IS NOT DISTINCT FROM c.side
+			AND (CASE WHEN c.rn = 1 THEN prev.emission_index ELSE c.l_idx END) IS NOT DISTINCT FROM c.emission_index
+			AND (CASE WHEN c.rn = 1 THEN prev.accrued ELSE c.l_acc END) IS NOT DISTINCT FROM c.accrued)
+		ON CONFLICT (address, protocol, contract, reserve_token_id, ledger) DO UPDATE SET
+			observed_at    = EXCLUDED.observed_at,
+			asset_id       = EXCLUDED.asset_id,
+			side           = EXCLUDED.side,
+			emission_index = EXCLUDED.emission_index,
+			accrued        = EXCLUDED.accrued,
+			metadata       = EXCLUDED.metadata`, changeOnlyFloor)); err != nil {
 		return err
 	}
 

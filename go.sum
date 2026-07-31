@@ -77,8 +77,8 @@ github.com/creachadair/jrpc2 v1.2.0 h1:SXr0OgnwM0X18P+HccJP0uT3KGSDk/BCSRlJBvE2b
 github.com/creachadair/jrpc2 v1.2.0/go.mod h1:66uKSdr6tR5ZeNvkIjDSbbVUtOv0UhjS/vcd8ECP7Iw=
 github.com/creachadair/mds v0.13.4 h1:RgU0MhiVqkzp6/xtNWhK6Pw7tDeaVuGFtA0UA2RBYvY=
 github.com/creachadair/mds v0.13.4/go.mod h1:4vrFYUzTXMJpMBU+OA292I6IUxKWCCfZkgXg+/kBZMo=
-github.com/daccred/lidapters v0.10.0 h1:4vXlO6D0UEcOJwLq7WzAIw5GgMjr8jAdSkTQCTA6cXg=
-github.com/daccred/lidapters v0.10.0/go.mod h1:bmhrnPKeBJDYuFf7vLRFp3vN+TnWd2pdqIfvTcfrv+s=
+github.com/daccred/lidapters v0.11.0 h1:3UpT0jYq8hpYiouQopl9oMxp/HgWNRf+cGVykgzNKOA=
+github.com/daccred/lidapters v0.11.0/go.mod h1:bmhrnPKeBJDYuFf7vLRFp3vN+TnWd2pdqIfvTcfrv+s=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc h1:U9qPSI2PIWSS1VwoXQT9A3Wy9MM3WgvqSxFWenqJduM=
