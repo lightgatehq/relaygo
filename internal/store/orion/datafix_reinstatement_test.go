@@ -31,6 +31,7 @@ import (
 const (
 	reinstatementCSV    = "reinstatement-full-rows.csv"
 	reinstatementSQL    = "2026-07-reinstate-valid-restore-rows.sql"
+	rollbackSQL         = "2026-07-rollback-valid-restore-rows.sql"
 	ghostAbsenceSQL     = "2026-07-verify-residual-eviction-ghosts.sql"
 	reinstatementSHA    = "98db142c93da9d550fa6eee124d174ddeafde33a5cc23baac98ce1200a7bd158"
 	reinstatementDigest = "3479f72a87120d7cee780d935d051526"
@@ -176,6 +177,79 @@ func TestReinstatementSQLStructure(t *testing.T) {
 	} {
 		if strings.Contains(code, forbidden) {
 			t.Fatalf("repair references forbidden surface %q (D-07: snapshots-only, insert-only)", forbidden)
+		}
+	}
+}
+
+func TestRollbackSQLStructure(t *testing.T) {
+	t.Parallel()
+	sqlBytes, err := os.ReadFile(filepath.Join(dataFixDir, rollbackSQL))
+	if err != nil {
+		t.Fatalf("read rollback sql: %v", err)
+	}
+	code := stripSQLComments(string(sqlBytes))
+
+	// Single transaction, same as the forward repair.
+	if got := len(regexp.MustCompile(`(?m)^BEGIN;$`).FindAllString(code, -1)); got != 1 {
+		t.Fatalf("rollback must open exactly one transaction, got %d BEGIN;", got)
+	}
+	if got := len(regexp.MustCompile(`(?m)^COMMIT;$`).FindAllString(code, -1)); got != 1 {
+		t.Fatalf("rollback must close exactly one transaction, got %d COMMIT;", got)
+	}
+
+	// Temp-table load of exactly the pinned CSV with the 12-column schema.
+	copyRe := regexp.MustCompile(`\\copy rollback_rows \(([^)]*)\) FROM 'reinstatement-full-rows\.csv' WITH \(FORMAT csv, HEADER true\)`)
+	m := copyRe.FindStringSubmatch(code)
+	if m == nil {
+		t.Fatalf("rollback must \\copy reinstatement-full-rows.csv into the temp table with csv/header options")
+	}
+	var gotCols []string
+	for _, c := range strings.Split(m[1], ",") {
+		gotCols = append(gotCols, strings.TrimSpace(c))
+	}
+	if strings.Join(gotCols, ",") != strings.Join(snapshotColumns, ",") {
+		t.Fatalf("\\copy column list must be the exact 12-column schema, got %v", gotCols)
+	}
+
+	// Guards, in order: input count, missing-row refusal, full-row content
+	// gate, exact delete count.
+	guards := []string{
+		"RAISE EXCEPTION 'rollback input must carry exactly 52 rows, got %', n;",
+		"RAISE EXCEPTION 'rollback abort: % of the 52 reinstated rows are missing; investigate before deleting', 52 - matched;",
+		"RAISE EXCEPTION 'rollback abort: % reinstated rows differ from the repair manifest content; investigate before deleting', mismatched;",
+		"RAISE EXCEPTION 'rollback expected exactly 52 rows deleted, got %', deleted;",
+	}
+	prev := -1
+	for _, g := range guards {
+		i := strings.Index(code, g)
+		if i < 0 {
+			t.Fatalf("rollback missing guard %q", g)
+		}
+		if i < prev {
+			t.Fatalf("rollback guard %q out of order", g)
+		}
+		prev = i
+	}
+
+	// The content gate must compare all 12 columns with IS NOT DISTINCT FROM.
+	for _, col := range []string{"time", "share_amount", "asset_amount", "usd_value", "apy", "metadata"} {
+		if !strings.Contains(code, "s."+col+" IS NOT DISTINCT FROM r."+col) {
+			t.Fatalf("rollback content gate must compare %q with IS NOT DISTINCT FROM", col)
+		}
+	}
+
+	// Exactly one DELETE, driven by the temp table, and no other mutating
+	// statement or foreign surface (D-07: snapshots-only).
+	if strings.Count(code, "DELETE FROM") != 1 {
+		t.Fatalf("rollback must carry exactly one DELETE FROM, got %d", strings.Count(code, "DELETE FROM"))
+	}
+	for _, forbidden := range []string{
+		"INSERT", "UPDATE", "TRUNCATE",
+		"blend_position_snapshots_current", "_summary", "summary_",
+		"cursor", "checkpoint", "watermark",
+	} {
+		if strings.Contains(code, forbidden) {
+			t.Fatalf("rollback references forbidden surface %q (D-07: snapshots-only)", forbidden)
 		}
 	}
 }

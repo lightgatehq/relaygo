@@ -364,6 +364,55 @@ func TestReinstatementWrongCountAborts(t *testing.T) {
 	}
 }
 
+// TestRollbackExecutable proves the rollback artifact both ways in one
+// container with per-case databases: after a successful repair the rollback
+// deletes exactly the 52 reinstated rows; with one drifted row the content
+// gate aborts and nothing is deleted.
+func TestRollbackExecutable(t *testing.T) {
+	container := datafixContainer(t, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+
+	t.Run("DeletesExactly52AfterRepair", func(t *testing.T) {
+		pool := datafixDB(t, ctx, container, "datafix_rb_happy")
+		if err, out := runDatafixSQL(t, ctx, container, "datafix_rb_happy", "/datafixes", reinstatementSQL); err != nil {
+			t.Fatalf("repair aborted on the happy path: %v\n%s", err, out)
+		}
+		if got := snapshotCount(t, ctx, pool); got != 52 {
+			t.Fatalf("count after repair = %d, want 52", got)
+		}
+		if err, out := runDatafixSQL(t, ctx, container, "datafix_rb_happy", "/datafixes", rollbackSQL); err != nil {
+			t.Fatalf("rollback aborted on verified content: %v\n%s", err, out)
+		}
+		if got := snapshotCount(t, ctx, pool); got != 0 {
+			t.Fatalf("count after rollback = %d, want 0", got)
+		}
+	})
+
+	t.Run("DriftedRowAbortsAndDeletesNothing", func(t *testing.T) {
+		pool := datafixDB(t, ctx, container, "datafix_rb_drift")
+		if err, out := runDatafixSQL(t, ctx, container, "datafix_rb_drift", "/datafixes", reinstatementSQL); err != nil {
+			t.Fatalf("repair aborted on the happy path: %v\n%s", err, out)
+		}
+		// Drift one nullable column on one reinstated row.
+		if _, err := pool.Exec(ctx, `
+			UPDATE blend_position_snapshots SET apy = 0.5
+			 WHERE ctid = (SELECT ctid FROM blend_position_snapshots LIMIT 1)`); err != nil {
+			t.Fatalf("drift row: %v", err)
+		}
+		err, out := runDatafixSQL(t, ctx, container, "datafix_rb_drift", "/datafixes", rollbackSQL)
+		if err == nil {
+			t.Fatalf("rollback must abort on drifted content, got success:\n%s", out)
+		}
+		if !strings.Contains(out, "differ from the repair manifest content") {
+			t.Fatalf("abort must be the content gate, got:\n%s", out)
+		}
+		if got := snapshotCount(t, ctx, pool); got != 52 {
+			t.Fatalf("aborted rollback deleted rows: count = %d, want 52", got)
+		}
+	})
+}
+
 // TestReinstatementPreExistingIdentityAborts seeds one of the 52 identities
 // and proves the conflict refusal aborts and writes nothing.
 func TestReinstatementPreExistingIdentityAborts(t *testing.T) {
