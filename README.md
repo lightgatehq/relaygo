@@ -28,4 +28,15 @@ Relay pins a semantic release of `github.com/daccred/lidapters`. The root worksp
 
 This repository does not start the full infrastructure stack. Run it independently against existing Postgres and NATS services, or use `docker compose up --build` from `lightgate-runtime`.
 
+## Reserve index metadata contract
+
+Position legs written to Blend activity rows carry `metadata.reserve_index` under an explicit nullable contract. For newly folded rows:
+
+- a Blend pool position leg whose `(pool, asset)` matches a folded reserve guarantees `metadata.reserve_index`;
+- zero is a valid matched index and is never used as an unknown sentinel;
+- backstop and other unmatched legs omit the key rather than inventing zero;
+- historical rows do not gain the field until replayed.
+
+If consumer behavior requires the field on historical rows, that is a separately bounded replay task, not part of this contract.
+
 See [relay_control_flow.md](relay_control_flow.md) for the relay and adapter execution flow.
