@@ -2,6 +2,7 @@ package relay
 
 import (
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/daccred/lidapters/bindings"
@@ -100,9 +101,10 @@ func emitDirtyPositions(adapter ProtocolAdapter, state *bindings.LedgerState, pr
 	if perr != nil {
 		return nil, nil, nil, false, perr
 	}
-	positions = append(positions, annotateArchived(out.Positions, state)...)
-	tombstones, suppressed := tombstonesForDroppedKeys(dirty, previousState, state, changes, ledgerSeq, closeTime)
+	tombstones, suppressed, archived := tombstonesForDroppedKeys(dirty, previousState, state, changes, ledgerSeq, closeTime)
+	positions = append(positions, annotateArchived(out.Positions, archived)...)
 	positions = append(positions, tombstones...)
+	positions = annotateReserveIndex(positions, state)
 	return positions, out.Summaries, suppressed, true, nil
 }
 
@@ -113,13 +115,14 @@ func emitDirtyPositions(adapter ProtocolAdapter, state *bindings.LedgerState, pr
 // (blend_positions_current.archived) reads it out of this metadata key. An
 // archived position is never a removal (spec item 5): it stays active here,
 // just flagged.
-func annotateArchived(positions []bindings.Position, state *bindings.LedgerState) []bindings.Position {
-	if state == nil || len(positions) == 0 {
+//
+// The archived flags come prebuilt from tombstonesForDroppedKeys' single
+// dirty-pair-filtered state.Users pass (issue #66) rather than a second
+// whole-state scan here: every projected position belongs to a dirty pair, so
+// that dirty-pair-scoped map covers every key this function can stamp.
+func annotateArchived(positions []bindings.Position, archived map[[4]string]bool) []bindings.Position {
+	if len(positions) == 0 {
 		return positions
-	}
-	archived := make(map[[4]string]bool, len(state.Users))
-	for _, u := range state.Users {
-		archived[[4]string{u.Address, u.PoolContractID, u.AssetID, string(u.PositionType)}] = u.Archived
 	}
 	for i := range positions {
 		p := &positions[i]
@@ -130,6 +133,40 @@ func annotateArchived(positions []bindings.Position, state *bindings.LedgerState
 			p.Metadata = map[string]string{}
 		}
 		p.Metadata["archived"] = "true"
+	}
+	return positions
+}
+
+// annotateReserveIndex stamps Metadata["reserve_index"] on every Position whose
+// (pool, asset) matches a reserve in state. The reserve index is the pool's
+// stable per-asset slot (res_token_id = ReserveIndex*2 + side); gold and the
+// API key per-asset valuation off it, but bindings.Position carries no
+// first-class field, so it travels in metadata. A position with no matching
+// reserve — a backstop LP leg, or a leg whose reserve isn't in state — is left
+// untouched rather than given a fabricated default.
+func annotateReserveIndex(positions []bindings.Position, state *bindings.LedgerState) []bindings.Position {
+	if state == nil || len(positions) == 0 {
+		return positions
+	}
+	index := make(map[[2]string]int32)
+	for _, pool := range state.Pools {
+		for _, r := range pool.Reserves {
+			index[[2]string{pool.ContractID, r.AssetID}] = r.ReserveIndex
+		}
+	}
+	if len(index) == 0 {
+		return positions
+	}
+	for i := range positions {
+		p := &positions[i]
+		idx, ok := index[[2]string{p.ContractID, p.AssetID}]
+		if !ok {
+			continue
+		}
+		if p.Metadata == nil {
+			p.Metadata = map[string]string{}
+		}
+		p.Metadata["reserve_index"] = strconv.Itoa(int(idx))
 	}
 	return positions
 }
@@ -173,33 +210,39 @@ func annotateArchived(positions []bindings.Position, state *bindings.LedgerState
 // and the caller logs a resolution-gap warning. A pair with no written entry
 // this ledger (the DirtyRemoval shape: the entry was deleted, so its change
 // carries no value) is untouched by the gate.
-func tombstonesForDroppedKeys(dirty []bindings.DirtyPosition, previousState, state *bindings.LedgerState, changes []bindings.ContractDataChange, ledgerSeq int64, closeTime time.Time) ([]bindings.Position, []suppressedTombstone) {
-	if previousState == nil || len(dirty) == 0 {
-		return nil, nil
-	}
+//
+// The single dirty-pair-filtered state.Users pass this function already runs
+// to find surviving keys also carries each key's archived flag, returned as
+// the archived map for annotateArchived to consume (issue #66) — folding what
+// was a second, whole-state O(all users) scan into this one.
+func tombstonesForDroppedKeys(dirty []bindings.DirtyPosition, previousState, state *bindings.LedgerState, changes []bindings.ContractDataChange, ledgerSeq int64, closeTime time.Time) (tombstones []bindings.Position, suppressed []suppressedTombstone, archived map[[4]string]bool) {
 	dirtyPairs := make(map[[2]string]struct{}, len(dirty))
 	dirtyPools := make(map[string]struct{}, len(dirty))
 	for _, d := range dirty {
 		dirtyPairs[[2]string{d.Address, d.PoolContractID}] = struct{}{}
 		dirtyPools[d.PoolContractID] = struct{}{}
 	}
-	surviving := map[[4]string]struct{}{}
+	// Dirty-pair-filtered pass over state.Users, shared by both consumers: a
+	// key's presence marks it surviving this ledger (suppressing its tombstone
+	// below), and the bool value is its archived flag (used by annotateArchived).
+	archived = make(map[[4]string]bool)
 	if state != nil {
 		for _, u := range state.Users {
 			if _, ok := dirtyPairs[[2]string{u.Address, u.PoolContractID}]; !ok {
 				continue
 			}
-			surviving[[4]string{u.Address, u.PoolContractID, u.AssetID, string(u.PositionType)}] = struct{}{}
+			archived[[4]string{u.Address, u.PoolContractID, u.AssetID, string(u.PositionType)}] = u.Archived
 		}
 	}
+	if previousState == nil || len(dirty) == 0 {
+		return nil, nil, archived
+	}
 	written := writtenPositionEntries(changes, dirtyPools)
-	var tombstones []bindings.Position
-	var suppressed []suppressedTombstone
 	for _, u := range previousState.Users {
 		if _, ok := dirtyPairs[[2]string{u.Address, u.PoolContractID}]; !ok {
 			continue
 		}
-		if _, ok := surviving[[4]string{u.Address, u.PoolContractID, u.AssetID, string(u.PositionType)}]; ok {
+		if _, ok := archived[[4]string{u.Address, u.PoolContractID, u.AssetID, string(u.PositionType)}]; ok {
 			continue
 		}
 		if reason, keep := writtenEntryHoldsKey(written, u, state, previousState); keep {
@@ -228,7 +271,7 @@ func tombstonesForDroppedKeys(dirty []bindings.DirtyPosition, previousState, sta
 			},
 		})
 	}
-	return tombstones, suppressed
+	return tombstones, suppressed, archived
 }
 
 // suppressedTombstone describes a close the tombstone gate refused to emit:
