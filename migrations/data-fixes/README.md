@@ -70,13 +70,15 @@ Pipeline (deterministic; fail-closed):
 
 Tests: `python3 -m unittest test_adjudicate_v2` (boundary fixtures under
 `testdata/`: L=E, E<L<S, L==S, same-ledger restore+update, absent S,
-old-empty-R restore, A-01 proof legs incl. the leg-(4) hot-archive ghost
-and its refusal shapes; digest/event-order mutations fail, leg-(4) shape
-mutations refuse to classify).
+old-empty-R restore, A-01 proof legs incl. the leg-(4) hot-archive ghost,
+its refusal shapes, and leg-(4) precedence over legs 1+2; digest/event-order
+mutations fail, leg-(4) shape mutations refuse to classify; generator
+safeguards — truncated input fails with no output, a failed rerun removes
+the prior green CSV).
 Artifact digests are pinned in
 `internal/store/orion/datafix_adjudication_v2_test.go`.
 
-### Adjudication status (2026-07-30, Route B complete)
+### Adjudication status (2026-07-31, all ghosts leg-4)
 
 `adjudication-v2.manifest.json` — **status RESOLVED, 58/58**:
 
@@ -84,22 +86,25 @@ Artifact digests are pinned in
   the wallet's Positions entry exactly at the row ledger, final same-ledger
   image containing the candidate bucket; all three previously proven rows
   match their exact shares (17,999,621,615 / 69,998,552 / 174,600,882).
-- **6 GHOST** — four via the strict open interval `E < L < S` (A-01 legs
-  1+2: verified last write `W` with `L - W > maxEntryTTL` and a
-  byte-identical `LedgerEntryRestored` image at `S > L`), and the two
-  formerly UNRESOLVED rows (`GBVWJ5KB…` reserve 3 and `GCG7DFGU…` reserve 0,
-  both at ledger 60,065,049, YieldBlox pool) via **A-01 leg (4)**, the
-  history-archive hot-archive fingerprint (Route B of the sprint's
-  D12-OPTIONS analysis): both entries are `ARCHIVED` in the hot archive at
+- **6 GHOST** — all six via **A-01 leg (4)**, the history-archive
+  hot-archive fingerprint (Route B of the sprint's D12-OPTIONS analysis),
+  which is chain-pinned and free of the TTL-extension assumption. Every
+  ghost wallet's Positions entry is `ARCHIVED` in the hot archive at
   checkpoint 60,065,023 (the last checkpoint strictly before `L`) and at
-  checkpoint 60,065,087 (the checkpoint containing `L`), both with
-  `lastModifiedLedgerSeq == W` (56,902,211 / 56,827,071) and values
-  byte-identical (SHA-256) to the final post-image at `W`. Archive
+  checkpoint 60,065,087 (the checkpoint containing `L`), with
+  `lastModifiedLedgerSeq == W` (GACMBVFG 56,858,064 / GBOMDHO2 56,663,367 /
+  GBVWJ5KB 56,902,211 / GCG7DFGU 56,827,071 / GD4BMPMT 56,872,633) and
+  values byte-identical (SHA-256) to the final post-image at `W`. Archive
   membership at 60,065,023 proves `E <= 60,065,023 < L` directly; the
   archived state at 60,065,087 is bounded no-restore evidence reaching past
   `L`. Any pure TTL extension in `(W, L)` is moot — it could only have
   delayed the eviction that archive membership proves. Archived share
-  amounts match the old CSV exactly (834,362,243,837 / 9,997,678).
+  amounts match the old CSV exactly. The four rows initially proven via the
+  strict open interval `E < L < S` (legs 1+2) were re-proven this way on
+  review: legs 1+2 could not exclude `write → TTL-only extension → live at
+  L → eviction → restore at S` (Blend extends TTL on reads); leg (4)
+  outranks them whenever hot-archive evidence is attached, and its refusals
+  are binding.
 
 `adjudication-v2.csv` now exists (the D-03 gate is green); the manifest
 carries the full per-row record. Evidence: 104 CDP ledgers, two independent
@@ -109,17 +114,28 @@ byte-identical, bucket content hashes verified against their filenames);
 per-ledger coordinates and digests in
 `testdata/adjudication-v2.evidence.json`.
 
-A-01 proof legs used: (1) protocol-forced + (2) restore-implied window +
-(4) history-archive hot-archive fingerprint. Leg (3) bucket-list snapshot
-absence was **dropped**: relay.rs `ArchiveSource.snapshot` reads a
-checkpoint's *entire* live + hot-archive bucket list, and this row set
-spans ~40 distinct checkpoints — not practically available. Leg (4)
-implementation note: the hot archive carries **no TTL entries** (zero
-`LedgerEntryData::Ttl` across all hot buckets at both checkpoints,
-empirically verified), so `liveUntil` is not recoverable from the archive;
-the two-checkpoint membership proof replaces the liveUntil-fingerprint
-variant sketched in the Route B analysis and needs no TTL arithmetic at
-all.
+A-01 proof legs: all 6 GHOST rows are proven by (4) history-archive
+hot-archive fingerprint; legs (1) protocol-forced + (2) restore-implied
+window remain implemented (with fixtures) as the fallback for rows without
+hot-archive evidence, but decide no row in this adjudication — they are
+TTL-assumption-dependent, and leg (4) outranks them whenever hot-archive
+evidence is attached. Leg (3) bucket-list snapshot absence was **dropped**:
+relay.rs `ArchiveSource.snapshot` reads a checkpoint's *entire* live +
+hot-archive bucket list, and this row set spans ~40 distinct checkpoints —
+not practically available. Leg (4) implementation note: the hot archive
+carries **no TTL entries** (zero `LedgerEntryData::Ttl` across all hot
+buckets at both checkpoints, empirically verified), so `liveUntil` is not
+recoverable from the archive; the two-checkpoint membership proof replaces
+the liveUntil-fingerprint variant sketched in the Route B analysis and
+needs no TTL arithmetic at all.
+
+Generator safeguards (review-hardened): both scripts require the exact
+input identity count up front (`--expect-count`, 58 for this row set — a
+truncated input fails loudly and writes nothing), and the classifier
+writes outputs to temp files with atomic rename; a failed rerun (invalid
+evidence, count mismatch, or any UNRESOLVED row) removes any prior run's
+CSV — and, for pre-manifest failures, the manifest — so a stale green
+adjudication is never presented as current.
 
 Both old scripts run in a single transaction with an exact row-count guard:
 any count mismatch raises, which aborts the transaction (the trailing
@@ -148,10 +164,15 @@ against that dump.
 Integrity: CSV SHA-256, 12-column schema, every SQL guard, and the ghost
 identity set are pinned in
 `internal/store/orion/datafix_reinstatement_test.go`; mutating any guard
-fails the suite. Negative controls (scratch DB): wrong expected count, one
-pre-existing target row, one altered nullable field, one altered metadata
-value, and one present ghost each abort; the happy path changes exactly 52
-rows. The staging rehearsal on the production-shaped dump (preflight →
+fails the suite. The same artifacts are EXECUTED against a scratch
+Timescale/Postgres in
+`internal/store/orion/datafix_reinstatement_exec_test.go` (Docker-gated,
+skips cleanly without a daemon; real `reinstatement-full-rows.csv` loaded
+end-to-end via operator-identical `psql -f`): happy path inserts exactly
+52; a 51-row input aborts and writes nothing; one pre-existing identity
+aborts by conflict refusal and writes nothing; a rerun aborts and changes
+nothing; the ghost artifact passes with ghosts absent and aborts with one
+inserted. The staging rehearsal on the production-shaped dump (preflight →
 repair → ghost check → postflight, rollback, second-run determinism,
 refusal-on-rerun) is recorded in the sprint's `REHEARSAL-P3.2.md`.
 
@@ -227,7 +248,13 @@ export GOLD_V2_DSN='postgres://…'   # operator-supplied, approved window only
    output of steps 2–4 verbatim as the execution transcript.
 
 5. **Rollback** (only if the postflight or a downstream check fails) —
-   delete exactly the 52 reinstated rows, identified by the same CSV:
+   delete exactly the 52 reinstated rows, identified by the same CSV. The
+   DELETE is gated on a **full-row content verification**: every one of the
+   52 rows present in `blend_position_snapshots` must match the repair
+   manifest on all 12 columns (identity AND content, `IS NOT DISTINCT FROM`
+   so NULLs compare correctly). If any row is missing or any column
+   differs, the rollback ABORTS for investigation — a partial or altered
+   reinstatement is diagnosed, never silently deleted:
 
    ```sh
    psql "$GOLD_V2_DSN" -v ON_ERROR_STOP=1 <<'SQL'
@@ -238,10 +265,34 @@ export GOLD_V2_DSN='postgres://…'   # operator-supplied, approved window only
      ledger bigint, metadata jsonb) ON COMMIT DROP;
    \copy rollback_rows (time, address, protocol, contract, asset_id, position_type, share_amount, asset_amount, usd_value, apy, ledger, metadata) FROM 'reinstatement-full-rows.csv' WITH (FORMAT csv, HEADER true)
    DO $$
-   DECLARE n integer; deleted integer;
+   DECLARE n integer; matched integer; mismatched integer; deleted integer;
    BEGIN
      SELECT count(*) INTO n FROM rollback_rows;
      IF n <> 52 THEN RAISE EXCEPTION 'rollback input must carry exactly 52 rows, got %', n; END IF;
+
+     -- Full-row content verification before any DELETE: all 52 reinstated
+     -- rows must exist and match the repair manifest on every column.
+     SELECT count(*) INTO matched
+       FROM blend_position_snapshots s JOIN rollback_rows r
+         ON s.address = r.address AND s.protocol = r.protocol AND s.contract = r.contract
+        AND s.asset_id = r.asset_id AND s.position_type = r.position_type AND s.ledger = r.ledger;
+     IF matched <> 52 THEN
+       RAISE EXCEPTION 'rollback abort: % of the 52 reinstated rows are missing; investigate before deleting', 52 - matched;
+     END IF;
+     SELECT count(*) INTO mismatched
+       FROM blend_position_snapshots s JOIN rollback_rows r
+         ON s.address = r.address AND s.protocol = r.protocol AND s.contract = r.contract
+        AND s.asset_id = r.asset_id AND s.position_type = r.position_type AND s.ledger = r.ledger
+      WHERE NOT (s.time IS NOT DISTINCT FROM r.time
+             AND s.share_amount IS NOT DISTINCT FROM r.share_amount
+             AND s.asset_amount IS NOT DISTINCT FROM r.asset_amount
+             AND s.usd_value IS NOT DISTINCT FROM r.usd_value
+             AND s.apy IS NOT DISTINCT FROM r.apy
+             AND s.metadata IS NOT DISTINCT FROM r.metadata);
+     IF mismatched <> 0 THEN
+       RAISE EXCEPTION 'rollback abort: % reinstated rows differ from the repair manifest content; investigate before deleting', mismatched;
+     END IF;
+
      DELETE FROM blend_position_snapshots s USING rollback_rows r
       WHERE s.address = r.address AND s.protocol = r.protocol AND s.contract = r.contract
         AND s.asset_id = r.asset_id AND s.position_type = r.position_type AND s.ledger = r.ledger;
@@ -258,7 +309,10 @@ the CSV SHA-256 does not match; preflight finds any of the 58 rows present
 `ERROR`/`RAISE` from steps 2–5 (the transaction aborts whole, there is no
 partial state — do not retry blindly, diagnose first); the ghost check
 raises (a chain-proven phantom is present in served gold); the post-repair
-row count differs from preflight + 52. A rerun of the repair against an
-already-repaired database aborts by design (idempotence-by-refusal) — that
-abort is expected behavior, not a failure to work around.
+row count differs from preflight + 52; the rollback's full-row content
+verification raises (reinstated rows missing or content drifted from the
+repair manifest — investigate; never force the DELETE). A rerun of the
+repair against an already-repaired database aborts by design
+(idempotence-by-refusal) — that abort is expected behavior, not a failure
+to work around.
 

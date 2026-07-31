@@ -1143,6 +1143,231 @@
         "contract": "CCCCIQSDILITHMM7PBSLVDT5MISSY7R26MNZXCX4H7J5JQ5FPIYOGYFS",
         "result": "entry live, lastModifiedLedgerSeq=62479028, liveUntilLedgerSeq=64552468",
         "reading": "sanity row: lastModified equals the post-restore update at 62479028 (restore at 62478869)."
+      },
+      "hot_archive": {
+        "archive_base_url": "https://history.stellar.org/prd/core-live/core_live_001",
+        "observations": [
+          {
+            "checkpoint": 60065023,
+            "has_url": "https://history.stellar.org/prd/core-live/core_live_001/history/03/94/84/history-039484ff.json",
+            "has_sha256": "86e2e6db25489023a76a0aa4984e5117f187afc911cbc3387cb724a21897d099",
+            "has_current_ledger": 60065023,
+            "buckets": [
+              {
+                "hash": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/c0/a1/60/bucket-c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3.xdr.gz",
+                "raw_gz_bytes": 110,
+                "raw_gz_sha256": "df6037de6fd289db8ad6e50164bfd48dd2e035ef7c5761652471ddbba8c84ef1",
+                "xdr_sha256": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/d5/6d/17/bucket-d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0.xdr.gz",
+                "raw_gz_bytes": 254,
+                "raw_gz_sha256": "89b14259e0fb857a4183ffc586d10a8d41ecfcb891cc7c5734cad402ade18c1d",
+                "xdr_sha256": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/06/2e/ab/bucket-062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07.xdr.gz",
+                "raw_gz_bytes": 255,
+                "raw_gz_sha256": "51e50f0c9b8681dcd326e31697f079e15aeadda8c9dbb2b22f4708d281f58db0",
+                "xdr_sha256": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/03/9b/ca/bucket-039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004.xdr.gz",
+                "raw_gz_bytes": 215,
+                "raw_gz_sha256": "6c4f38f1aea41557fc04826f25d2a8d2fb944a25887b78cb4be0f68947b8687a",
+                "xdr_sha256": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/24/1f/e0/bucket-241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8.xdr.gz",
+                "raw_gz_bytes": 382,
+                "raw_gz_sha256": "5b411de7929f9ca5609459bbff8cdf3a16cbe298609d84b01003516df842e4d6",
+                "xdr_sha256": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/fc/4d/70/bucket-fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574.xdr.gz",
+                "raw_gz_bytes": 906,
+                "raw_gz_sha256": "871a5ccaddbbcdf92a1fe2817443318b4250d80888341b0bd89dfcc996d0f5a5",
+                "xdr_sha256": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/8b/62/10/bucket-8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3.xdr.gz",
+                "raw_gz_bytes": 1487,
+                "raw_gz_sha256": "6976754cdfded43301fabb3c0b5f14f96525f52295a23338a99c8e53669ccfb9",
+                "xdr_sha256": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/49/26/87/bucket-492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7.xdr.gz",
+                "raw_gz_bytes": 2329,
+                "raw_gz_sha256": "6d7608dae09fa1b907655c3bec58262861888727d89238d43c98aa9ede7854dd",
+                "xdr_sha256": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/f2/d4/fb/bucket-f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb.xdr.gz",
+                "raw_gz_bytes": 6211,
+                "raw_gz_sha256": "777fa6b969eff233425e8b8da68d26b1d74c622994e50799133fc353ce883c2f",
+                "xdr_sha256": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/88/53/99/bucket-88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66.xdr.gz",
+                "raw_gz_bytes": 58471,
+                "raw_gz_sha256": "b63ad0bdf20b3f3f9974f417f6dad56527fb505d8e9a30e05a95d1ca6bb0a88d",
+                "xdr_sha256": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/9f/b4/98/bucket-9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29.xdr.gz",
+                "raw_gz_bytes": 1885823,
+                "raw_gz_sha256": "9d8e617ea468932df9f2b059d6c39e6166a81f3080c020b32fbe06a0cc01c7b3",
+                "xdr_sha256": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/e9/54/5a/bucket-e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6.xdr.gz",
+                "raw_gz_bytes": 11020035,
+                "raw_gz_sha256": "39f523506e480db4fbca14cb29291f1d403ed557eead4ea2a8639f132e3c3136",
+                "xdr_sha256": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "content_hash_verified": true
+              }
+            ],
+            "disposition": "ARCHIVED",
+            "last_modified": 56858064,
+            "live_until": null,
+            "value_sha256": "a21cd2969178ed3e02a220f405b208f97ce1be199073366558e35877f0d54d6a",
+            "key_sha256": "d8776dd377bac7a190d368fb9df02768109c7688c997580a3ee783f7fda0391b",
+            "bucket_share": "1398102885"
+          },
+          {
+            "checkpoint": 60065087,
+            "has_url": "https://history.stellar.org/prd/core-live/core_live_001/history/03/94/85/history-0394853f.json",
+            "has_sha256": "bc80df89ae6ea569decb1945a60eac0ef5ee9c31d26dec99c863415fe7f3ebdb",
+            "has_current_ledger": 60065087,
+            "buckets": [
+              {
+                "hash": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/c0/a1/60/bucket-c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3.xdr.gz",
+                "raw_gz_bytes": 110,
+                "raw_gz_sha256": "df6037de6fd289db8ad6e50164bfd48dd2e035ef7c5761652471ddbba8c84ef1",
+                "xdr_sha256": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/d5/6d/17/bucket-d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0.xdr.gz",
+                "raw_gz_bytes": 254,
+                "raw_gz_sha256": "89b14259e0fb857a4183ffc586d10a8d41ecfcb891cc7c5734cad402ade18c1d",
+                "xdr_sha256": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/06/2e/ab/bucket-062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07.xdr.gz",
+                "raw_gz_bytes": 255,
+                "raw_gz_sha256": "51e50f0c9b8681dcd326e31697f079e15aeadda8c9dbb2b22f4708d281f58db0",
+                "xdr_sha256": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/03/9b/ca/bucket-039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004.xdr.gz",
+                "raw_gz_bytes": 215,
+                "raw_gz_sha256": "6c4f38f1aea41557fc04826f25d2a8d2fb944a25887b78cb4be0f68947b8687a",
+                "xdr_sha256": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/24/1f/e0/bucket-241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8.xdr.gz",
+                "raw_gz_bytes": 382,
+                "raw_gz_sha256": "5b411de7929f9ca5609459bbff8cdf3a16cbe298609d84b01003516df842e4d6",
+                "xdr_sha256": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/fc/4d/70/bucket-fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574.xdr.gz",
+                "raw_gz_bytes": 906,
+                "raw_gz_sha256": "871a5ccaddbbcdf92a1fe2817443318b4250d80888341b0bd89dfcc996d0f5a5",
+                "xdr_sha256": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/8b/62/10/bucket-8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3.xdr.gz",
+                "raw_gz_bytes": 1487,
+                "raw_gz_sha256": "6976754cdfded43301fabb3c0b5f14f96525f52295a23338a99c8e53669ccfb9",
+                "xdr_sha256": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/49/26/87/bucket-492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7.xdr.gz",
+                "raw_gz_bytes": 2329,
+                "raw_gz_sha256": "6d7608dae09fa1b907655c3bec58262861888727d89238d43c98aa9ede7854dd",
+                "xdr_sha256": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/f2/d4/fb/bucket-f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb.xdr.gz",
+                "raw_gz_bytes": 6211,
+                "raw_gz_sha256": "777fa6b969eff233425e8b8da68d26b1d74c622994e50799133fc353ce883c2f",
+                "xdr_sha256": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/88/53/99/bucket-88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66.xdr.gz",
+                "raw_gz_bytes": 58471,
+                "raw_gz_sha256": "b63ad0bdf20b3f3f9974f417f6dad56527fb505d8e9a30e05a95d1ca6bb0a88d",
+                "xdr_sha256": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/9f/b4/98/bucket-9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29.xdr.gz",
+                "raw_gz_bytes": 1885823,
+                "raw_gz_sha256": "9d8e617ea468932df9f2b059d6c39e6166a81f3080c020b32fbe06a0cc01c7b3",
+                "xdr_sha256": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/e9/54/5a/bucket-e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6.xdr.gz",
+                "raw_gz_bytes": 11020035,
+                "raw_gz_sha256": "39f523506e480db4fbca14cb29291f1d403ed557eead4ea2a8639f132e3c3136",
+                "xdr_sha256": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "content_hash_verified": true
+              }
+            ],
+            "disposition": "ARCHIVED",
+            "last_modified": 56858064,
+            "live_until": null,
+            "value_sha256": "a21cd2969178ed3e02a220f405b208f97ce1be199073366558e35877f0d54d6a",
+            "key_sha256": "d8776dd377bac7a190d368fb9df02768109c7688c997580a3ee783f7fda0391b",
+            "bucket_share": "1398102885"
+          }
+        ]
       }
     },
     {
@@ -1183,6 +1408,231 @@
         "contract": "CCCCIQSDILITHMM7PBSLVDT5MISSY7R26MNZXCX4H7J5JQ5FPIYOGYFS",
         "result": "entry live, lastModifiedLedgerSeq=62479028, liveUntilLedgerSeq=64552468",
         "reading": "sanity row: lastModified equals the post-restore update at 62479028 (restore at 62478869)."
+      },
+      "hot_archive": {
+        "archive_base_url": "https://history.stellar.org/prd/core-live/core_live_001",
+        "observations": [
+          {
+            "checkpoint": 60065023,
+            "has_url": "https://history.stellar.org/prd/core-live/core_live_001/history/03/94/84/history-039484ff.json",
+            "has_sha256": "86e2e6db25489023a76a0aa4984e5117f187afc911cbc3387cb724a21897d099",
+            "has_current_ledger": 60065023,
+            "buckets": [
+              {
+                "hash": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/c0/a1/60/bucket-c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3.xdr.gz",
+                "raw_gz_bytes": 110,
+                "raw_gz_sha256": "df6037de6fd289db8ad6e50164bfd48dd2e035ef7c5761652471ddbba8c84ef1",
+                "xdr_sha256": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/d5/6d/17/bucket-d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0.xdr.gz",
+                "raw_gz_bytes": 254,
+                "raw_gz_sha256": "89b14259e0fb857a4183ffc586d10a8d41ecfcb891cc7c5734cad402ade18c1d",
+                "xdr_sha256": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/06/2e/ab/bucket-062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07.xdr.gz",
+                "raw_gz_bytes": 255,
+                "raw_gz_sha256": "51e50f0c9b8681dcd326e31697f079e15aeadda8c9dbb2b22f4708d281f58db0",
+                "xdr_sha256": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/03/9b/ca/bucket-039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004.xdr.gz",
+                "raw_gz_bytes": 215,
+                "raw_gz_sha256": "6c4f38f1aea41557fc04826f25d2a8d2fb944a25887b78cb4be0f68947b8687a",
+                "xdr_sha256": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/24/1f/e0/bucket-241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8.xdr.gz",
+                "raw_gz_bytes": 382,
+                "raw_gz_sha256": "5b411de7929f9ca5609459bbff8cdf3a16cbe298609d84b01003516df842e4d6",
+                "xdr_sha256": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/fc/4d/70/bucket-fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574.xdr.gz",
+                "raw_gz_bytes": 906,
+                "raw_gz_sha256": "871a5ccaddbbcdf92a1fe2817443318b4250d80888341b0bd89dfcc996d0f5a5",
+                "xdr_sha256": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/8b/62/10/bucket-8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3.xdr.gz",
+                "raw_gz_bytes": 1487,
+                "raw_gz_sha256": "6976754cdfded43301fabb3c0b5f14f96525f52295a23338a99c8e53669ccfb9",
+                "xdr_sha256": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/49/26/87/bucket-492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7.xdr.gz",
+                "raw_gz_bytes": 2329,
+                "raw_gz_sha256": "6d7608dae09fa1b907655c3bec58262861888727d89238d43c98aa9ede7854dd",
+                "xdr_sha256": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/f2/d4/fb/bucket-f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb.xdr.gz",
+                "raw_gz_bytes": 6211,
+                "raw_gz_sha256": "777fa6b969eff233425e8b8da68d26b1d74c622994e50799133fc353ce883c2f",
+                "xdr_sha256": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/88/53/99/bucket-88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66.xdr.gz",
+                "raw_gz_bytes": 58471,
+                "raw_gz_sha256": "b63ad0bdf20b3f3f9974f417f6dad56527fb505d8e9a30e05a95d1ca6bb0a88d",
+                "xdr_sha256": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/9f/b4/98/bucket-9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29.xdr.gz",
+                "raw_gz_bytes": 1885823,
+                "raw_gz_sha256": "9d8e617ea468932df9f2b059d6c39e6166a81f3080c020b32fbe06a0cc01c7b3",
+                "xdr_sha256": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/e9/54/5a/bucket-e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6.xdr.gz",
+                "raw_gz_bytes": 11020035,
+                "raw_gz_sha256": "39f523506e480db4fbca14cb29291f1d403ed557eead4ea2a8639f132e3c3136",
+                "xdr_sha256": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "content_hash_verified": true
+              }
+            ],
+            "disposition": "ARCHIVED",
+            "last_modified": 56858064,
+            "live_until": null,
+            "value_sha256": "a21cd2969178ed3e02a220f405b208f97ce1be199073366558e35877f0d54d6a",
+            "key_sha256": "d8776dd377bac7a190d368fb9df02768109c7688c997580a3ee783f7fda0391b",
+            "bucket_share": "1398102885"
+          },
+          {
+            "checkpoint": 60065087,
+            "has_url": "https://history.stellar.org/prd/core-live/core_live_001/history/03/94/85/history-0394853f.json",
+            "has_sha256": "bc80df89ae6ea569decb1945a60eac0ef5ee9c31d26dec99c863415fe7f3ebdb",
+            "has_current_ledger": 60065087,
+            "buckets": [
+              {
+                "hash": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/c0/a1/60/bucket-c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3.xdr.gz",
+                "raw_gz_bytes": 110,
+                "raw_gz_sha256": "df6037de6fd289db8ad6e50164bfd48dd2e035ef7c5761652471ddbba8c84ef1",
+                "xdr_sha256": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/d5/6d/17/bucket-d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0.xdr.gz",
+                "raw_gz_bytes": 254,
+                "raw_gz_sha256": "89b14259e0fb857a4183ffc586d10a8d41ecfcb891cc7c5734cad402ade18c1d",
+                "xdr_sha256": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/06/2e/ab/bucket-062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07.xdr.gz",
+                "raw_gz_bytes": 255,
+                "raw_gz_sha256": "51e50f0c9b8681dcd326e31697f079e15aeadda8c9dbb2b22f4708d281f58db0",
+                "xdr_sha256": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/03/9b/ca/bucket-039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004.xdr.gz",
+                "raw_gz_bytes": 215,
+                "raw_gz_sha256": "6c4f38f1aea41557fc04826f25d2a8d2fb944a25887b78cb4be0f68947b8687a",
+                "xdr_sha256": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/24/1f/e0/bucket-241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8.xdr.gz",
+                "raw_gz_bytes": 382,
+                "raw_gz_sha256": "5b411de7929f9ca5609459bbff8cdf3a16cbe298609d84b01003516df842e4d6",
+                "xdr_sha256": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/fc/4d/70/bucket-fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574.xdr.gz",
+                "raw_gz_bytes": 906,
+                "raw_gz_sha256": "871a5ccaddbbcdf92a1fe2817443318b4250d80888341b0bd89dfcc996d0f5a5",
+                "xdr_sha256": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/8b/62/10/bucket-8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3.xdr.gz",
+                "raw_gz_bytes": 1487,
+                "raw_gz_sha256": "6976754cdfded43301fabb3c0b5f14f96525f52295a23338a99c8e53669ccfb9",
+                "xdr_sha256": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/49/26/87/bucket-492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7.xdr.gz",
+                "raw_gz_bytes": 2329,
+                "raw_gz_sha256": "6d7608dae09fa1b907655c3bec58262861888727d89238d43c98aa9ede7854dd",
+                "xdr_sha256": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/f2/d4/fb/bucket-f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb.xdr.gz",
+                "raw_gz_bytes": 6211,
+                "raw_gz_sha256": "777fa6b969eff233425e8b8da68d26b1d74c622994e50799133fc353ce883c2f",
+                "xdr_sha256": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/88/53/99/bucket-88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66.xdr.gz",
+                "raw_gz_bytes": 58471,
+                "raw_gz_sha256": "b63ad0bdf20b3f3f9974f417f6dad56527fb505d8e9a30e05a95d1ca6bb0a88d",
+                "xdr_sha256": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/9f/b4/98/bucket-9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29.xdr.gz",
+                "raw_gz_bytes": 1885823,
+                "raw_gz_sha256": "9d8e617ea468932df9f2b059d6c39e6166a81f3080c020b32fbe06a0cc01c7b3",
+                "xdr_sha256": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/e9/54/5a/bucket-e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6.xdr.gz",
+                "raw_gz_bytes": 11020035,
+                "raw_gz_sha256": "39f523506e480db4fbca14cb29291f1d403ed557eead4ea2a8639f132e3c3136",
+                "xdr_sha256": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "content_hash_verified": true
+              }
+            ],
+            "disposition": "ARCHIVED",
+            "last_modified": 56858064,
+            "live_until": null,
+            "value_sha256": "a21cd2969178ed3e02a220f405b208f97ce1be199073366558e35877f0d54d6a",
+            "key_sha256": "d8776dd377bac7a190d368fb9df02768109c7688c997580a3ee783f7fda0391b",
+            "bucket_share": "1398102885"
+          }
+        ]
       }
     },
     {
@@ -1218,6 +1668,231 @@
         "contract": "CCCCIQSDILITHMM7PBSLVDT5MISSY7R26MNZXCX4H7J5JQ5FPIYOGYFS",
         "result": "entry live, lastModifiedLedgerSeq=62479028, liveUntilLedgerSeq=64552468",
         "reading": "sanity row: lastModified equals the post-restore update at 62479028 (restore at 62478869)."
+      },
+      "hot_archive": {
+        "archive_base_url": "https://history.stellar.org/prd/core-live/core_live_001",
+        "observations": [
+          {
+            "checkpoint": 60065023,
+            "has_url": "https://history.stellar.org/prd/core-live/core_live_001/history/03/94/84/history-039484ff.json",
+            "has_sha256": "86e2e6db25489023a76a0aa4984e5117f187afc911cbc3387cb724a21897d099",
+            "has_current_ledger": 60065023,
+            "buckets": [
+              {
+                "hash": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/c0/a1/60/bucket-c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3.xdr.gz",
+                "raw_gz_bytes": 110,
+                "raw_gz_sha256": "df6037de6fd289db8ad6e50164bfd48dd2e035ef7c5761652471ddbba8c84ef1",
+                "xdr_sha256": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/d5/6d/17/bucket-d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0.xdr.gz",
+                "raw_gz_bytes": 254,
+                "raw_gz_sha256": "89b14259e0fb857a4183ffc586d10a8d41ecfcb891cc7c5734cad402ade18c1d",
+                "xdr_sha256": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/06/2e/ab/bucket-062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07.xdr.gz",
+                "raw_gz_bytes": 255,
+                "raw_gz_sha256": "51e50f0c9b8681dcd326e31697f079e15aeadda8c9dbb2b22f4708d281f58db0",
+                "xdr_sha256": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/03/9b/ca/bucket-039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004.xdr.gz",
+                "raw_gz_bytes": 215,
+                "raw_gz_sha256": "6c4f38f1aea41557fc04826f25d2a8d2fb944a25887b78cb4be0f68947b8687a",
+                "xdr_sha256": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/24/1f/e0/bucket-241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8.xdr.gz",
+                "raw_gz_bytes": 382,
+                "raw_gz_sha256": "5b411de7929f9ca5609459bbff8cdf3a16cbe298609d84b01003516df842e4d6",
+                "xdr_sha256": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/fc/4d/70/bucket-fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574.xdr.gz",
+                "raw_gz_bytes": 906,
+                "raw_gz_sha256": "871a5ccaddbbcdf92a1fe2817443318b4250d80888341b0bd89dfcc996d0f5a5",
+                "xdr_sha256": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/8b/62/10/bucket-8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3.xdr.gz",
+                "raw_gz_bytes": 1487,
+                "raw_gz_sha256": "6976754cdfded43301fabb3c0b5f14f96525f52295a23338a99c8e53669ccfb9",
+                "xdr_sha256": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/49/26/87/bucket-492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7.xdr.gz",
+                "raw_gz_bytes": 2329,
+                "raw_gz_sha256": "6d7608dae09fa1b907655c3bec58262861888727d89238d43c98aa9ede7854dd",
+                "xdr_sha256": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/f2/d4/fb/bucket-f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb.xdr.gz",
+                "raw_gz_bytes": 6211,
+                "raw_gz_sha256": "777fa6b969eff233425e8b8da68d26b1d74c622994e50799133fc353ce883c2f",
+                "xdr_sha256": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/88/53/99/bucket-88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66.xdr.gz",
+                "raw_gz_bytes": 58471,
+                "raw_gz_sha256": "b63ad0bdf20b3f3f9974f417f6dad56527fb505d8e9a30e05a95d1ca6bb0a88d",
+                "xdr_sha256": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/9f/b4/98/bucket-9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29.xdr.gz",
+                "raw_gz_bytes": 1885823,
+                "raw_gz_sha256": "9d8e617ea468932df9f2b059d6c39e6166a81f3080c020b32fbe06a0cc01c7b3",
+                "xdr_sha256": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/e9/54/5a/bucket-e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6.xdr.gz",
+                "raw_gz_bytes": 11020035,
+                "raw_gz_sha256": "39f523506e480db4fbca14cb29291f1d403ed557eead4ea2a8639f132e3c3136",
+                "xdr_sha256": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "content_hash_verified": true
+              }
+            ],
+            "disposition": "ARCHIVED",
+            "last_modified": 56858064,
+            "live_until": null,
+            "value_sha256": "a21cd2969178ed3e02a220f405b208f97ce1be199073366558e35877f0d54d6a",
+            "key_sha256": "d8776dd377bac7a190d368fb9df02768109c7688c997580a3ee783f7fda0391b",
+            "bucket_share": "1804860709"
+          },
+          {
+            "checkpoint": 60065087,
+            "has_url": "https://history.stellar.org/prd/core-live/core_live_001/history/03/94/85/history-0394853f.json",
+            "has_sha256": "bc80df89ae6ea569decb1945a60eac0ef5ee9c31d26dec99c863415fe7f3ebdb",
+            "has_current_ledger": 60065087,
+            "buckets": [
+              {
+                "hash": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/c0/a1/60/bucket-c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3.xdr.gz",
+                "raw_gz_bytes": 110,
+                "raw_gz_sha256": "df6037de6fd289db8ad6e50164bfd48dd2e035ef7c5761652471ddbba8c84ef1",
+                "xdr_sha256": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/d5/6d/17/bucket-d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0.xdr.gz",
+                "raw_gz_bytes": 254,
+                "raw_gz_sha256": "89b14259e0fb857a4183ffc586d10a8d41ecfcb891cc7c5734cad402ade18c1d",
+                "xdr_sha256": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/06/2e/ab/bucket-062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07.xdr.gz",
+                "raw_gz_bytes": 255,
+                "raw_gz_sha256": "51e50f0c9b8681dcd326e31697f079e15aeadda8c9dbb2b22f4708d281f58db0",
+                "xdr_sha256": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/03/9b/ca/bucket-039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004.xdr.gz",
+                "raw_gz_bytes": 215,
+                "raw_gz_sha256": "6c4f38f1aea41557fc04826f25d2a8d2fb944a25887b78cb4be0f68947b8687a",
+                "xdr_sha256": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/24/1f/e0/bucket-241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8.xdr.gz",
+                "raw_gz_bytes": 382,
+                "raw_gz_sha256": "5b411de7929f9ca5609459bbff8cdf3a16cbe298609d84b01003516df842e4d6",
+                "xdr_sha256": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/fc/4d/70/bucket-fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574.xdr.gz",
+                "raw_gz_bytes": 906,
+                "raw_gz_sha256": "871a5ccaddbbcdf92a1fe2817443318b4250d80888341b0bd89dfcc996d0f5a5",
+                "xdr_sha256": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/8b/62/10/bucket-8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3.xdr.gz",
+                "raw_gz_bytes": 1487,
+                "raw_gz_sha256": "6976754cdfded43301fabb3c0b5f14f96525f52295a23338a99c8e53669ccfb9",
+                "xdr_sha256": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/49/26/87/bucket-492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7.xdr.gz",
+                "raw_gz_bytes": 2329,
+                "raw_gz_sha256": "6d7608dae09fa1b907655c3bec58262861888727d89238d43c98aa9ede7854dd",
+                "xdr_sha256": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/f2/d4/fb/bucket-f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb.xdr.gz",
+                "raw_gz_bytes": 6211,
+                "raw_gz_sha256": "777fa6b969eff233425e8b8da68d26b1d74c622994e50799133fc353ce883c2f",
+                "xdr_sha256": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/88/53/99/bucket-88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66.xdr.gz",
+                "raw_gz_bytes": 58471,
+                "raw_gz_sha256": "b63ad0bdf20b3f3f9974f417f6dad56527fb505d8e9a30e05a95d1ca6bb0a88d",
+                "xdr_sha256": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/9f/b4/98/bucket-9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29.xdr.gz",
+                "raw_gz_bytes": 1885823,
+                "raw_gz_sha256": "9d8e617ea468932df9f2b059d6c39e6166a81f3080c020b32fbe06a0cc01c7b3",
+                "xdr_sha256": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/e9/54/5a/bucket-e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6.xdr.gz",
+                "raw_gz_bytes": 11020035,
+                "raw_gz_sha256": "39f523506e480db4fbca14cb29291f1d403ed557eead4ea2a8639f132e3c3136",
+                "xdr_sha256": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "content_hash_verified": true
+              }
+            ],
+            "disposition": "ARCHIVED",
+            "last_modified": 56858064,
+            "live_until": null,
+            "value_sha256": "a21cd2969178ed3e02a220f405b208f97ce1be199073366558e35877f0d54d6a",
+            "key_sha256": "d8776dd377bac7a190d368fb9df02768109c7688c997580a3ee783f7fda0391b",
+            "bucket_share": "1804860709"
+          }
+        ]
       }
     },
     {
@@ -1258,6 +1933,231 @@
         "contract": "CCCCIQSDILITHMM7PBSLVDT5MISSY7R26MNZXCX4H7J5JQ5FPIYOGYFS",
         "result": "entry live, lastModifiedLedgerSeq=62479028, liveUntilLedgerSeq=64552468",
         "reading": "sanity row: lastModified equals the post-restore update at 62479028 (restore at 62478869)."
+      },
+      "hot_archive": {
+        "archive_base_url": "https://history.stellar.org/prd/core-live/core_live_001",
+        "observations": [
+          {
+            "checkpoint": 60065023,
+            "has_url": "https://history.stellar.org/prd/core-live/core_live_001/history/03/94/84/history-039484ff.json",
+            "has_sha256": "86e2e6db25489023a76a0aa4984e5117f187afc911cbc3387cb724a21897d099",
+            "has_current_ledger": 60065023,
+            "buckets": [
+              {
+                "hash": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/c0/a1/60/bucket-c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3.xdr.gz",
+                "raw_gz_bytes": 110,
+                "raw_gz_sha256": "df6037de6fd289db8ad6e50164bfd48dd2e035ef7c5761652471ddbba8c84ef1",
+                "xdr_sha256": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/d5/6d/17/bucket-d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0.xdr.gz",
+                "raw_gz_bytes": 254,
+                "raw_gz_sha256": "89b14259e0fb857a4183ffc586d10a8d41ecfcb891cc7c5734cad402ade18c1d",
+                "xdr_sha256": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/06/2e/ab/bucket-062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07.xdr.gz",
+                "raw_gz_bytes": 255,
+                "raw_gz_sha256": "51e50f0c9b8681dcd326e31697f079e15aeadda8c9dbb2b22f4708d281f58db0",
+                "xdr_sha256": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/03/9b/ca/bucket-039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004.xdr.gz",
+                "raw_gz_bytes": 215,
+                "raw_gz_sha256": "6c4f38f1aea41557fc04826f25d2a8d2fb944a25887b78cb4be0f68947b8687a",
+                "xdr_sha256": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/24/1f/e0/bucket-241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8.xdr.gz",
+                "raw_gz_bytes": 382,
+                "raw_gz_sha256": "5b411de7929f9ca5609459bbff8cdf3a16cbe298609d84b01003516df842e4d6",
+                "xdr_sha256": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/fc/4d/70/bucket-fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574.xdr.gz",
+                "raw_gz_bytes": 906,
+                "raw_gz_sha256": "871a5ccaddbbcdf92a1fe2817443318b4250d80888341b0bd89dfcc996d0f5a5",
+                "xdr_sha256": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/8b/62/10/bucket-8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3.xdr.gz",
+                "raw_gz_bytes": 1487,
+                "raw_gz_sha256": "6976754cdfded43301fabb3c0b5f14f96525f52295a23338a99c8e53669ccfb9",
+                "xdr_sha256": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/49/26/87/bucket-492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7.xdr.gz",
+                "raw_gz_bytes": 2329,
+                "raw_gz_sha256": "6d7608dae09fa1b907655c3bec58262861888727d89238d43c98aa9ede7854dd",
+                "xdr_sha256": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/f2/d4/fb/bucket-f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb.xdr.gz",
+                "raw_gz_bytes": 6211,
+                "raw_gz_sha256": "777fa6b969eff233425e8b8da68d26b1d74c622994e50799133fc353ce883c2f",
+                "xdr_sha256": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/88/53/99/bucket-88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66.xdr.gz",
+                "raw_gz_bytes": 58471,
+                "raw_gz_sha256": "b63ad0bdf20b3f3f9974f417f6dad56527fb505d8e9a30e05a95d1ca6bb0a88d",
+                "xdr_sha256": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/9f/b4/98/bucket-9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29.xdr.gz",
+                "raw_gz_bytes": 1885823,
+                "raw_gz_sha256": "9d8e617ea468932df9f2b059d6c39e6166a81f3080c020b32fbe06a0cc01c7b3",
+                "xdr_sha256": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/e9/54/5a/bucket-e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6.xdr.gz",
+                "raw_gz_bytes": 11020035,
+                "raw_gz_sha256": "39f523506e480db4fbca14cb29291f1d403ed557eead4ea2a8639f132e3c3136",
+                "xdr_sha256": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "content_hash_verified": true
+              }
+            ],
+            "disposition": "ARCHIVED",
+            "last_modified": 56858064,
+            "live_until": null,
+            "value_sha256": "a21cd2969178ed3e02a220f405b208f97ce1be199073366558e35877f0d54d6a",
+            "key_sha256": "d8776dd377bac7a190d368fb9df02768109c7688c997580a3ee783f7fda0391b",
+            "bucket_share": "1804860709"
+          },
+          {
+            "checkpoint": 60065087,
+            "has_url": "https://history.stellar.org/prd/core-live/core_live_001/history/03/94/85/history-0394853f.json",
+            "has_sha256": "bc80df89ae6ea569decb1945a60eac0ef5ee9c31d26dec99c863415fe7f3ebdb",
+            "has_current_ledger": 60065087,
+            "buckets": [
+              {
+                "hash": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/c0/a1/60/bucket-c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3.xdr.gz",
+                "raw_gz_bytes": 110,
+                "raw_gz_sha256": "df6037de6fd289db8ad6e50164bfd48dd2e035ef7c5761652471ddbba8c84ef1",
+                "xdr_sha256": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/d5/6d/17/bucket-d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0.xdr.gz",
+                "raw_gz_bytes": 254,
+                "raw_gz_sha256": "89b14259e0fb857a4183ffc586d10a8d41ecfcb891cc7c5734cad402ade18c1d",
+                "xdr_sha256": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/06/2e/ab/bucket-062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07.xdr.gz",
+                "raw_gz_bytes": 255,
+                "raw_gz_sha256": "51e50f0c9b8681dcd326e31697f079e15aeadda8c9dbb2b22f4708d281f58db0",
+                "xdr_sha256": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/03/9b/ca/bucket-039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004.xdr.gz",
+                "raw_gz_bytes": 215,
+                "raw_gz_sha256": "6c4f38f1aea41557fc04826f25d2a8d2fb944a25887b78cb4be0f68947b8687a",
+                "xdr_sha256": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/24/1f/e0/bucket-241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8.xdr.gz",
+                "raw_gz_bytes": 382,
+                "raw_gz_sha256": "5b411de7929f9ca5609459bbff8cdf3a16cbe298609d84b01003516df842e4d6",
+                "xdr_sha256": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/fc/4d/70/bucket-fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574.xdr.gz",
+                "raw_gz_bytes": 906,
+                "raw_gz_sha256": "871a5ccaddbbcdf92a1fe2817443318b4250d80888341b0bd89dfcc996d0f5a5",
+                "xdr_sha256": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/8b/62/10/bucket-8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3.xdr.gz",
+                "raw_gz_bytes": 1487,
+                "raw_gz_sha256": "6976754cdfded43301fabb3c0b5f14f96525f52295a23338a99c8e53669ccfb9",
+                "xdr_sha256": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/49/26/87/bucket-492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7.xdr.gz",
+                "raw_gz_bytes": 2329,
+                "raw_gz_sha256": "6d7608dae09fa1b907655c3bec58262861888727d89238d43c98aa9ede7854dd",
+                "xdr_sha256": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/f2/d4/fb/bucket-f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb.xdr.gz",
+                "raw_gz_bytes": 6211,
+                "raw_gz_sha256": "777fa6b969eff233425e8b8da68d26b1d74c622994e50799133fc353ce883c2f",
+                "xdr_sha256": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/88/53/99/bucket-88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66.xdr.gz",
+                "raw_gz_bytes": 58471,
+                "raw_gz_sha256": "b63ad0bdf20b3f3f9974f417f6dad56527fb505d8e9a30e05a95d1ca6bb0a88d",
+                "xdr_sha256": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/9f/b4/98/bucket-9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29.xdr.gz",
+                "raw_gz_bytes": 1885823,
+                "raw_gz_sha256": "9d8e617ea468932df9f2b059d6c39e6166a81f3080c020b32fbe06a0cc01c7b3",
+                "xdr_sha256": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/e9/54/5a/bucket-e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6.xdr.gz",
+                "raw_gz_bytes": 11020035,
+                "raw_gz_sha256": "39f523506e480db4fbca14cb29291f1d403ed557eead4ea2a8639f132e3c3136",
+                "xdr_sha256": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "content_hash_verified": true
+              }
+            ],
+            "disposition": "ARCHIVED",
+            "last_modified": 56858064,
+            "live_until": null,
+            "value_sha256": "a21cd2969178ed3e02a220f405b208f97ce1be199073366558e35877f0d54d6a",
+            "key_sha256": "d8776dd377bac7a190d368fb9df02768109c7688c997580a3ee783f7fda0391b",
+            "bucket_share": "1804860709"
+          }
+        ]
       }
     },
     {
@@ -1989,6 +2889,231 @@
         "ledger": 61093624,
         "variant": "RESTORED",
         "value_sha256": "8aca92a6e2319a265c16bae16277c9d595125eaa2f8e41aaa044dc3e8d43e243"
+      },
+      "hot_archive": {
+        "archive_base_url": "https://history.stellar.org/prd/core-live/core_live_001",
+        "observations": [
+          {
+            "checkpoint": 60065023,
+            "has_url": "https://history.stellar.org/prd/core-live/core_live_001/history/03/94/84/history-039484ff.json",
+            "has_sha256": "86e2e6db25489023a76a0aa4984e5117f187afc911cbc3387cb724a21897d099",
+            "has_current_ledger": 60065023,
+            "buckets": [
+              {
+                "hash": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/c0/a1/60/bucket-c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3.xdr.gz",
+                "raw_gz_bytes": 110,
+                "raw_gz_sha256": "df6037de6fd289db8ad6e50164bfd48dd2e035ef7c5761652471ddbba8c84ef1",
+                "xdr_sha256": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/d5/6d/17/bucket-d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0.xdr.gz",
+                "raw_gz_bytes": 254,
+                "raw_gz_sha256": "89b14259e0fb857a4183ffc586d10a8d41ecfcb891cc7c5734cad402ade18c1d",
+                "xdr_sha256": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/06/2e/ab/bucket-062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07.xdr.gz",
+                "raw_gz_bytes": 255,
+                "raw_gz_sha256": "51e50f0c9b8681dcd326e31697f079e15aeadda8c9dbb2b22f4708d281f58db0",
+                "xdr_sha256": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/03/9b/ca/bucket-039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004.xdr.gz",
+                "raw_gz_bytes": 215,
+                "raw_gz_sha256": "6c4f38f1aea41557fc04826f25d2a8d2fb944a25887b78cb4be0f68947b8687a",
+                "xdr_sha256": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/24/1f/e0/bucket-241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8.xdr.gz",
+                "raw_gz_bytes": 382,
+                "raw_gz_sha256": "5b411de7929f9ca5609459bbff8cdf3a16cbe298609d84b01003516df842e4d6",
+                "xdr_sha256": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/fc/4d/70/bucket-fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574.xdr.gz",
+                "raw_gz_bytes": 906,
+                "raw_gz_sha256": "871a5ccaddbbcdf92a1fe2817443318b4250d80888341b0bd89dfcc996d0f5a5",
+                "xdr_sha256": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/8b/62/10/bucket-8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3.xdr.gz",
+                "raw_gz_bytes": 1487,
+                "raw_gz_sha256": "6976754cdfded43301fabb3c0b5f14f96525f52295a23338a99c8e53669ccfb9",
+                "xdr_sha256": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/49/26/87/bucket-492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7.xdr.gz",
+                "raw_gz_bytes": 2329,
+                "raw_gz_sha256": "6d7608dae09fa1b907655c3bec58262861888727d89238d43c98aa9ede7854dd",
+                "xdr_sha256": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/f2/d4/fb/bucket-f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb.xdr.gz",
+                "raw_gz_bytes": 6211,
+                "raw_gz_sha256": "777fa6b969eff233425e8b8da68d26b1d74c622994e50799133fc353ce883c2f",
+                "xdr_sha256": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/88/53/99/bucket-88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66.xdr.gz",
+                "raw_gz_bytes": 58471,
+                "raw_gz_sha256": "b63ad0bdf20b3f3f9974f417f6dad56527fb505d8e9a30e05a95d1ca6bb0a88d",
+                "xdr_sha256": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/9f/b4/98/bucket-9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29.xdr.gz",
+                "raw_gz_bytes": 1885823,
+                "raw_gz_sha256": "9d8e617ea468932df9f2b059d6c39e6166a81f3080c020b32fbe06a0cc01c7b3",
+                "xdr_sha256": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/e9/54/5a/bucket-e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6.xdr.gz",
+                "raw_gz_bytes": 11020035,
+                "raw_gz_sha256": "39f523506e480db4fbca14cb29291f1d403ed557eead4ea2a8639f132e3c3136",
+                "xdr_sha256": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "content_hash_verified": true
+              }
+            ],
+            "disposition": "ARCHIVED",
+            "last_modified": 56663367,
+            "live_until": null,
+            "value_sha256": "8aca92a6e2319a265c16bae16277c9d595125eaa2f8e41aaa044dc3e8d43e243",
+            "key_sha256": "f8c5833a89d86b42b7c4f76745010ab6062f684a8ed14f69b22394d11ee4580f",
+            "bucket_share": "9499986612"
+          },
+          {
+            "checkpoint": 60065087,
+            "has_url": "https://history.stellar.org/prd/core-live/core_live_001/history/03/94/85/history-0394853f.json",
+            "has_sha256": "bc80df89ae6ea569decb1945a60eac0ef5ee9c31d26dec99c863415fe7f3ebdb",
+            "has_current_ledger": 60065087,
+            "buckets": [
+              {
+                "hash": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/c0/a1/60/bucket-c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3.xdr.gz",
+                "raw_gz_bytes": 110,
+                "raw_gz_sha256": "df6037de6fd289db8ad6e50164bfd48dd2e035ef7c5761652471ddbba8c84ef1",
+                "xdr_sha256": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/d5/6d/17/bucket-d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0.xdr.gz",
+                "raw_gz_bytes": 254,
+                "raw_gz_sha256": "89b14259e0fb857a4183ffc586d10a8d41ecfcb891cc7c5734cad402ade18c1d",
+                "xdr_sha256": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/06/2e/ab/bucket-062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07.xdr.gz",
+                "raw_gz_bytes": 255,
+                "raw_gz_sha256": "51e50f0c9b8681dcd326e31697f079e15aeadda8c9dbb2b22f4708d281f58db0",
+                "xdr_sha256": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/03/9b/ca/bucket-039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004.xdr.gz",
+                "raw_gz_bytes": 215,
+                "raw_gz_sha256": "6c4f38f1aea41557fc04826f25d2a8d2fb944a25887b78cb4be0f68947b8687a",
+                "xdr_sha256": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/24/1f/e0/bucket-241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8.xdr.gz",
+                "raw_gz_bytes": 382,
+                "raw_gz_sha256": "5b411de7929f9ca5609459bbff8cdf3a16cbe298609d84b01003516df842e4d6",
+                "xdr_sha256": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/fc/4d/70/bucket-fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574.xdr.gz",
+                "raw_gz_bytes": 906,
+                "raw_gz_sha256": "871a5ccaddbbcdf92a1fe2817443318b4250d80888341b0bd89dfcc996d0f5a5",
+                "xdr_sha256": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/8b/62/10/bucket-8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3.xdr.gz",
+                "raw_gz_bytes": 1487,
+                "raw_gz_sha256": "6976754cdfded43301fabb3c0b5f14f96525f52295a23338a99c8e53669ccfb9",
+                "xdr_sha256": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/49/26/87/bucket-492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7.xdr.gz",
+                "raw_gz_bytes": 2329,
+                "raw_gz_sha256": "6d7608dae09fa1b907655c3bec58262861888727d89238d43c98aa9ede7854dd",
+                "xdr_sha256": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/f2/d4/fb/bucket-f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb.xdr.gz",
+                "raw_gz_bytes": 6211,
+                "raw_gz_sha256": "777fa6b969eff233425e8b8da68d26b1d74c622994e50799133fc353ce883c2f",
+                "xdr_sha256": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/88/53/99/bucket-88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66.xdr.gz",
+                "raw_gz_bytes": 58471,
+                "raw_gz_sha256": "b63ad0bdf20b3f3f9974f417f6dad56527fb505d8e9a30e05a95d1ca6bb0a88d",
+                "xdr_sha256": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/9f/b4/98/bucket-9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29.xdr.gz",
+                "raw_gz_bytes": 1885823,
+                "raw_gz_sha256": "9d8e617ea468932df9f2b059d6c39e6166a81f3080c020b32fbe06a0cc01c7b3",
+                "xdr_sha256": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/e9/54/5a/bucket-e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6.xdr.gz",
+                "raw_gz_bytes": 11020035,
+                "raw_gz_sha256": "39f523506e480db4fbca14cb29291f1d403ed557eead4ea2a8639f132e3c3136",
+                "xdr_sha256": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "content_hash_verified": true
+              }
+            ],
+            "disposition": "ARCHIVED",
+            "last_modified": 56663367,
+            "live_until": null,
+            "value_sha256": "8aca92a6e2319a265c16bae16277c9d595125eaa2f8e41aaa044dc3e8d43e243",
+            "key_sha256": "f8c5833a89d86b42b7c4f76745010ab6062f684a8ed14f69b22394d11ee4580f",
+            "bucket_share": "9499986612"
+          }
+        ]
       }
     },
     {
@@ -2023,7 +3148,232 @@
         "variant": "CREATED",
         "value_sha256": "8aca92a6e2319a265c16bae16277c9d595125eaa2f8e41aaa044dc3e8d43e243"
       },
-      "s_event": null
+      "s_event": null,
+      "hot_archive": {
+        "archive_base_url": "https://history.stellar.org/prd/core-live/core_live_001",
+        "observations": [
+          {
+            "checkpoint": 60065023,
+            "has_url": "https://history.stellar.org/prd/core-live/core_live_001/history/03/94/84/history-039484ff.json",
+            "has_sha256": "86e2e6db25489023a76a0aa4984e5117f187afc911cbc3387cb724a21897d099",
+            "has_current_ledger": 60065023,
+            "buckets": [
+              {
+                "hash": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/c0/a1/60/bucket-c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3.xdr.gz",
+                "raw_gz_bytes": 110,
+                "raw_gz_sha256": "df6037de6fd289db8ad6e50164bfd48dd2e035ef7c5761652471ddbba8c84ef1",
+                "xdr_sha256": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/d5/6d/17/bucket-d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0.xdr.gz",
+                "raw_gz_bytes": 254,
+                "raw_gz_sha256": "89b14259e0fb857a4183ffc586d10a8d41ecfcb891cc7c5734cad402ade18c1d",
+                "xdr_sha256": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/06/2e/ab/bucket-062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07.xdr.gz",
+                "raw_gz_bytes": 255,
+                "raw_gz_sha256": "51e50f0c9b8681dcd326e31697f079e15aeadda8c9dbb2b22f4708d281f58db0",
+                "xdr_sha256": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/03/9b/ca/bucket-039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004.xdr.gz",
+                "raw_gz_bytes": 215,
+                "raw_gz_sha256": "6c4f38f1aea41557fc04826f25d2a8d2fb944a25887b78cb4be0f68947b8687a",
+                "xdr_sha256": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/24/1f/e0/bucket-241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8.xdr.gz",
+                "raw_gz_bytes": 382,
+                "raw_gz_sha256": "5b411de7929f9ca5609459bbff8cdf3a16cbe298609d84b01003516df842e4d6",
+                "xdr_sha256": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/fc/4d/70/bucket-fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574.xdr.gz",
+                "raw_gz_bytes": 906,
+                "raw_gz_sha256": "871a5ccaddbbcdf92a1fe2817443318b4250d80888341b0bd89dfcc996d0f5a5",
+                "xdr_sha256": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/8b/62/10/bucket-8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3.xdr.gz",
+                "raw_gz_bytes": 1487,
+                "raw_gz_sha256": "6976754cdfded43301fabb3c0b5f14f96525f52295a23338a99c8e53669ccfb9",
+                "xdr_sha256": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/49/26/87/bucket-492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7.xdr.gz",
+                "raw_gz_bytes": 2329,
+                "raw_gz_sha256": "6d7608dae09fa1b907655c3bec58262861888727d89238d43c98aa9ede7854dd",
+                "xdr_sha256": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/f2/d4/fb/bucket-f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb.xdr.gz",
+                "raw_gz_bytes": 6211,
+                "raw_gz_sha256": "777fa6b969eff233425e8b8da68d26b1d74c622994e50799133fc353ce883c2f",
+                "xdr_sha256": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/88/53/99/bucket-88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66.xdr.gz",
+                "raw_gz_bytes": 58471,
+                "raw_gz_sha256": "b63ad0bdf20b3f3f9974f417f6dad56527fb505d8e9a30e05a95d1ca6bb0a88d",
+                "xdr_sha256": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/9f/b4/98/bucket-9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29.xdr.gz",
+                "raw_gz_bytes": 1885823,
+                "raw_gz_sha256": "9d8e617ea468932df9f2b059d6c39e6166a81f3080c020b32fbe06a0cc01c7b3",
+                "xdr_sha256": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/e9/54/5a/bucket-e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6.xdr.gz",
+                "raw_gz_bytes": 11020035,
+                "raw_gz_sha256": "39f523506e480db4fbca14cb29291f1d403ed557eead4ea2a8639f132e3c3136",
+                "xdr_sha256": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "content_hash_verified": true
+              }
+            ],
+            "disposition": "ARCHIVED",
+            "last_modified": 56663367,
+            "live_until": null,
+            "value_sha256": "8aca92a6e2319a265c16bae16277c9d595125eaa2f8e41aaa044dc3e8d43e243",
+            "key_sha256": "f8c5833a89d86b42b7c4f76745010ab6062f684a8ed14f69b22394d11ee4580f",
+            "bucket_share": "9499986612"
+          },
+          {
+            "checkpoint": 60065087,
+            "has_url": "https://history.stellar.org/prd/core-live/core_live_001/history/03/94/85/history-0394853f.json",
+            "has_sha256": "bc80df89ae6ea569decb1945a60eac0ef5ee9c31d26dec99c863415fe7f3ebdb",
+            "has_current_ledger": 60065087,
+            "buckets": [
+              {
+                "hash": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/c0/a1/60/bucket-c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3.xdr.gz",
+                "raw_gz_bytes": 110,
+                "raw_gz_sha256": "df6037de6fd289db8ad6e50164bfd48dd2e035ef7c5761652471ddbba8c84ef1",
+                "xdr_sha256": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/d5/6d/17/bucket-d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0.xdr.gz",
+                "raw_gz_bytes": 254,
+                "raw_gz_sha256": "89b14259e0fb857a4183ffc586d10a8d41ecfcb891cc7c5734cad402ade18c1d",
+                "xdr_sha256": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/06/2e/ab/bucket-062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07.xdr.gz",
+                "raw_gz_bytes": 255,
+                "raw_gz_sha256": "51e50f0c9b8681dcd326e31697f079e15aeadda8c9dbb2b22f4708d281f58db0",
+                "xdr_sha256": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/03/9b/ca/bucket-039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004.xdr.gz",
+                "raw_gz_bytes": 215,
+                "raw_gz_sha256": "6c4f38f1aea41557fc04826f25d2a8d2fb944a25887b78cb4be0f68947b8687a",
+                "xdr_sha256": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/24/1f/e0/bucket-241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8.xdr.gz",
+                "raw_gz_bytes": 382,
+                "raw_gz_sha256": "5b411de7929f9ca5609459bbff8cdf3a16cbe298609d84b01003516df842e4d6",
+                "xdr_sha256": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/fc/4d/70/bucket-fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574.xdr.gz",
+                "raw_gz_bytes": 906,
+                "raw_gz_sha256": "871a5ccaddbbcdf92a1fe2817443318b4250d80888341b0bd89dfcc996d0f5a5",
+                "xdr_sha256": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/8b/62/10/bucket-8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3.xdr.gz",
+                "raw_gz_bytes": 1487,
+                "raw_gz_sha256": "6976754cdfded43301fabb3c0b5f14f96525f52295a23338a99c8e53669ccfb9",
+                "xdr_sha256": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/49/26/87/bucket-492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7.xdr.gz",
+                "raw_gz_bytes": 2329,
+                "raw_gz_sha256": "6d7608dae09fa1b907655c3bec58262861888727d89238d43c98aa9ede7854dd",
+                "xdr_sha256": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/f2/d4/fb/bucket-f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb.xdr.gz",
+                "raw_gz_bytes": 6211,
+                "raw_gz_sha256": "777fa6b969eff233425e8b8da68d26b1d74c622994e50799133fc353ce883c2f",
+                "xdr_sha256": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/88/53/99/bucket-88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66.xdr.gz",
+                "raw_gz_bytes": 58471,
+                "raw_gz_sha256": "b63ad0bdf20b3f3f9974f417f6dad56527fb505d8e9a30e05a95d1ca6bb0a88d",
+                "xdr_sha256": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/9f/b4/98/bucket-9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29.xdr.gz",
+                "raw_gz_bytes": 1885823,
+                "raw_gz_sha256": "9d8e617ea468932df9f2b059d6c39e6166a81f3080c020b32fbe06a0cc01c7b3",
+                "xdr_sha256": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/e9/54/5a/bucket-e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6.xdr.gz",
+                "raw_gz_bytes": 11020035,
+                "raw_gz_sha256": "39f523506e480db4fbca14cb29291f1d403ed557eead4ea2a8639f132e3c3136",
+                "xdr_sha256": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "content_hash_verified": true
+              }
+            ],
+            "disposition": "ARCHIVED",
+            "last_modified": 56663367,
+            "live_until": null,
+            "value_sha256": "8aca92a6e2319a265c16bae16277c9d595125eaa2f8e41aaa044dc3e8d43e243",
+            "key_sha256": "f8c5833a89d86b42b7c4f76745010ab6062f684a8ed14f69b22394d11ee4580f",
+            "bucket_share": "9499986612"
+          }
+        ]
+      }
     },
     {
       "identity": {
@@ -3156,6 +4506,231 @@
         "ledger": 61740465,
         "variant": "RESTORED",
         "value_sha256": "b552711ee00da9a4fa3bbbeed74831639143474f2f0be91c3d63e0de3b8f4669"
+      },
+      "hot_archive": {
+        "archive_base_url": "https://history.stellar.org/prd/core-live/core_live_001",
+        "observations": [
+          {
+            "checkpoint": 60065023,
+            "has_url": "https://history.stellar.org/prd/core-live/core_live_001/history/03/94/84/history-039484ff.json",
+            "has_sha256": "86e2e6db25489023a76a0aa4984e5117f187afc911cbc3387cb724a21897d099",
+            "has_current_ledger": 60065023,
+            "buckets": [
+              {
+                "hash": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/c0/a1/60/bucket-c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3.xdr.gz",
+                "raw_gz_bytes": 110,
+                "raw_gz_sha256": "df6037de6fd289db8ad6e50164bfd48dd2e035ef7c5761652471ddbba8c84ef1",
+                "xdr_sha256": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/d5/6d/17/bucket-d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0.xdr.gz",
+                "raw_gz_bytes": 254,
+                "raw_gz_sha256": "89b14259e0fb857a4183ffc586d10a8d41ecfcb891cc7c5734cad402ade18c1d",
+                "xdr_sha256": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/06/2e/ab/bucket-062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07.xdr.gz",
+                "raw_gz_bytes": 255,
+                "raw_gz_sha256": "51e50f0c9b8681dcd326e31697f079e15aeadda8c9dbb2b22f4708d281f58db0",
+                "xdr_sha256": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/03/9b/ca/bucket-039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004.xdr.gz",
+                "raw_gz_bytes": 215,
+                "raw_gz_sha256": "6c4f38f1aea41557fc04826f25d2a8d2fb944a25887b78cb4be0f68947b8687a",
+                "xdr_sha256": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/24/1f/e0/bucket-241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8.xdr.gz",
+                "raw_gz_bytes": 382,
+                "raw_gz_sha256": "5b411de7929f9ca5609459bbff8cdf3a16cbe298609d84b01003516df842e4d6",
+                "xdr_sha256": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/fc/4d/70/bucket-fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574.xdr.gz",
+                "raw_gz_bytes": 906,
+                "raw_gz_sha256": "871a5ccaddbbcdf92a1fe2817443318b4250d80888341b0bd89dfcc996d0f5a5",
+                "xdr_sha256": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/8b/62/10/bucket-8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3.xdr.gz",
+                "raw_gz_bytes": 1487,
+                "raw_gz_sha256": "6976754cdfded43301fabb3c0b5f14f96525f52295a23338a99c8e53669ccfb9",
+                "xdr_sha256": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/49/26/87/bucket-492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7.xdr.gz",
+                "raw_gz_bytes": 2329,
+                "raw_gz_sha256": "6d7608dae09fa1b907655c3bec58262861888727d89238d43c98aa9ede7854dd",
+                "xdr_sha256": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/f2/d4/fb/bucket-f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb.xdr.gz",
+                "raw_gz_bytes": 6211,
+                "raw_gz_sha256": "777fa6b969eff233425e8b8da68d26b1d74c622994e50799133fc353ce883c2f",
+                "xdr_sha256": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/88/53/99/bucket-88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66.xdr.gz",
+                "raw_gz_bytes": 58471,
+                "raw_gz_sha256": "b63ad0bdf20b3f3f9974f417f6dad56527fb505d8e9a30e05a95d1ca6bb0a88d",
+                "xdr_sha256": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/9f/b4/98/bucket-9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29.xdr.gz",
+                "raw_gz_bytes": 1885823,
+                "raw_gz_sha256": "9d8e617ea468932df9f2b059d6c39e6166a81f3080c020b32fbe06a0cc01c7b3",
+                "xdr_sha256": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/e9/54/5a/bucket-e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6.xdr.gz",
+                "raw_gz_bytes": 11020035,
+                "raw_gz_sha256": "39f523506e480db4fbca14cb29291f1d403ed557eead4ea2a8639f132e3c3136",
+                "xdr_sha256": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "content_hash_verified": true
+              }
+            ],
+            "disposition": "ARCHIVED",
+            "last_modified": 56872633,
+            "live_until": null,
+            "value_sha256": "b552711ee00da9a4fa3bbbeed74831639143474f2f0be91c3d63e0de3b8f4669",
+            "key_sha256": "d3abe081de703f8fc9ded3b17ec34204042c8181a0b02d91d01c50389d350072",
+            "bucket_share": "64034255169612"
+          },
+          {
+            "checkpoint": 60065087,
+            "has_url": "https://history.stellar.org/prd/core-live/core_live_001/history/03/94/85/history-0394853f.json",
+            "has_sha256": "bc80df89ae6ea569decb1945a60eac0ef5ee9c31d26dec99c863415fe7f3ebdb",
+            "has_current_ledger": 60065087,
+            "buckets": [
+              {
+                "hash": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/c0/a1/60/bucket-c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3.xdr.gz",
+                "raw_gz_bytes": 110,
+                "raw_gz_sha256": "df6037de6fd289db8ad6e50164bfd48dd2e035ef7c5761652471ddbba8c84ef1",
+                "xdr_sha256": "c0a160c2e483637be5a2ff92da6127d26e0dc19a26aba0289543152499a6b7a3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/d5/6d/17/bucket-d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0.xdr.gz",
+                "raw_gz_bytes": 254,
+                "raw_gz_sha256": "89b14259e0fb857a4183ffc586d10a8d41ecfcb891cc7c5734cad402ade18c1d",
+                "xdr_sha256": "d56d17ee7bd6af22ffb7652912f55dae02217f2b3850dc8466afc002976299c0",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/06/2e/ab/bucket-062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07.xdr.gz",
+                "raw_gz_bytes": 255,
+                "raw_gz_sha256": "51e50f0c9b8681dcd326e31697f079e15aeadda8c9dbb2b22f4708d281f58db0",
+                "xdr_sha256": "062eab4860fe9e53a996583d4525e31633a11b5918b966f27332d16f55b10d07",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/03/9b/ca/bucket-039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004.xdr.gz",
+                "raw_gz_bytes": 215,
+                "raw_gz_sha256": "6c4f38f1aea41557fc04826f25d2a8d2fb944a25887b78cb4be0f68947b8687a",
+                "xdr_sha256": "039bcaa789fd75f54ad8ec518ebf35ae673d135b208fb7073d17e77c74479004",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/24/1f/e0/bucket-241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8.xdr.gz",
+                "raw_gz_bytes": 382,
+                "raw_gz_sha256": "5b411de7929f9ca5609459bbff8cdf3a16cbe298609d84b01003516df842e4d6",
+                "xdr_sha256": "241fe0285d11a757303c14904b718f2c03e71b33e5774e999c64e2de6ebb14f8",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/fc/4d/70/bucket-fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574.xdr.gz",
+                "raw_gz_bytes": 906,
+                "raw_gz_sha256": "871a5ccaddbbcdf92a1fe2817443318b4250d80888341b0bd89dfcc996d0f5a5",
+                "xdr_sha256": "fc4d708452c768519ee1b6d14220731e0165b9bf65c81ebb8b8751aed0f3a574",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/8b/62/10/bucket-8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3.xdr.gz",
+                "raw_gz_bytes": 1487,
+                "raw_gz_sha256": "6976754cdfded43301fabb3c0b5f14f96525f52295a23338a99c8e53669ccfb9",
+                "xdr_sha256": "8b62101d55ede91f27d4965fec7734df86580faa0553c1af8b4684ef905f99e3",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/49/26/87/bucket-492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7.xdr.gz",
+                "raw_gz_bytes": 2329,
+                "raw_gz_sha256": "6d7608dae09fa1b907655c3bec58262861888727d89238d43c98aa9ede7854dd",
+                "xdr_sha256": "492687b3f45f8a1a0615083eec37a6f837893c75d6023c46e9e432d8f74e6ca7",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/f2/d4/fb/bucket-f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb.xdr.gz",
+                "raw_gz_bytes": 6211,
+                "raw_gz_sha256": "777fa6b969eff233425e8b8da68d26b1d74c622994e50799133fc353ce883c2f",
+                "xdr_sha256": "f2d4fb2c7e44b7f4b03a1b134678a0fc690809cfc1eee1e2b15714f5902fddeb",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/88/53/99/bucket-88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66.xdr.gz",
+                "raw_gz_bytes": 58471,
+                "raw_gz_sha256": "b63ad0bdf20b3f3f9974f417f6dad56527fb505d8e9a30e05a95d1ca6bb0a88d",
+                "xdr_sha256": "88539991189d24d8061f4afa41fc5ee45220fb4b1e700a293e7adb73f2902f66",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/9f/b4/98/bucket-9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29.xdr.gz",
+                "raw_gz_bytes": 1885823,
+                "raw_gz_sha256": "9d8e617ea468932df9f2b059d6c39e6166a81f3080c020b32fbe06a0cc01c7b3",
+                "xdr_sha256": "9fb498ce6a972987b1223a0fbed1684b54072eac8efe1cae7b9acf778df0eb29",
+                "content_hash_verified": true
+              },
+              {
+                "hash": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "url": "https://history.stellar.org/prd/core-live/core_live_001/bucket/e9/54/5a/bucket-e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6.xdr.gz",
+                "raw_gz_bytes": 11020035,
+                "raw_gz_sha256": "39f523506e480db4fbca14cb29291f1d403ed557eead4ea2a8639f132e3c3136",
+                "xdr_sha256": "e9545a7797254593f968cf84eb3823e8f14b4e54f1fadaad48587632e216b7a6",
+                "content_hash_verified": true
+              }
+            ],
+            "disposition": "ARCHIVED",
+            "last_modified": 56872633,
+            "live_until": null,
+            "value_sha256": "b552711ee00da9a4fa3bbbeed74831639143474f2f0be91c3d63e0de3b8f4669",
+            "key_sha256": "d3abe081de703f8fc9ded3b17ec34204042c8181a0b02d91d01c50389d350072",
+            "bucket_share": "64034255169612"
+          }
+        ]
       }
     },
     {
@@ -3583,5 +5158,5 @@
       "s_event": null
     }
   ],
-  "integrity_sha256": "bed86f8fe3c32111e4ad6da35fcc34d7cd345a5614e34f012949a75a82922e96"
+  "integrity_sha256": "974135f2216b838d347004d7018071936dfa496425dfe0886f4416539ae6c117"
 }

@@ -37,9 +37,9 @@ var oldArtifactDigests = map[string]string{
 
 // v2ArtifactDigests pins the v2 adjudication outputs.
 var v2ArtifactDigests = map[string]string{
-	"adjudication-v2.manifest.json":          "035715feffa8cd77d780e4d1c2228674541a1cf0378ffce64de489d7f02aac5b",
-	"adjudication-v2.csv":                    "23aa1c187262cee51868482ba945ce516c01a4f733aef5ed8b37b560cb2cbbf1",
-	"testdata/adjudication-v2.evidence.json": "b7164608898baa325f59223358554d896f6a3127d7f5109a282abd162154b0a9",
+	"adjudication-v2.manifest.json":          "cd004f11ce9fb7df8eb69231088e688ea75bed2abb5154972d8c3192c2f116c8",
+	"adjudication-v2.csv":                    "8686846cd88199288de0b26ea838d39bae5f3167d5fa7ef56eec4f6f8ebad5b4",
+	"testdata/adjudication-v2.evidence.json": "2b176b61f7099f816b972df865ce0e7cbcfa6bd3eb6fb4256f0b87795d6428c9",
 }
 
 func sha256File(t *testing.T, path string) string {
@@ -82,6 +82,7 @@ type v2Identity struct {
 type v2Row struct {
 	Identity         v2Identity `json:"identity"`
 	Class            string     `json:"class"`
+	ProofLeg         string     `json:"proof_leg"`
 	FinalBucketShare string     `json:"final_bucket_share"`
 }
 
@@ -149,24 +150,34 @@ func TestV2ManifestGateAndKnownRows(t *testing.T) {
 		t.Fatalf("known rows missing from manifest: %v", known)
 	}
 
-	// The two rows that were UNRESOLVED until the Route B history-archive
-	// proof (A-01 leg 4) must classify GHOST.
-	leg4 := map[string]bool{
-		"GBVWJ5KBWJCFUCIKGIXBRXQURRNZVRSMDGTTRCO7GUUXIHUMFT5KLNWZ": false,
-		"GCG7DFGUFGDOPG74T77MS5SVWKVCQFKDX6KP4HN2QWHMJYBSUWBFBYOV": false,
+	// All 6 GHOST rows must be proven by A-01 leg 4 (the chain-pinned,
+	// TTL-assumption-free hot-archive fingerprint): the four rows initially
+	// proven by legs 1+2 were re-proven on review because those legs cannot
+	// exclude a pure TTL extension in (W, L).
+	ghosts := map[string]bool{
+		"GACMBVFG56MWHDW7FRWA6MYIVKQ77SUT3C4J24MI5UBBKVU2RAD2DFE2/CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75": false,
+		"GACMBVFG56MWHDW7FRWA6MYIVKQ77SUT3C4J24MI5UBBKVU2RAD2DFE2/CDTKPWPLOURQA2SGTKTUQOWRCBZEORB4BWBOMJ3D3ZTQQSGE5F6JBQLV": false,
+		"GBOMDHO2SCHUGZD5ZNMOYB5JYCXGH7Y4AJOGJQK4KR5LBZ64RBDGKFDP/CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA": false,
+		"GBVWJ5KBWJCFUCIKGIXBRXQURRNZVRSMDGTTRCO7GUUXIHUMFT5KLNWZ/CAUIKL3IYGMERDRUN6YSCLWVAKIFG5Q4YJHUKM4S4NJZQIA3BAS6OJPK": false,
+		"GCG7DFGUFGDOPG74T77MS5SVWKVCQFKDX6KP4HN2QWHMJYBSUWBFBYOV/CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA": false,
+		"GD4BMPMTXZQZ24UNBYSYNX3KV5B5XVS37JKE3FZKUEOUNG36F6BS4R7L/CAUIKL3IYGMERDRUN6YSCLWVAKIFG5Q4YJHUKM4S4NJZQIA3BAS6OJPK": false,
 	}
 	for _, r := range m.Rows {
-		if _, ok := leg4[r.Identity.Address]; !ok {
+		if r.Class != "GHOST" {
 			continue
 		}
-		if r.Class != "GHOST" {
-			t.Fatalf("leg-4 row %s: class=%s, want GHOST", r.Identity.Address, r.Class)
+		k := r.Identity.Address + "/" + r.Identity.AssetID
+		if _, ok := ghosts[k]; !ok {
+			t.Fatalf("unexpected GHOST identity %s", k)
 		}
-		leg4[r.Identity.Address] = true
+		if !strings.HasPrefix(r.ProofLeg, "A01-leg4") {
+			t.Fatalf("GHOST row %s: proof_leg=%q, want A-01 leg 4", k, r.ProofLeg)
+		}
+		ghosts[k] = true
 	}
-	for addr, seen := range leg4 {
+	for k, seen := range ghosts {
 		if !seen {
-			t.Fatalf("leg-4 row %s missing from manifest", addr)
+			t.Fatalf("GHOST identity %s missing from manifest", k)
 		}
 	}
 

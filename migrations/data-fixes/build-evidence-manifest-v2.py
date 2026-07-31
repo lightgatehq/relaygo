@@ -51,7 +51,7 @@ Usage:
       --reslist JSON [--reslist JSON ...] \
       --corroboration rpc-corroboration.json \
       [--hot-archive-run1 JSON ...] [--hot-archive-run2 JSON ...] \
-      --out evidence.json
+      --expect-count 58 --out evidence.json
 """
 import argparse
 import csv
@@ -68,6 +68,7 @@ _spec = importlib.util.spec_from_file_location(
 _mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_mod)
 evidence_integrity = _mod.evidence_integrity
+_atomic_write = _mod._atomic_write
 
 POOLS = (
     "CAJJZSGMMM3PD7N33TAPHGBUGTB43OC73HVIK2L2G6BNGGGYOSSYBXBD",
@@ -138,15 +139,32 @@ def with_bucket_share(ev, ptype, rindex):
 
 
 def load_hot_archive(paths):
-    """Load cdp-proof hot-archive outputs keyed by checkpoint."""
+    """Load cdp-proof hot-archive outputs keyed by checkpoint. Several
+    findings files may cover the same checkpoint (disjoint wallet sets);
+    they must agree on the HAS/bucket artifacts and are merged."""
     out = {}
     for p in paths:
         with open(p) as f:
             doc = json.load(f)
         cp = doc["checkpoint"]
         if cp in out:
-            raise SystemExit(f"FATAL: duplicate hot-archive checkpoint {cp}")
-        out[cp] = doc
+            prev = out[cp]
+            if prev["has_sha256"] != doc["has_sha256"]:
+                raise SystemExit(f"FATAL: same-run HAS digest conflict at "
+                                 f"checkpoint {cp}")
+            if [x["raw_gz_sha256"] for x in prev["hot_buckets"]] != \
+                    [x["raw_gz_sha256"] for x in doc["hot_buckets"]]:
+                raise SystemExit(f"FATAL: same-run bucket digest conflict "
+                                 f"at checkpoint {cp}")
+            seen = {f["wallet"] for f in prev["findings"]}
+            for f in doc["findings"]:
+                if f["wallet"] in seen:
+                    raise SystemExit(f"FATAL: duplicate hot-archive findings "
+                                     f"for {f['wallet'][:8]} at checkpoint "
+                                     f"{cp}")
+            prev["findings"].extend(doc["findings"])
+        else:
+            out[cp] = doc
     return out
 
 
@@ -192,6 +210,9 @@ def main():
     ap.add_argument("--hot-archive-run1", action="append", default=[])
     ap.add_argument("--hot-archive-run2", action="append", default=[])
     ap.add_argument("--out", required=True)
+    ap.add_argument("--expect-count", type=int, required=True,
+                    help="mandatory exact input row count (58 for the #101 "
+                         "row set); a truncated --rows CSV fails loudly")
     args = ap.parse_args()
 
     run1 = load_run(args.run1)
@@ -210,6 +231,9 @@ def main():
 
     with open(args.rows) as f:
         rows = list(csv.DictReader(f))
+    if len(rows) != args.expect_count:
+        raise SystemExit(f"FATAL: expected {args.expect_count} input rows, "
+                         f"got {len(rows)} (truncated or wrong --rows file)")
 
     ledger_table = {}
     for seq, doc in sorted(run1.items()):
@@ -375,9 +399,9 @@ def main():
         "identities": identities,
     }
     manifest["integrity_sha256"] = evidence_integrity(manifest)
-    with open(args.out, "w") as f:
-        json.dump(manifest, f, indent=2)
-        f.write("\n")
+    _atomic_write(args.out,
+                  lambda f: (json.dump(manifest, f, indent=2),
+                             f.write("\n")))
     silent = sum(1 for e in identities if not e["events_at_L"])
     print(f"evidence: {len(identities)} identities, {len(run1)} ledgers, "
           f"{silent} silent at L, byte-identical across 2 runs")

@@ -20,10 +20,16 @@ Boundary coverage (packet P1.1 / sprint 01-PLAN Task 1):
   fingerprint via hot_archive_ghost (untouched-since-W ghost),
   hot_archive_live_at_early (entry not yet archived at the pre-L
   checkpoint — refusal), hot_archive_absent (entry missing from the hot
-  archive — refusal).
+  archive — refusal), hot_archive_overrides_s_event (leg 4 outranks the
+  TTL-assumption-dependent legs 1+2), hot_archive_refusal_binding (a
+  non-decisive leg-4 observation refuses even when legs 1+2 would ghost).
 Mutation tests: mutating a source digest or the event order is fatal (D-03);
 leg-(4) shape mutations (LIVE key, lastModified != W, value mismatch,
 early checkpoint not before L) refuse to classify.
+Generator safeguards: a truncated input fails the mandatory expect-count
+with no outputs written; a failed rerun removes any prior run's CSV (and
+manifest, for pre-manifest failures) so a stale green adjudication is
+never presented as current.
 """
 
 import importlib.util
@@ -221,35 +227,63 @@ def fixtures():
         [hot_obs(4_999_999, "ABSENT"),
          hot_obs(5_000_063, "ABSENT")])]
     f["hot_archive_absent"] = (e, 3, {"UNRESOLVED": 1})
+
+    # Leg (4) precedence: this row ALSO has a legs-(1+2)-decisive s_event
+    # (RESTORED at S with the W image), but attached hot-archive evidence
+    # outranks the TTL-assumption-dependent legs.
+    e = base_evidence()
+    e["identities"] = [with_hot_archive(
+        identity(L, W, [], w_evt,
+                 {"ledger": S, "variant": "RESTORED", "value_sha256": V_R},
+                 restore_R=S),
+        [hot_obs(4_999_999, "ARCHIVED", W, V_W),
+         hot_obs(5_000_063, "ARCHIVED", W, V_W)])]
+    f["hot_archive_overrides_s_event"] = (e, 0, {"GHOST": 1})
+
+    # Leg (4) refusal is binding: legs (1)+(2) alone would ghost this row,
+    # but the attached hot-archive evidence is non-decisive (not archived
+    # at the pre-L checkpoint), so the row is UNRESOLVED — never demoted
+    # back to the assumption-dependent legs.
+    e = base_evidence()
+    e["identities"] = [with_hot_archive(
+        identity(L, W, [], w_evt,
+                 {"ledger": S, "variant": "RESTORED", "value_sha256": V_R},
+                 restore_R=S),
+        [hot_obs(4_999_999, "ABSENT"),
+         hot_obs(5_000_063, "ARCHIVED", W, V_W)])]
+    f["hot_archive_refusal_binding"] = (e, 3, {"UNRESOLVED": 1})
     for e, _, _ in f.values():
         e["integrity_sha256"] = evidence_integrity(e)
     return f
 
 
-def run_classifier(evidence, expect_count=None):
-    with tempfile.TemporaryDirectory() as td:
-        ep = os.path.join(td, "e.json")
-        with open(ep, "w") as fh:
-            json.dump(evidence, fh)
-        cmd = [sys.executable, CLASSIFIER, "--evidence", ep,
-               "--out-csv", os.path.join(td, "c.csv"),
-               "--out-manifest", os.path.join(td, "m.json")]
-        if expect_count is not None:
-            cmd += ["--expect-count", str(expect_count)]
-        p = subprocess.run(cmd, capture_output=True, text=True)
-        counts, csv_exists = {}, os.path.exists(os.path.join(td, "c.csv"))
-        mp = os.path.join(td, "m.json")
-        if os.path.exists(mp):
-            with open(mp) as fh:
-                counts = json.load(fh)["counts"]
-    return p.returncode, counts, csv_exists
+def run_classifier(evidence, expect_count, td=None):
+    if td is None:
+        with tempfile.TemporaryDirectory() as t:
+            return run_classifier(evidence, expect_count, t)
+    ep = os.path.join(td, "e.json")
+    with open(ep, "w") as fh:
+        json.dump(evidence, fh)
+    cmd = [sys.executable, CLASSIFIER, "--evidence", ep,
+           "--out-csv", os.path.join(td, "c.csv"),
+           "--out-manifest", os.path.join(td, "m.json"),
+           "--expect-count", str(expect_count)]
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    counts, rows = {}, []
+    csv_exists = os.path.exists(os.path.join(td, "c.csv"))
+    mp = os.path.join(td, "m.json")
+    if os.path.exists(mp):
+        with open(mp) as fh:
+            m = json.load(fh)
+        counts, rows = m["counts"], m["rows"]
+    return p.returncode, counts, csv_exists, rows
 
 
 class TestBoundaries(unittest.TestCase):
     def test_fixtures(self):
         for name, (e, code, counts) in fixtures().items():
             with self.subTest(fixture=name):
-                rc, got, csv_exists = run_classifier(e, expect_count=1)
+                rc, got, csv_exists, _ = run_classifier(e, expect_count=1)
                 self.assertEqual(rc, code, name)
                 self.assertEqual(got, counts, name)
                 self.assertEqual(csv_exists, code == 0, name)
@@ -269,7 +303,7 @@ class TestBoundaries(unittest.TestCase):
     def test_digest_mutation_fatal(self):
         e, _, _ = fixtures()["ghost_strict_interval"]
         e["ledgers"]["1000"]["lcm_xdr_sha256"] = digest(123456)
-        rc, _, _ = run_classifier(e, expect_count=1)
+        rc, _, _, _ = run_classifier(e, expect_count=1)
         self.assertEqual(rc, 2)
 
     def test_event_order_mutation_fatal(self):
@@ -279,32 +313,32 @@ class TestBoundaries(unittest.TestCase):
         # Even with a recomputed integrity root (i.e. the tamperer "fixes"
         # the hash), the order violation itself is fatal.
         e["integrity_sha256"] = evidence_integrity(e)
-        rc, _, _ = run_classifier(e, expect_count=1)
+        rc, _, _, _ = run_classifier(e, expect_count=1)
         self.assertEqual(rc, 2)
 
     def test_duplicate_identity_fatal(self):
         e, _, _ = fixtures()["restore_at_L"]
         e["identities"].append(e["identities"][0])
         e["integrity_sha256"] = evidence_integrity(e)
-        rc, _, _ = run_classifier(e)
+        rc, _, _, _ = run_classifier(e, expect_count=2)
         self.assertEqual(rc, 2)
 
     def test_expect_count_mismatch_fatal(self):
         e, _, _ = fixtures()["restore_at_L"]
-        rc, _, _ = run_classifier(e, expect_count=58)
+        rc, _, _, _ = run_classifier(e, expect_count=58)
         self.assertEqual(rc, 2)
 
     def test_missing_byte_identity_fatal(self):
         e, _, _ = fixtures()["restore_at_L"]
         e["byte_identity"] = {"runs": 1, "identical": False}
-        rc, _, _ = run_classifier(e, expect_count=1)
+        rc, _, _, _ = run_classifier(e, expect_count=1)
         self.assertEqual(rc, 2)
 
     def test_bucket_absent_unresolved(self):
         e, _, _ = fixtures()["restore_at_L"]
         e["identities"][0]["events_at_L"][0]["bucket_share"] = None
         e["integrity_sha256"] = evidence_integrity(e)
-        rc, counts, _ = run_classifier(e, expect_count=1)
+        rc, counts, _, _ = run_classifier(e, expect_count=1)
         self.assertEqual(rc, 3)
         self.assertEqual(counts, {"UNRESOLVED": 1})
 
@@ -312,7 +346,7 @@ class TestBoundaries(unittest.TestCase):
         e, _, _ = fixtures()["ghost_strict_interval"]
         e["identities"][0]["w_event"] = None
         e["integrity_sha256"] = evidence_integrity(e)
-        rc, counts, _ = run_classifier(e, expect_count=1)
+        rc, counts, _, _ = run_classifier(e, expect_count=1)
         self.assertEqual(rc, 3)
         self.assertEqual(counts, {"UNRESOLVED": 1})
 
@@ -321,7 +355,7 @@ class TestBoundaries(unittest.TestCase):
         obs = e["identities"][0]["hot_archive"]["observations"]
         mutate(obs)
         e["integrity_sha256"] = evidence_integrity(e)
-        rc, counts, _ = run_classifier(e, expect_count=1)
+        rc, counts, _, _ = run_classifier(e, expect_count=1)
         self.assertEqual(rc, 3)
         self.assertEqual(counts, {"UNRESOLVED": 1})
 
@@ -343,8 +377,71 @@ class TestBoundaries(unittest.TestCase):
         e["identities"][0]["hot_archive"]["observations"][0]["buckets"][0][
             "content_hash_verified"] = False
         e["integrity_sha256"] = evidence_integrity(e)
-        rc, _, _ = run_classifier(e, expect_count=1)
+        rc, _, _, _ = run_classifier(e, expect_count=1)
         self.assertEqual(rc, 2)
+
+    def test_leg4_precedence_proof_leg(self):
+        e, _, _ = fixtures()["hot_archive_overrides_s_event"]
+        rc, _, csv_exists, rows = run_classifier(e, expect_count=1)
+        self.assertEqual(rc, 0)
+        self.assertTrue(csv_exists)
+        self.assertEqual(rows[0]["class"], "GHOST")
+        self.assertEqual(rows[0]["proof_leg"],
+                         "A01-leg4:hot-archive-fingerprint")
+
+    def test_truncated_input_fatal_no_output(self):
+        # Two distinct identities (different L), then drop one: the
+        # mandatory expect-count must fail loudly and write nothing.
+        e, _, _ = fixtures()["hot_archive_ghost"]
+        r2, _, _ = fixtures()["restore_at_L"]
+        second = r2["identities"][0]
+        second["identity"] = dict(second["identity"], ledger=9_000_000)
+        e["identities"].append(second)
+        e["integrity_sha256"] = evidence_integrity(e)
+        with tempfile.TemporaryDirectory() as td:
+            rc, _, csv_exists, _ = run_classifier(e, expect_count=2, td=td)
+            self.assertEqual(rc, 0)
+            self.assertTrue(csv_exists)
+            e["identities"].pop()
+            e["integrity_sha256"] = evidence_integrity(e)
+            rc, _, csv_exists, _ = run_classifier(e, expect_count=2, td=td)
+            self.assertEqual(rc, 2)
+            self.assertFalse(csv_exists)
+            self.assertFalse(os.path.exists(os.path.join(td, "m.json")))
+
+    def test_failed_rerun_removes_stale_csv(self):
+        # A successful run leaves a green CSV; a poisoned rerun (digest
+        # mutation) must remove it rather than leave it presented as
+        # current.
+        with tempfile.TemporaryDirectory() as td:
+            e, _, _ = fixtures()["hot_archive_ghost"]
+            rc, _, csv_exists, _ = run_classifier(e, expect_count=1, td=td)
+            self.assertEqual(rc, 0)
+            self.assertTrue(csv_exists)
+            bad, _, _ = fixtures()["hot_archive_ghost"]
+            bad["ledgers"]["1000"]["lcm_xdr_sha256"] = digest(424242)
+            rc, _, csv_exists, _ = run_classifier(bad, expect_count=1, td=td)
+            self.assertEqual(rc, 2)
+            self.assertFalse(csv_exists)
+            self.assertFalse(os.path.exists(os.path.join(td, "m.json")))
+
+    def test_unresolved_rerun_removes_stale_csv(self):
+        # An unresolved rerun writes a FAILED-status manifest and removes
+        # the prior green CSV.
+        with tempfile.TemporaryDirectory() as td:
+            e, _, _ = fixtures()["hot_archive_ghost"]
+            rc, _, csv_exists, _ = run_classifier(e, expect_count=1, td=td)
+            self.assertEqual(rc, 0)
+            self.assertTrue(csv_exists)
+            bad, _, _ = fixtures()["hot_archive_absent"]
+            rc, counts, csv_exists, _ = run_classifier(bad, expect_count=1,
+                                                       td=td)
+            self.assertEqual(rc, 3)
+            self.assertEqual(counts, {"UNRESOLVED": 1})
+            self.assertFalse(csv_exists)
+            with open(os.path.join(td, "m.json")) as fh:
+                self.assertEqual(json.load(fh)["status"],
+                                 "FAILED-D03-unresolved")
 
 
 if __name__ == "__main__":

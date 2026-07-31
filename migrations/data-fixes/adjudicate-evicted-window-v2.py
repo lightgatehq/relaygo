@@ -37,23 +37,27 @@ EvictedLedgerKeys. Legs, in precedence order:
       entire live+hot-archive bucket set per checkpoint (~40 distinct
       checkpoints for this row set) — not practically available.
   (4) history-archive hot-archive fingerprint (Route B of sprint
-      D12-OPTIONS.md): for rows silent at L with verified W, passing the
-      leg-(1) arithmetic, but with NO post-L live post-image (legs 1+2
-      unavailable). The Stellar history archive's hot-archive section is
-      read at two checkpoints from raw HotArchiveBucketEntry XDR: C_early,
-      the last checkpoint strictly before L, and C_late, the checkpoint
-      containing L. GHOST requires, at BOTH checkpoints: the Positions entry
-      present as an ARCHIVED entry with lastModifiedLedgerSeq == W (a write
-      or restore after W would reset it — restore semantics chain-verified)
-      and the archived value byte-identical (SHA-256) to the final
-      post-image at W. Archive membership at C_early < L proves eviction
-      E <= C_early < L directly; archived-at-C_late with lastModified == W
-      is bounded no-restore evidence reaching past L (through C_late).
-      Because eviction is proven by membership, a pure TTL extension in
-      (W, L) is MOOT — it could only have delayed eviction, and eviction
-      before L is proven directly. Any other shape (LIVE key, entry ABSENT
-      from the hot archive at a required checkpoint, lastModified != W,
-      value mismatch) is a refusal: UNRESOLVED, never forced.
+      D12-OPTIONS.md): for any row silent at L with verified W that carries
+      hot-archive evidence. When present, this leg is evaluated BEFORE legs
+      (1)+(2): it is chain-pinned and free of the TTL-extension assumption,
+      and its refusals are binding (a row whose leg-4 evidence is
+      non-decisive is UNRESOLVED, never silently demoted to the
+      assumption-dependent legs). The Stellar history archive's hot-archive
+      section is read at two checkpoints from raw HotArchiveBucketEntry
+      XDR: C_early, the last checkpoint strictly before L, and C_late, the
+      checkpoint containing L. GHOST requires, at BOTH checkpoints: the
+      Positions entry present as an ARCHIVED entry with
+      lastModifiedLedgerSeq == W (a write or restore after W would reset
+      it — restore semantics chain-verified) and the archived value
+      byte-identical (SHA-256) to the final post-image at W. Archive
+      membership at C_early < L proves eviction E <= C_early < L directly;
+      archived-at-C_late with lastModified == W is bounded no-restore
+      evidence reaching past L (through C_late). Because eviction is proven
+      by membership, a pure TTL extension in (W, L) is MOOT — it could only
+      have delayed eviction, and eviction before L is proven directly. Any
+      other shape (LIVE key, entry ABSENT from the hot archive at a
+      required checkpoint, lastModified != W, value mismatch) is a refusal:
+      UNRESOLVED, never forced.
       Implementation note: the hot archive carries no TTL entries (zero
       LedgerEntryData::Ttl across all hot buckets at both checkpoints —
       empirically verified), so liveUntil is not recoverable from the
@@ -70,13 +74,18 @@ Leg (4) rows need no such assumption: eviction before L is proven by
 hot-archive membership, not by TTL arithmetic.
 
 Fail-closed (D-03): duplicate identities, missing endpoints, malformed or
-contradictory digests, contradictory post-images, unexpected row count, or
-any UNRESOLVED row are fatal — no CSV is emitted unless every input row
-resolves.
+contradictory digests, contradictory post-images, or any UNRESOLVED row are
+fatal — no CSV is emitted unless every input row resolves. The expected
+input identity count is MANDATORY (`--expect-count`, 58 for the #101 row
+set): a truncated input fails loudly. Outputs are written to temp files and
+atomically renamed on success; a failed rerun (validation failure, count
+mismatch, unresolved rows) removes any prior run's CSV (and, for
+pre-manifest failures, the manifest too) so a stale green adjudication is
+never presented as current.
 
 Usage:
   adjudicate-evicted-window-v2.py --evidence E.json --out-csv C.csv \
-      --out-manifest M.json [--expect-count 58]
+      --out-manifest M.json --expect-count 58
 Exit: 0 all resolved; 2 validation failure; 3 unresolved rows (manifest only).
 """
 
@@ -84,6 +93,7 @@ import argparse
 import csv
 import hashlib
 import json
+import os
 import sys
 
 SCHEMA = "v1-01-evidence/1"
@@ -336,6 +346,12 @@ def classify(row):
     W = int(w["ledger"])
     out["W_ledger"] = W
     out["W_verified"] = "true"
+    ha = row.get("hot_archive")
+    if ha is not None:
+        # Leg (4) is chain-pinned and assumption-free: when hot-archive
+        # evidence is attached it outranks the TTL-assumption-dependent
+        # legs (1)+(2), and its refusals are binding.
+        return _classify_leg4(row, out, w, W, L, old, ha)
     if L - W <= MAX_ENTRY_TTL:
         out["class"] = "UNRESOLVED"
         out["E_bound"] = W + MAX_ENTRY_TTL
@@ -348,9 +364,6 @@ def classify(row):
 
     s = row.get("s_event")
     if s is None:
-        ha = row.get("hot_archive")
-        if ha is not None:
-            return _classify_leg4(row, out, w, W, L, old, ha)
         scan = row.get("scan") or {}
         out["class"] = "UNRESOLVED"
         reason = (
@@ -483,12 +496,36 @@ def _classify_leg4(row, out, w, W, L, old, ha):
     return out
 
 
+def _atomic_write(path, write_fn):
+    """Write via a temp file + fsync + atomic rename: a crash mid-write can
+    never leave a truncated output presented as current."""
+    tmp = f"{path}.tmp-{os.getpid()}"
+    try:
+        with open(tmp, "w", newline="") as f:
+            write_fn(f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def _remove_stale(*paths):
+    """A failed rerun must never leave a prior run's outputs presented as
+    current (review: a stale green CSV is worse than none)."""
+    for p in paths:
+        if os.path.exists(p):
+            os.unlink(p)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--evidence", required=True)
     ap.add_argument("--out-csv", required=True)
     ap.add_argument("--out-manifest", required=True)
-    ap.add_argument("--expect-count", type=int, default=None)
+    ap.add_argument("--expect-count", type=int, required=True)
     args = ap.parse_args()
 
     with open(args.evidence) as f:
@@ -497,10 +534,12 @@ def main():
     try:
         validate_manifest(m)
     except Fatal as e:
+        _remove_stale(args.out_csv, args.out_manifest)
         print(f"FATAL: {e}", file=sys.stderr)
         return 2
 
-    if args.expect_count is not None and len(m["identities"]) != args.expect_count:
+    if len(m["identities"]) != args.expect_count:
+        _remove_stale(args.out_csv, args.out_manifest)
         print(f"FATAL: expected {args.expect_count} identities, got "
               f"{len(m['identities'])}", file=sys.stderr)
         return 2
@@ -524,10 +563,13 @@ def main():
         "rows": decisions,
     }
     if unresolved:
-        # D-03: report only — manifest for review, no CSV.
-        with open(args.out_manifest, "w") as f:
-            json.dump(manifest, f, indent=2)
-            f.write("\n")
+        # D-03: report only — manifest for review, no CSV. Any prior run's
+        # CSV is removed so a stale green adjudication is never presented
+        # as current.
+        _remove_stale(args.out_csv)
+        _atomic_write(args.out_manifest,
+                      lambda f: (json.dump(manifest, f, indent=2),
+                                 f.write("\n")))
         for d in unresolved:
             print(f"UNRESOLVED {identity_key(d['identity'])}: {d['reason']}",
                   file=sys.stderr)
@@ -535,7 +577,7 @@ def main():
               "emitted", file=sys.stderr)
         return 3
 
-    with open(args.out_csv, "w", newline="") as f:
+    def write_csv(f):
         w = csv.writer(f, lineterminator="\n")
         w.writerow(CSV_COLUMNS)
         for d in sorted(decisions, key=lambda d: identity_key(d["identity"])):
@@ -549,9 +591,11 @@ def main():
                 d["share_matches_old"], d["W_ledger"], d["W_verified"],
                 d["reason"],
             ])
-    with open(args.out_manifest, "w") as f:
-        json.dump(manifest, f, indent=2)
-        f.write("\n")
+
+    _atomic_write(args.out_csv, write_csv)
+    _atomic_write(args.out_manifest,
+                  lambda f: (json.dump(manifest, f, indent=2),
+                             f.write("\n")))
     print(f"resolved {len(decisions)} rows: "
           + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
     return 0
