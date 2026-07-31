@@ -124,3 +124,141 @@ all.
 Both old scripts run in a single transaction with an exact row-count guard:
 any count mismatch raises, which aborts the transaction (the trailing
 `COMMIT` then acts as a rollback).
+
+## Operative — v2 reinstatement repair (sprint V1-01, P2.2 artifacts)
+
+Reinstatement source (D-13 approved candidate): the **pre-delete export**.
+The 52 complete rows were extracted from the 2026-07-24 full-history dump of
+the Go fold's `gold_v2`
+(`s3://lightgate-mainnet-dumps-881075700466/relaygo-gold_v2/fullhistory-56567000-63626542/`,
+taken one day before the 2026-07-25 deletion) and verified 52/52 share-exact
+against the chain adjudication (EVIDENCE-D13 in the sprint directory).
+Provenance caveat the D-13 owner accepted: the dump is the Go fold's own
+canonical artifact (audit-fold lineage), not a byte-copy of the serving
+table, and it also contains the 6 chain-proven ghost rows — reinstate
+**only** from `reinstatement-full-rows.csv`, never from a broader query
+against that dump.
+
+| Artifact | Role |
+|---|---|
+| `reinstatement-full-rows.csv` | The 52 VALID_RESTORE rows, all 12 columns in table order. SHA-256 `98db142c93da9d550fa6eee124d174ddeafde33a5cc23baac98ce1200a7bd158` (pinned in `internal/store/orion/datafix_reinstatement_test.go`). |
+| `2026-07-reinstate-valid-restore-rows.sql` | The guarded repair. Single transaction; `\copy` into a temp table; asserts 52 input rows, zero duplicate identities, zero pre-existing target identities (conflict refusal), pinned input content digest `3479f72a87120d7cee780d935d051526`; explicit all-12-column INSERT; asserts 52 inserted; post-insert target digest check. Any mismatch RAISEs and aborts the whole transaction (D-09). Touches `blend_position_snapshots` only (D-07). |
+| `2026-07-verify-residual-eviction-ghosts.sql` | Residual check (D-08): asserts all 6 GHOST identities ABSENT; raises if any is present. Read-only — it never deletes. |
+
+Integrity: CSV SHA-256, 12-column schema, every SQL guard, and the ghost
+identity set are pinned in
+`internal/store/orion/datafix_reinstatement_test.go`; mutating any guard
+fails the suite. Negative controls (scratch DB): wrong expected count, one
+pre-existing target row, one altered nullable field, one altered metadata
+value, and one present ghost each abort; the happy path changes exactly 52
+rows. The staging rehearsal on the production-shaped dump (preflight →
+repair → ghost check → postflight, rollback, second-run determinism,
+refusal-on-rerun) is recorded in the sprint's `REHEARSAL-P3.2.md`.
+
+### Operator procedure (D-14 gated — execute only in the approved window)
+
+Serving target: the **Go fold's serving database `gold_v2` on the serving
+box** (`relaygo-gold_v2` lineage). Never testnet, never the relay.rs gold,
+never a stale audit copy. Run every step from this directory
+(`migrations/data-fixes/`) so the `\copy` path resolves. No credentials are
+embedded anywhere below — export the DSN for the approved window:
+
+```sh
+export GOLD_V2_DSN='postgres://…'   # operator-supplied, approved window only
+```
+
+1. **Preflight** — artifact integrity and the production-state assumption
+   (all 58 retracted rows absent):
+
+   ```sh
+   sha256sum reinstatement-full-rows.csv
+   # must print 98db142c93da9d550fa6eee124d174ddeafde33a5cc23baac98ce1200a7bd158
+
+   psql "$GOLD_V2_DSN" -v ON_ERROR_STOP=1 <<'SQL'
+   BEGIN;
+   CREATE TEMP TABLE preflight_identities (address text, protocol text, contract text,
+     asset_id text, position_type text, ledger bigint, class text, proof_leg text,
+     event_variants_at_L text, E_bound text, E_how text, S_ledger text, S_variant text,
+     final_bucket_share text, old_share_amount text, share_matches_old text,
+     W_ledger text, W_verified text, reason text) ON COMMIT DROP;
+   \copy preflight_identities FROM 'adjudication-v2.csv' WITH (FORMAT csv, HEADER true)
+   DO $$
+   DECLARE n integer;
+   BEGIN
+     SELECT count(*) INTO n FROM preflight_identities;
+     IF n <> 58 THEN RAISE EXCEPTION 'preflight expected 58 identities, got %', n; END IF;
+     SELECT count(*) INTO n FROM blend_position_snapshots s
+      WHERE EXISTS (SELECT 1 FROM preflight_identities r
+                     WHERE r.address = s.address AND r.protocol = s.protocol
+                       AND r.contract = s.contract AND r.asset_id = s.asset_id
+                       AND r.position_type = s.position_type::text AND r.ledger = s.ledger);
+     IF n <> 0 THEN RAISE EXCEPTION 'preflight expected all 58 retracted rows ABSENT, found %', n; END IF;
+   END $$;
+   COMMIT;
+   SQL
+   ```
+
+   (The temp table mirrors all 19 `adjudication-v2.csv` columns so `\copy`
+   loads the file as-is; only the 6-coordinate identity columns are used.)
+
+2. **Execute the repair** (single transaction; aborts cleanly on any
+   mismatch):
+
+   ```sh
+   psql "$GOLD_V2_DSN" -v ON_ERROR_STOP=1 -f 2026-07-reinstate-valid-restore-rows.sql
+   # expected output ends with: COPY 52 / DO / COMMIT
+   ```
+
+3. **Residual ghost check**:
+
+   ```sh
+   psql "$GOLD_V2_DSN" -v ON_ERROR_STOP=1 -f 2026-07-verify-residual-eviction-ghosts.sql
+   # expected: DO / COMMIT (any present ghost raises)
+   ```
+
+4. **Postflight** — exactly 52 rows changed, target digest pinned:
+
+   ```sh
+   psql "$GOLD_V2_DSN" -t -A -c "SELECT count(*) FROM blend_position_snapshots"
+   # must be the preflight count + 52
+   ```
+   The repair's own post-insert guard already verified the reinstated
+   content digest (`3479f72a87120d7cee780d935d051526`); record the psql
+   output of steps 2–4 verbatim as the execution transcript.
+
+5. **Rollback** (only if the postflight or a downstream check fails) —
+   delete exactly the 52 reinstated rows, identified by the same CSV:
+
+   ```sh
+   psql "$GOLD_V2_DSN" -v ON_ERROR_STOP=1 <<'SQL'
+   BEGIN;
+   CREATE TEMP TABLE rollback_rows (time timestamptz, address text, protocol text,
+     contract text, asset_id text, position_type position_type, share_amount numeric(40,0),
+     asset_amount numeric(40,0), usd_value numeric(40,18), apy numeric(12,8),
+     ledger bigint, metadata jsonb) ON COMMIT DROP;
+   \copy rollback_rows (time, address, protocol, contract, asset_id, position_type, share_amount, asset_amount, usd_value, apy, ledger, metadata) FROM 'reinstatement-full-rows.csv' WITH (FORMAT csv, HEADER true)
+   DO $$
+   DECLARE n integer; deleted integer;
+   BEGIN
+     SELECT count(*) INTO n FROM rollback_rows;
+     IF n <> 52 THEN RAISE EXCEPTION 'rollback input must carry exactly 52 rows, got %', n; END IF;
+     DELETE FROM blend_position_snapshots s USING rollback_rows r
+      WHERE s.address = r.address AND s.protocol = r.protocol AND s.contract = r.contract
+        AND s.asset_id = r.asset_id AND s.position_type = r.position_type AND s.ledger = r.ledger;
+     GET DIAGNOSTICS deleted = ROW_COUNT;
+     IF deleted <> 52 THEN RAISE EXCEPTION 'rollback expected exactly 52 rows deleted, got %', deleted; END IF;
+   END $$;
+   COMMIT;
+   SQL
+   ```
+
+**Stop conditions** — halt and escalate to the data owner on any of:
+the CSV SHA-256 does not match; preflight finds any of the 58 rows present
+(the production-state assumption is broken — do NOT run the repair); any
+`ERROR`/`RAISE` from steps 2–5 (the transaction aborts whole, there is no
+partial state — do not retry blindly, diagnose first); the ghost check
+raises (a chain-proven phantom is present in served gold); the post-repair
+row count differs from preflight + 52. A rerun of the repair against an
+already-repaired database aborts by design (idempotence-by-refusal) — that
+abort is expected behavior, not a failure to work around.
+
