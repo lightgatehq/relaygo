@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/daccred/lidapters/bindings"
-	"github.com/daccred/lidapters/blend/contracts"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/blend/contracts"
 )
 
 // exactEventNames are the 17 contract event names added to the activity_type

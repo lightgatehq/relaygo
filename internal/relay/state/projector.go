@@ -3,7 +3,7 @@ package state
 import (
 	"time"
 
-	"github.com/daccred/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 )
 
 // Projector is the relay-owned, protocol-agnostic state core. It is the harness

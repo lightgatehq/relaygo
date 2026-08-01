@@ -9,7 +9,7 @@ import (
 	"runtime/debug"
 	"sort"
 
-	"github.com/daccred/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 )
 
 // silverSnapshotSchema names what the dump's states payload is, so a consumer
@@ -66,7 +66,7 @@ func dumpSilverSnapshot(path string, ledgerSeq int64, states map[string]*binding
 	}{
 		Header: silverSnapshotHeader{
 			Ledger:           ledgerSeq,
-			LidaptersVersion: lidaptersModuleVersion(),
+			LidaptersVersion: lidaptersVersion(),
 			StateSHA256:      hex.EncodeToString(sum[:]),
 			Schema:           silverSnapshotSchema,
 		},
@@ -118,20 +118,19 @@ func marshalSnapshotStates(states map[string]*bindings.LedgerState) ([]byte, err
 	return append(buf, '}'), nil
 }
 
-// lidaptersModuleVersion reports the pinned lidapters module version from the
-// binary's build info — the schema authority for the LedgerState shape.
-func lidaptersModuleVersion() string {
+// lidaptersVersion reports the provenance of the adapter code that defines
+// the LedgerState shape. The lidapters library now lives in this repository
+// (internal/lidapters), so the schema authority is the host binary itself,
+// identified by its VCS revision.
+func lidaptersVersion() string {
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
-		return "unknown"
+		return "internal"
 	}
-	for _, dep := range info.Deps {
-		if dep.Path == "github.com/daccred/lidapters" {
-			if dep.Replace != nil {
-				return dep.Replace.Version + " (replace: " + dep.Replace.Path + ")"
-			}
-			return dep.Version
+	for _, s := range info.Settings {
+		if s.Key == "vcs.revision" {
+			return "internal@" + s.Value
 		}
 	}
-	return "unknown"
+	return "internal"
 }

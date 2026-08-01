@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/daccred/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 )
 
 // TestCuratedEnrichmentSurvivesFold proves the curated-preservation predicates:

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/daccred/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 	"github.com/orion/lightgate-relay/internal/db"
 	"github.com/orion/lightgate-relay/internal/outbox"
 )
