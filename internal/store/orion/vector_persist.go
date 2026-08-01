@@ -39,6 +39,7 @@ package orion
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -70,6 +71,17 @@ type vectorRows struct {
 	backstops      [][]any
 	summaries      [][]any
 	quarantine     [][]any
+	// AMM rows land in the per-protocol aquarius_* tables. Unlike the blend
+	// snapshot tables there is NO LAG/LATERAL change-only filter for them:
+	// AMM emission is write-driven at the relay layer (shapeAMMEmission keys
+	// rows to this ledger's entry writes), so every staged row is already a
+	// row the chain wrote — the upserts only provide re-run idempotence.
+	// Collected by BOTH write modes (collectLedger and collectAquariusLedger)
+	// and flushed by the shared persistAquarius.
+	ammPools           [][]any
+	ammComponents      [][]any
+	ammRewards         [][]any
+	aquariusActivities [][]any
 }
 
 func (v *vectorRows) collectLedger(lp LedgerPersist) {
@@ -79,7 +91,12 @@ func (v *vectorRows) collectLedger(lp LedgerPersist) {
 			continue
 		}
 		protocol := write.Protocol
+		v.collectAquariusWrite(closeTime, write)
 		for _, a := range write.Output.Activities {
+			if protocol == "aquarius" {
+				// Routed to aquarius_activities by collectAquariusWrite.
+				continue
+			}
 			meta := cloneMap(a.Metadata)
 			if a.Direction != "" {
 				meta["direction"] = a.Direction
@@ -223,6 +240,102 @@ func (v *vectorRows) collectLedger(lp LedgerPersist) {
 
 func quarantineRow(q bindings.QuarantineEvent) []any {
 	return []any{q.ID, q.AdapterID, q.LedgerSeq, q.TxHash, q.EventIndex, q.ContractID, q.Reason, q.RawEvent, mapJSON(q.Metadata)}
+}
+
+// collectAquariusLedger collects ONLY the aquarius-owned rows of one ledger —
+// the reproject (row-wise) write mode's hook: its per-ledger writers cover the
+// blend tables, while the aquarius tables are batch-collected here and flushed
+// once by persistAquarius, identically to the constructive path.
+func (v *vectorRows) collectAquariusLedger(lp LedgerPersist) {
+	closeTime := lp.CloseTime.UTC()
+	for _, write := range lp.Writes {
+		if write.Output == nil {
+			continue
+		}
+		v.collectAquariusWrite(closeTime, write)
+	}
+}
+
+// collectAquariusWrite flattens one adapter write's AMM slices (and, for the
+// aquarius protocol, its exact-name activity feed) into the staging rows.
+func (v *vectorRows) collectAquariusWrite(closeTime time.Time, write AdapterLedgerWrite) {
+	protocol := write.Protocol
+	if protocol == "aquarius" {
+		for _, a := range write.Output.Activities {
+			meta := cloneMap(a.Metadata)
+			if a.Direction != "" {
+				meta["direction"] = a.Direction
+			}
+			// The aquarius feed stores the EXACT on-chain event name (the
+			// adapter's era table keeps the vocabulary inside the table's
+			// CHECK constraint) — no normalization.
+			v.aquariusActivities = append(v.aquariusActivities, []any{
+				a.Address, protocol, string(a.ActivityType), a.ContractID, a.AssetID,
+				a.AmountRaw, a.ShareAmount, a.USDValue,
+				mapJSON(meta), a.TxHash, a.LedgerSeq, a.EventIndex, a.Timestamp.UTC(),
+			})
+		}
+	}
+	for _, p := range write.Output.AMMPools {
+		v.ammPools = append(v.ammPools, ammPoolRow(closeTime, protocol, p))
+	}
+	for _, c := range write.Output.AMMComponents {
+		var lower, upper any
+		if c.TickLower != nil {
+			lower = *c.TickLower
+		}
+		if c.TickUpper != nil {
+			upper = *c.TickUpper
+		}
+		v.ammComponents = append(v.ammComponents, []any{
+			closeTime, c.Address, protocol, c.PoolContractID, c.ComponentKind, c.AssetID,
+			c.AmountRaw, c.ShareAmountRaw, lower, upper, c.USDValue, c.APR,
+			c.LedgerSeq, mapJSON(c.Metadata),
+		})
+	}
+	for _, r := range write.Output.AMMRewards {
+		v.ammRewards = append(v.ammRewards, []any{
+			closeTime, r.Address, protocol, r.PoolContractID, r.RewardContract, r.RewardTokenID,
+			r.RewardKind, r.AmountRaw, r.USDValue, r.LedgerSeq, mapJSON(r.Metadata),
+		})
+	}
+}
+
+// ammPoolRow flattens one AMMPool into the aquarius_pool_snapshots stage row.
+// The reward machinery and concentrated fee-growth accumulators ride the
+// output's Metadata (the relay's AMM emission lifts them off the folded pool
+// state; the neutral AMMPool shape does not carry them as fields); they are
+// read back out here into their dedicated columns. The tokens column mirrors
+// the frozen DDL's ordered-array shape:
+// [{"asset_id": ..., "reserve_raw": ...}, ...] in on-chain token order.
+func ammPoolRow(closeTime time.Time, protocol string, p bindings.AMMPool) []any {
+	tokens := make([]map[string]string, 0, len(p.Tokens))
+	for _, t := range p.Tokens {
+		tokens = append(tokens, map[string]string{"asset_id": t.AssetID, "reserve_raw": t.ReserveRaw})
+	}
+	tokensJSON, _ := json.Marshal(tokens)
+
+	meta := p.Metadata
+	get := func(key string) string { return meta[key] }
+
+	// Concentrated frame columns hold values only for concentrated pools —
+	// the zero int is a real tick there, but for share-based types the whole
+	// frame is absent (SQL NULL).
+	var tickSpacing, currentTick any
+	if p.PoolType == "concentrated" {
+		tickSpacing = p.TickSpacing
+		currentTick = p.CurrentTick
+	}
+
+	return []any{
+		closeTime, protocol, p.ContractID, p.RouterContract, p.PoolHash, p.WasmHash, p.PoolType,
+		string(tokensJSON), p.TotalSharesRaw, p.FeeFractionRaw, p.ProtocolFeeFractionRaw,
+		p.AmplificationRaw, tickSpacing, p.SqrtPriceX96, currentTick, p.ActiveLiquidityRaw,
+		get("fee_growth_global_0_x128"), get("fee_growth_global_1_x128"), get("reward_tps"),
+		get("reward_expired_at"), get("reward_accumulated"), get("reward_last_time"),
+		get("working_supply"), get("reward_token"),
+		p.LedgerSeq, mapJSON(meta),
+	}
 }
 
 // stageAndInsert copies rows into a TEMP staging table (created ON COMMIT DROP
@@ -894,6 +1007,173 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows, changeOnly
 			borrow_cap_usd = EXCLUDED.borrow_cap_usd,
 			liquidation_price = EXCLUDED.liquidation_price,
 			metadata = EXCLUDED.metadata`, changeOnlyFloor)); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// persistAquarius flushes the aquarius_* staging rows — the shared write half
+// for BOTH gold write modes (the constructive path calls it from
+// persistVectorized's caller, the reproject path directly after its per-ledger
+// loop). Plain upserts on each table's dedupe key: row selection is
+// write-driven upstream, so the conflict handling only makes re-runs
+// idempotent. NOTE: the reproject orphan-sweep does not cover the aquarius
+// tables yet — a corrected reprojection over a previously folded range should
+// start from a fresh gold DB until it does.
+func persistAquarius(ctx context.Context, tx pgx.Tx, v *vectorRows) error {
+	withOrd := func(rows [][]any) [][]any {
+		out := make([][]any, len(rows))
+		for i, r := range rows {
+			out[i] = append(append(make([]any, 0, len(r)+1), r...), int64(i))
+		}
+		return out
+	}
+
+	// aquarius_pool_snapshots: one row per pool-instance write ledger.
+	if err := stageAndInsert(ctx, tx, "_stage_aq_pools", `
+		CREATE TEMP TABLE _stage_aq_pools (
+			ts TIMESTAMPTZ, protocol TEXT, contract TEXT, router_contract TEXT, pool_hash TEXT,
+			wasm_hash TEXT, pool_type TEXT, tokens TEXT, total_shares TEXT, fee_fraction TEXT,
+			protocol_fee_fraction TEXT, amplification TEXT, tick_spacing INT, sqrt_price_x96 TEXT,
+			current_tick INT, active_liquidity TEXT, fee_growth_0 TEXT, fee_growth_1 TEXT,
+			reward_tps TEXT, reward_expired_at TEXT, reward_accumulated TEXT, reward_last_time TEXT,
+			working_supply TEXT, reward_token TEXT, ledger BIGINT, metadata TEXT, ord BIGINT
+		) ON COMMIT DROP`,
+		[]string{"ts", "protocol", "contract", "router_contract", "pool_hash", "wasm_hash", "pool_type", "tokens", "total_shares", "fee_fraction", "protocol_fee_fraction", "amplification", "tick_spacing", "sqrt_price_x96", "current_tick", "active_liquidity", "fee_growth_0", "fee_growth_1", "reward_tps", "reward_expired_at", "reward_accumulated", "reward_last_time", "working_supply", "reward_token", "ledger", "metadata", "ord"},
+		withOrd(v.ammPools), `
+		INSERT INTO aquarius_pool_snapshots (
+			time, protocol, contract, router_contract, pool_hash, wasm_hash, pool_type, tokens,
+			total_shares, fee_fraction, protocol_fee_fraction, amplification, tick_spacing,
+			sqrt_price_x96, current_tick, active_liquidity, fee_growth_global_0_x128,
+			fee_growth_global_1_x128, reward_tps, reward_expired_at, reward_accumulated,
+			reward_last_time, working_supply, reward_token, ledger, metadata
+		)
+		SELECT DISTINCT ON (ts, ledger, contract)
+			ts, protocol, contract, NULLIF(router_contract,''), NULLIF(pool_hash,''), NULLIF(wasm_hash,''), pool_type,
+			tokens::jsonb, NULLIF(total_shares,'')::numeric, NULLIF(fee_fraction,'')::numeric,
+			NULLIF(protocol_fee_fraction,'')::numeric, NULLIF(amplification,'')::numeric, tick_spacing,
+			NULLIF(sqrt_price_x96,'')::numeric, current_tick, NULLIF(active_liquidity,'')::numeric,
+			NULLIF(fee_growth_0,'')::numeric, NULLIF(fee_growth_1,'')::numeric,
+			NULLIF(reward_tps,'')::numeric, NULLIF(reward_expired_at,'')::numeric,
+			NULLIF(reward_accumulated,'')::numeric, NULLIF(reward_last_time,'')::numeric,
+			NULLIF(working_supply,'')::numeric, NULLIF(reward_token,''), ledger, metadata::jsonb
+		FROM _stage_aq_pools
+		ORDER BY ts, ledger, contract, ord DESC
+		ON CONFLICT (time, ledger, contract) DO UPDATE SET
+			router_contract = EXCLUDED.router_contract,
+			pool_hash = EXCLUDED.pool_hash,
+			wasm_hash = EXCLUDED.wasm_hash,
+			pool_type = EXCLUDED.pool_type,
+			tokens = EXCLUDED.tokens,
+			total_shares = EXCLUDED.total_shares,
+			fee_fraction = EXCLUDED.fee_fraction,
+			protocol_fee_fraction = EXCLUDED.protocol_fee_fraction,
+			amplification = EXCLUDED.amplification,
+			tick_spacing = EXCLUDED.tick_spacing,
+			sqrt_price_x96 = EXCLUDED.sqrt_price_x96,
+			current_tick = EXCLUDED.current_tick,
+			active_liquidity = EXCLUDED.active_liquidity,
+			fee_growth_global_0_x128 = EXCLUDED.fee_growth_global_0_x128,
+			fee_growth_global_1_x128 = EXCLUDED.fee_growth_global_1_x128,
+			reward_tps = EXCLUDED.reward_tps,
+			reward_expired_at = EXCLUDED.reward_expired_at,
+			reward_accumulated = EXCLUDED.reward_accumulated,
+			reward_last_time = EXCLUDED.reward_last_time,
+			working_supply = EXCLUDED.working_supply,
+			reward_token = EXCLUDED.reward_token,
+			metadata = EXCLUDED.metadata`); err != nil {
+		return err
+	}
+
+	// aquarius_position_snapshots: one row per dirty position COMPONENT. The
+	// dedupe unique index carries COALESCEd tick bounds so distinct range
+	// positions of one owner in one pool stay distinct rows.
+	if err := stageAndInsert(ctx, tx, "_stage_aq_components", `
+		CREATE TEMP TABLE _stage_aq_components (
+			ts TIMESTAMPTZ, address TEXT, protocol TEXT, contract TEXT, component_kind TEXT,
+			asset_id TEXT, amount TEXT, share_amount TEXT, tick_lower INT, tick_upper INT,
+			usd_value TEXT, apr TEXT, ledger BIGINT, metadata TEXT, ord BIGINT
+		) ON COMMIT DROP`,
+		[]string{"ts", "address", "protocol", "contract", "component_kind", "asset_id", "amount", "share_amount", "tick_lower", "tick_upper", "usd_value", "apr", "ledger", "metadata", "ord"},
+		withOrd(v.ammComponents), `
+		INSERT INTO aquarius_position_snapshots (
+			time, address, protocol, contract, component_kind, asset_id, amount, share_amount,
+			tick_lower, tick_upper, usd_value, apr, ledger, metadata
+		)
+		SELECT DISTINCT ON (ts, ledger, address, contract, component_kind, asset_id, COALESCE(tick_lower, 0), COALESCE(tick_upper, 0))
+			ts, address, protocol, contract, component_kind, asset_id,
+			NULLIF(amount,'')::numeric, NULLIF(share_amount,'')::numeric,
+			tick_lower, tick_upper, NULLIF(usd_value,'')::numeric, NULLIF(apr,'')::numeric,
+			ledger, metadata::jsonb
+		FROM _stage_aq_components
+		ORDER BY ts, ledger, address, contract, component_kind, asset_id, COALESCE(tick_lower, 0), COALESCE(tick_upper, 0), ord DESC
+		ON CONFLICT (time, ledger, address, contract, component_kind, asset_id, COALESCE(tick_lower, 0), COALESCE(tick_upper, 0)) DO UPDATE SET
+			amount = EXCLUDED.amount,
+			share_amount = EXCLUDED.share_amount,
+			usd_value = EXCLUDED.usd_value,
+			apr = EXCLUDED.apr,
+			metadata = EXCLUDED.metadata`); err != nil {
+		return err
+	}
+
+	// aquarius_reward_snapshots: one row per UserRewardData checkpoint write.
+	if err := stageAndInsert(ctx, tx, "_stage_aq_rewards", `
+		CREATE TEMP TABLE _stage_aq_rewards (
+			ts TIMESTAMPTZ, address TEXT, protocol TEXT, contract TEXT, reward_contract TEXT,
+			reward_token TEXT, reward_kind TEXT, amount TEXT, usd_value TEXT, ledger BIGINT,
+			metadata TEXT, ord BIGINT
+		) ON COMMIT DROP`,
+		[]string{"ts", "address", "protocol", "contract", "reward_contract", "reward_token", "reward_kind", "amount", "usd_value", "ledger", "metadata", "ord"},
+		withOrd(v.ammRewards), `
+		INSERT INTO aquarius_reward_snapshots (
+			time, address, protocol, contract, reward_contract, reward_token, reward_kind,
+			amount, usd_value, ledger, metadata
+		)
+		SELECT DISTINCT ON (ts, ledger, address, contract, reward_token, reward_kind)
+			ts, address, protocol, contract, NULLIF(reward_contract,''), reward_token, reward_kind,
+			NULLIF(amount,'')::numeric, NULLIF(usd_value,'')::numeric, ledger, metadata::jsonb
+		FROM _stage_aq_rewards
+		ORDER BY ts, ledger, address, contract, reward_token, reward_kind, ord DESC
+		ON CONFLICT (time, ledger, address, contract, reward_token, reward_kind) DO UPDATE SET
+			reward_contract = EXCLUDED.reward_contract,
+			amount = EXCLUDED.amount,
+			usd_value = EXCLUDED.usd_value,
+			metadata = EXCLUDED.metadata`); err != nil {
+		return err
+	}
+
+	// aquarius_activities: the exact-name activity feed, upsert per
+	// (tx_hash, event_index, timestamp) like the blend feed.
+	if err := stageAndInsert(ctx, tx, "_stage_aq_activities", `
+		CREATE TEMP TABLE _stage_aq_activities (
+			address TEXT, protocol TEXT, activity_type TEXT, contract TEXT, asset_id TEXT,
+			amount TEXT, share_amount TEXT, usd_value TEXT, metadata TEXT, tx_hash TEXT,
+			ledger BIGINT, event_index INT, ts TIMESTAMPTZ, ord BIGINT
+		) ON COMMIT DROP`,
+		[]string{"address", "protocol", "activity_type", "contract", "asset_id", "amount", "share_amount", "usd_value", "metadata", "tx_hash", "ledger", "event_index", "ts", "ord"},
+		withOrd(v.aquariusActivities), `
+		INSERT INTO aquarius_activities (
+			address, protocol, activity_type, contract, asset_id, amount, share_amount,
+			usd_value, metadata, tx_hash, ledger, event_index, timestamp
+		)
+		SELECT DISTINCT ON (tx_hash, event_index, ts)
+			address, protocol, activity_type, contract, NULLIF(asset_id,''),
+			NULLIF(amount,'')::numeric, NULLIF(share_amount,'')::numeric, NULLIF(usd_value,'')::numeric,
+			metadata::jsonb, tx_hash, ledger, event_index, ts
+		FROM _stage_aq_activities
+		ORDER BY tx_hash, event_index, ts, ord DESC
+		ON CONFLICT (tx_hash, event_index, timestamp) DO UPDATE SET
+			address = EXCLUDED.address,
+			protocol = EXCLUDED.protocol,
+			activity_type = EXCLUDED.activity_type,
+			contract = EXCLUDED.contract,
+			asset_id = EXCLUDED.asset_id,
+			amount = EXCLUDED.amount,
+			share_amount = EXCLUDED.share_amount,
+			usd_value = EXCLUDED.usd_value,
+			metadata = EXCLUDED.metadata,
+			ledger = EXCLUDED.ledger`); err != nil {
 		return err
 	}
 
