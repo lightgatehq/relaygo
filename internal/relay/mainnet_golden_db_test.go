@@ -206,11 +206,15 @@ func newGoldenTestPool(t *testing.T) *pgxpool.Pool {
 func goldenPrior() *bindings.LedgerState {
 	fixed := make([]contracts.ReserveState, 0, 3)
 	for i, asset := range []string{goldenXLM, goldenUSDC, goldenEURC} {
-		fixed = append(fixed, contracts.ReserveState{AssetID: asset, ReserveIndex: int32(i)})
+		// ReserveIndexKnown: these indices came from the real on-chain
+		// ResConfig entries (see the comment above); since lidapters'
+		// reserve-index validity hardening, only a known index participates
+		// in index-based resolution.
+		fixed = append(fixed, contracts.ReserveState{AssetID: asset, ReserveIndex: int32(i), ReserveIndexKnown: true})
 	}
 	ybx := make([]contracts.ReserveState, 0, len(goldenYBXReserves))
 	for i, asset := range goldenYBXReserves {
-		ybx = append(ybx, contracts.ReserveState{AssetID: asset, ReserveIndex: int32(i)})
+		ybx = append(ybx, contracts.ReserveState{AssetID: asset, ReserveIndex: int32(i), ReserveIndexKnown: true})
 	}
 	return &bindings.LedgerState{
 		Pools: []contracts.PoolState{
@@ -414,11 +418,13 @@ func TestMainnetGolden_ServiceReplay(t *testing.T) {
 		if err := restarted.seedPriorPositions(ctx, 63636720); err != nil {
 			t.Fatalf("seedPriorPositions: %v", err)
 		}
+		// Since the O(dirty) prior-keys cache landed, seedPriorPositions
+		// hydrates priorKeysByPair (keys only) rather than appending
+		// placeholder rows into priorState.Users — assert on the cache the
+		// tombstone diff actually bases against.
 		hydrated := false
-		for _, u := range restarted.Registry.All()[0].priorState.Users {
-			if u.Address == goldenExitWallet && u.PoolContractID == goldenFixedPool && u.AssetID == goldenUSDC {
-				hydrated = true
-			}
+		if set, ok := restarted.Registry.All()[0].priorKeysByPair[[2]string{goldenExitWallet, goldenFixedPool}]; ok {
+			_, hydrated = set[[4]string{goldenExitWallet, goldenFixedPool, goldenUSDC, string(contracts.PositionTypeCollateral)}]
 		}
 		if !hydrated {
 			t.Fatal("seedPriorPositions did not hydrate the pre-exit gold key")
