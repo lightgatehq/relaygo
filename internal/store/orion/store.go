@@ -241,11 +241,19 @@ func (s *Store) persistLedgersBoundedFresh(
 	if s.writeMode == WriteReprojectWithSweep {
 		// The corrective reprojection path keeps the row-wise writers: its
 		// per-ledger orphan sweep is interleaved with per-ledger writes by
-		// design. It is the rare path, not the bulk one.
+		// design. It is the rare path, not the bulk one. The aquarius tables
+		// have no row-wise writers (and the sweep does not cover them): their
+		// rows are batch-collected here and flushed set-based below, same as
+		// the constructive path.
+		aquariusRows := &vectorRows{}
 		for _, lp := range batch {
 			if err := s.persistLedgerInTx(ctx, tx, cursorName, lp, changeOnlyFloor); err != nil {
 				return err
 			}
+			aquariusRows.collectAquariusLedger(lp)
+		}
+		if err := persistAquarius(ctx, tx, aquariusRows); err != nil {
+			return err
 		}
 	} else {
 		// Constructive default: the low-cardinality per-ledger writes (protocol,
@@ -264,6 +272,9 @@ func (s *Store) persistLedgersBoundedFresh(
 			rows.collectLedger(lp)
 		}
 		if err := persistVectorized(ctx, tx, rows, changeOnlyFloor); err != nil {
+			return err
+		}
+		if err := persistAquarius(ctx, tx, rows); err != nil {
 			return err
 		}
 	}
@@ -422,8 +433,13 @@ func (s *Store) persistLedgerInTx(ctx context.Context, tx pgx.Tx, cursorName str
 		if err := insertBackstopSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.Backstops, changeOnlyFloor); err != nil {
 			return err
 		}
-		if err := insertActivities(ctx, tx, write.Protocol, write.Output.Activities); err != nil {
-			return err
+		// Aquarius activities live in aquarius_activities (exact on-chain
+		// names) and flush via persistAquarius — never the blend feed, whose
+		// normalization would coerce the AMM vocabulary.
+		if write.Protocol != "aquarius" {
+			if err := insertActivities(ctx, tx, write.Protocol, write.Output.Activities); err != nil {
+				return err
+			}
 		}
 		// blend_position_snapshots is the sole gold write for position HISTORY;
 		// blend_positions_current is the current-state twin (migration 014),

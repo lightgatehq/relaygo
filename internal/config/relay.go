@@ -228,8 +228,8 @@ type RelayAquariusConfig struct {
 	// PoolWasmHashes maps a pool wasm hash (lowercase hex) to its pool type.
 	// A pool instance whose executable hash is not listed refuses to decode
 	// unless AllowUnknownWasm is set — refuse-don't-guess.
-	PoolWasmHashes map[string]string `yaml:"pool_wasm_hashes"`
-	AllowUnknownWasm bool `yaml:"allow_unknown_wasm"`
+	PoolWasmHashes   map[string]string `yaml:"pool_wasm_hashes"`
+	AllowUnknownWasm bool              `yaml:"allow_unknown_wasm"`
 	// RewardAsset is the AQUA Stellar Asset Contract — the fallback reward
 	// token id for reward snapshots when a pool's folded instance has not yet
 	// named its RewardToken inside the folded window.
@@ -239,7 +239,12 @@ type RelayAquariusConfig struct {
 	// share token, and a share token discovered mid-fold (from the pool
 	// instance's TokenShare) would have its same-ledger Balance writes
 	// filtered out before decode.
-	ContractIDs              []ContractRef        `yaml:"contract_ids"`
+	ContractIDs []ContractRef `yaml:"contract_ids"`
+	// ShareTokens maps each pool's LP share-token contract to its pool
+	// (curated pin-file data). The relay needs the mapping independently of
+	// the adapter's instance-derived one to attribute a Balance tombstone
+	// (removal / write-to-zero of a pre-window holding) to its pool.
+	ShareTokens              map[string]string    `yaml:"share_tokens"`
 	DiscoveryRefreshInterval time.Duration        `yaml:"discovery_refresh_interval"`
 	Discovery                RelayDiscoveryConfig `yaml:"discovery"`
 }

@@ -45,8 +45,25 @@ type AdapterRegistration struct {
 	ContractTypes           []string
 	ContractIDs             map[string]struct{}
 	ContractResolver        ContractResolver
-	V2WasmHashes            map[string]struct{}
-	Adapter                 ProtocolAdapter
+	// AMMRewardAsset is the pinned fallback reward-token contract (the AQUA
+	// SAC) for AMM reward emission when a pool's folded instance has not yet
+	// named its RewardToken inside the folded window. Empty for non-AMM
+	// protocols.
+	AMMRewardAsset string
+	// AMMShareTokens maps a pool's LP share-token contract to its pool —
+	// curated deployment data (the pin file's share_token/pool pairs). The
+	// relay's AMM emission needs the mapping to attribute a share-token
+	// Balance tombstone (removal / write-to-zero of a holding whose balance
+	// entry predates the folded window) to its pool; the adapter's own
+	// instance-derived mapping only covers balances the in-window fold saw.
+	AMMShareTokens map[string]string
+	// ammBook is the AMM emission's cross-ledger bookkeeping (zero-balance
+	// holdings synthesized from pre-window state, removed range positions,
+	// the last active ledger for the window-end snapshot). Lives on the edge
+	// like priorState; single-goroutine per Service.Run.
+	ammBook      *ammBookkeeping
+	V2WasmHashes map[string]struct{}
+	Adapter      ProtocolAdapter
 	// Projector is the relay-owned, protocol-agnostic state core that folds each
 	// ledger's bronze raw_meta into typed state via the injected adapter's
 	// DecodeState. It replaces the retired cross-process DB round-trip state reader.
@@ -313,11 +330,27 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 				routers[id] = struct{}{}
 			}
 		}
-		contractIDs := make(map[string]struct{}, len(cfg.Aquarius.ContractIDs))
+		contractIDs := make(map[string]struct{}, len(cfg.Aquarius.ContractIDs)+len(routers))
 		for _, contractRef := range cfg.Aquarius.ContractIDs {
 			if id := strings.TrimSpace(contractRef.ID); id != "" {
 				contractIDs[id] = struct{}{}
 			}
+		}
+		shareTokens := make(map[string]string, len(cfg.Aquarius.ShareTokens))
+		for token, poolID := range cfg.Aquarius.ShareTokens {
+			token, poolID = strings.TrimSpace(token), strings.TrimSpace(poolID)
+			if token != "" && poolID != "" {
+				shareTokens[token] = poolID
+				contractIDs[token] = struct{}{}
+			}
+		}
+		// Routers join the routed-contract set: the router-level activity
+		// vocabulary (swap / deposit / withdraw / claim / add_pool /
+		// config_rewards) is emitted on the ROUTER's own contract events, so
+		// leaving the router out of MatchesContract would silently drop the
+		// whole router half of the activity feed.
+		for id := range routers {
+			contractIDs[id] = struct{}{}
 		}
 
 		adapter, err := aquarius.NewWithConfig(aquarius.Config{
@@ -351,6 +384,8 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 			ContractTypes:           []string{"pool", "share_token", "router"},
 			ContractIDs:             contractIDs,
 			ContractResolver:        NewBlendContractResolver(pool, cfg.Aquarius.ProtocolID, contractIDs, cfg.Aquarius.DiscoveryRefreshInterval),
+			AMMRewardAsset:          strings.TrimSpace(cfg.Aquarius.RewardAsset),
+			AMMShareTokens:          shareTokens,
 			Adapter:                 adapter,
 			Projector:               projector,
 			FactoryContract:         map[string]struct{}{},
