@@ -37,7 +37,12 @@ func New(ctx context.Context, cfg config.PostgresConfig) (*Repository, error) {
 	return &Repository{pool: pool}, nil
 }
 
-func (r *Repository) Close() { r.pool.Close() }
+func (r *Repository) Close() {
+	if r == nil || r.pool == nil {
+		return
+	}
+	r.pool.Close()
+}
 
 func (r *Repository) Ping(ctx context.Context) error { return r.pool.Ping(ctx) }
 
