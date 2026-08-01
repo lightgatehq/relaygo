@@ -363,6 +363,7 @@ func (s *Service) emitAMMWindowEnd(ctx context.Context, endLedger int64) error {
 				LedgerSeq:     ledgerSeq,
 				AMMComponents: emission.components,
 			},
+			AMMTables: reg.AMMGoldTables,
 		}
 		if err := s.Store.PersistLedgers(ctx, s.Config.Cursor.Name, s.Config.Cursor.Kind, endLedger, []orion.LedgerPersist{{
 			LedgerSeq: ledgerSeq,
@@ -1120,12 +1121,12 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 			// no user address by design; attribute them to their contract
 			// instead of leaving them quarantined.
 			recoverAquariusAdminActivities(output, bundle.CloseTime)
-			// A routed protocol event marks the ledger active for the
-			// window-end snapshot even when no entry write emitted rows.
-			if len(events) > 0 && reg.ammBook != nil {
-				reg.ammBook.lastActiveLedger = bundle.LedgerSeq
-				reg.ammBook.lastActiveClose = bundle.CloseTime.UTC()
-			}
+		}
+		// A routed protocol event marks the ledger active for the AMM
+		// window-end snapshot even when no entry write emitted rows.
+		if len(events) > 0 && reg.ammBook != nil {
+			reg.ammBook.lastActiveLedger = bundle.LedgerSeq
+			reg.ammBook.lastActiveClose = bundle.CloseTime.UTC()
 		}
 		if usesDirtyEmission {
 			if de, ok := dirtyEmissions[adapterID]; ok {
@@ -1175,6 +1176,7 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 			StatePoolCount:          statePoolCount,
 			StateUserCount:          stateUserCount,
 			StateBackstopCount:      stateBackstopCount,
+			AMMTables:               reg.AMMGoldTables,
 		})
 	}
 
@@ -1260,6 +1262,7 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 					AMMComponents: emission.components,
 					AMMRewards:    emission.rewards,
 				},
+				AMMTables: reg.AMMGoldTables,
 			})
 		}
 	}
