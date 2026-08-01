@@ -124,7 +124,7 @@ func defaultGoldEntities() []goldEntity {
 			valueCols:    []string{"ledger", "reserve_index", "c_factor", "l_factor"},
 			ledgerScoped: true,
 		},
-	}, aquariusGoldEntities()...)
+	}, append(append(aquariusGoldEntities(), soroswapGoldEntities()...), fxdaoGoldEntities()...)...)
 }
 
 // aquariusGoldEntities is the aquarius wing of the gold surface — the four
@@ -170,6 +170,69 @@ func aquariusGoldEntities() []goldEntity {
 			groupCols:    []string{"protocol", "contract"},
 			orderCols:    []string{"activity_type", "tx_hash", "event_index", "address", "asset_id", "ledger"},
 			valueCols:    []string{"amount", "ledger"},
+			ledgerScoped: true,
+		},
+	}
+}
+
+// soroswapGoldEntities is the soroswap wing of the gold surface — the three
+// frozen tables plus the positions-current view. Same scope statement as the
+// aquarius wing: compared columns are exactly the columns BOTH engines derive
+// from chain state; `metadata` (engine source stamps) and `usd_value`/`apr`
+// (pricing-binding-dependent) are deliberately absent. Soroswap pairs are
+// constant-product only, so there is no tick frame and no reward table.
+func soroswapGoldEntities() []goldEntity {
+	return []goldEntity{
+		{
+			table:     "soroswap_positions_current",
+			groupCols: []string{"protocol", "contract"},
+			orderCols: []string{"address", "component_kind", "asset_id"},
+			valueCols: []string{"amount", "share_amount"},
+		},
+		{
+			table:        "soroswap_pair_snapshots",
+			groupCols:    []string{"protocol", "contract", "pool_type"},
+			orderCols:    []string{"ledger", "tokens", "router_contract", "wasm_hash"},
+			valueCols:    []string{"total_shares", "fee_fraction", "protocol_fee_fraction"},
+			ledgerScoped: true,
+		},
+		{
+			table:        "soroswap_position_snapshots",
+			groupCols:    []string{"protocol", "contract"},
+			orderCols:    []string{"address", "component_kind", "asset_id", "ledger"},
+			valueCols:    []string{"amount", "share_amount"},
+			ledgerScoped: true,
+		},
+		{
+			table:        "soroswap_activities",
+			groupCols:    []string{"protocol", "contract"},
+			orderCols:    []string{"activity_type", "tx_hash", "event_index", "address", "asset_id", "ledger"},
+			valueCols:    []string{"amount", "share_amount", "ledger"},
+			ledgerScoped: true,
+		},
+	}
+}
+
+// fxdaoGoldEntities is the fxdao wing — the one frozen snapshot table plus
+// the vaults-current view. There is deliberately NO activities entity: the
+// protocol registers activity-feed-less and no fxdao activity table exists.
+// status (active|closed) rides the ordered/hashed columns so a missed closure
+// diverges the content hash even when the amount columns are NULL on both
+// sides; ratio and the USD columns are honest-null in both engines and are
+// summed anyway — a fabricated valuation on either side breaks the sum.
+func fxdaoGoldEntities() []goldEntity {
+	return []goldEntity{
+		{
+			table:     "fxdao_vaults_current",
+			groupCols: []string{"protocol", "contract"},
+			orderCols: []string{"address", "denomination", "status"},
+			valueCols: []string{"vault_index", "collateral", "debt", "ratio"},
+		},
+		{
+			table:        "fxdao_vault_snapshots",
+			groupCols:    []string{"protocol", "contract", "denomination"},
+			orderCols:    []string{"address", "status", "ledger"},
+			valueCols:    []string{"vault_index", "collateral", "debt", "ratio"},
 			ledgerScoped: true,
 		},
 	}

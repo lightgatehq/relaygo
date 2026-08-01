@@ -332,6 +332,7 @@ func (s *Service) emitAMMWindowEnd(ctx context.Context, endLedger int64) error {
 				LedgerSeq:     ledgerSeq,
 				AMMComponents: emission.components,
 			},
+			AMMTables: reg.AMMGoldTables,
 		}
 		if err := s.Store.PersistLedgers(ctx, s.Config.Cursor.Name, s.Config.Cursor.Kind, endLedger, []orion.LedgerPersist{{
 			LedgerSeq: ledgerSeq,
@@ -873,6 +874,12 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 	// the adapter's routed-event write when one exists, else appended as a
 	// state-only write.
 	ammEmissions := map[string]*ammEmission{}
+	// vaultEmissions collects each vault adapter's write-driven, change-only
+	// per-ledger rows (see shapeVaultEmission) — same contract as
+	// ammEmissions: derived from this ledger's change set, merged into the
+	// adapter's routed-event write when one exists (fxdao's anomalous
+	// quarantine path), else appended as a state-only write.
+	vaultEmissions := map[string][]bindings.Vault{}
 	// entryWrites is this ledger's entry-write enrollment set (Refs #81): every
 	// dirty (address, pool) pair adjudicated against the folded state,
 	// INDEPENDENT of emission mode and of whether the entry projects any legs.
@@ -975,6 +982,25 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 					ammEmissions[reg.AdapterID] = emission
 				}
 			}
+			// Vault adapters: write-driven, change-only vault snapshot rows,
+			// keyed to this ledger's Vault entry writes.
+			if next != nil && len(next.Vaults) > 0 {
+				vaultRows, verr := shapeVaultEmission(reg, next, changes, func() (*bindings.TransformOutput, error) {
+					return reg.Adapter.Transform(bindings.TransformInput{
+						LedgerSeq: bundle.LedgerSeq,
+						CloseTime: bundle.CloseTime,
+						State:     next,
+					})
+				})
+				if verr != nil {
+					s.Metrics.AdapterFailures.WithLabelValues(reg.AdapterID).Inc()
+					_ = s.Store.MarkAdapterFailure(ctx, reg.AdapterID, "v1", reg.ContractsTracked(), bundle.LedgerSeq, verr)
+					return fmt.Errorf("project vault emission %s ledger %d: %w", reg.AdapterID, bundle.LedgerSeq, verr)
+				}
+				if len(vaultRows) > 0 {
+					vaultEmissions[reg.AdapterID] = vaultRows
+				}
+			}
 		}
 	}
 
@@ -1020,29 +1046,35 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 			_ = s.Store.MarkAdapterFailure(ctx, adapterID, "v1", reg.ContractsTracked(), bundle.LedgerSeq, err)
 			return fmt.Errorf("adapter transform %s ledger %d: %w", adapterID, bundle.LedgerSeq, err)
 		}
-		// The transform's whole-state AMM slices never reach gold directly:
-		// gold AMM rows are write-driven (shapeAMMEmission, computed in the
-		// fold loop above) — replace, then merge this ledger's shaped set.
+		// The transform's whole-state AMM and vault slices never reach gold
+		// directly: gold rows are write-driven (shapeAMMEmission /
+		// shapeVaultEmission, computed in the fold loop above) — replace,
+		// then merge this ledger's shaped set.
 		output.AMMPools = nil
 		output.AMMComponents = nil
 		output.AMMRewards = nil
+		output.Vaults = nil
 		if emission, ok := ammEmissions[adapterID]; ok {
 			output.AMMPools = emission.pools
 			output.AMMComponents = emission.components
 			output.AMMRewards = emission.rewards
 			delete(ammEmissions, adapterID)
 		}
+		if vaultRows, ok := vaultEmissions[adapterID]; ok {
+			output.Vaults = vaultRows
+			delete(vaultEmissions, adapterID)
+		}
 		if reg.ProtocolID == "aquarius" {
 			// Vocabulary-approved admin events (config_rewards & co.) carry
 			// no user address by design; attribute them to their contract
 			// instead of leaving them quarantined.
 			recoverAquariusAdminActivities(output, bundle.CloseTime)
-			// A routed protocol event marks the ledger active for the
-			// window-end snapshot even when no entry write emitted rows.
-			if len(events) > 0 && reg.ammBook != nil {
-				reg.ammBook.lastActiveLedger = bundle.LedgerSeq
-				reg.ammBook.lastActiveClose = bundle.CloseTime.UTC()
-			}
+		}
+		// A routed protocol event marks the ledger active for the AMM
+		// window-end snapshot even when no entry write emitted rows.
+		if len(events) > 0 && reg.ammBook != nil {
+			reg.ammBook.lastActiveLedger = bundle.LedgerSeq
+			reg.ammBook.lastActiveClose = bundle.CloseTime.UTC()
 		}
 		if usesDirtyEmission {
 			if de, ok := dirtyEmissions[adapterID]; ok {
@@ -1083,6 +1115,7 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 			StatePoolCount:          statePoolCount,
 			StateUserCount:          stateUserCount,
 			StateBackstopCount:      stateBackstopCount,
+			AMMTables:               reg.AMMGoldTables,
 		})
 	}
 
@@ -1165,6 +1198,40 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 					AMMPools:      emission.pools,
 					AMMComponents: emission.components,
 					AMMRewards:    emission.rewards,
+				},
+				AMMTables: reg.AMMGoldTables,
+			})
+		}
+	}
+
+	// Vault emissions for adapters WITHOUT routed events this ledger — the
+	// normal FXDAO case: the vaults contract emits zero events, so every
+	// vault write arrives event-less. Same state-only-write pattern as the
+	// AMM emissions above.
+	if len(vaultEmissions) > 0 {
+		adapterIDs := make([]string, 0, len(vaultEmissions))
+		for adapterID := range vaultEmissions {
+			adapterIDs = append(adapterIDs, adapterID)
+		}
+		sort.Strings(adapterIDs)
+		for _, adapterID := range adapterIDs {
+			reg, ok := s.Registry.Get(adapterID)
+			if !ok {
+				continue
+			}
+			writes = append(writes, orion.AdapterLedgerWrite{
+				AdapterID:               adapterID,
+				Protocol:                reg.ProtocolID,
+				ProtocolDisplayName:     reg.ProtocolDisplayName,
+				ProtocolIndexingMode:    reg.ProtocolIndexingMode,
+				ProtocolHasActivityFeed: reg.ProtocolHasActivityFeed,
+				ProtocolStatus:          reg.ProtocolStatus,
+				SupportedPositionTypes:  reg.SupportedPositionTypes,
+				ContractsTracked:        reg.ContractsTracked(),
+				Version:                 "v1",
+				Output: &bindings.TransformOutput{
+					LedgerSeq: bundle.LedgerSeq,
+					Vaults:    vaultEmissions[adapterID],
 				},
 			})
 		}

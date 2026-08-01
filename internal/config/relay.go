@@ -143,6 +143,55 @@ type RelayQueueConfig struct {
 type RelayRegistryConfig struct {
 	Blend    RelayBlendConfig    `yaml:"blend"`
 	Aquarius RelayAquariusConfig `yaml:"aquarius"`
+	Soroswap RelaySoroswapConfig `yaml:"soroswap"`
+	Fxdao    RelayFxdaoConfig    `yaml:"fxdao"`
+}
+
+// RelaySoroswapConfig registers the Soroswap adapter. Soroswap is a
+// Uniswap-V2 clone: the factory is the pair-discovery authority (its
+// `new_pair` events + PairAddressesNIndexed registry writes enumerate every
+// pair), each pair IS its own SEP-41 LP token (Balance writes on the pair
+// carry LP positions), and there is no reward machinery. The contract set is
+// hand-curated deployment data mirroring the frozen soroswap.pubnet.toml pin
+// file; a full-history fold discovers the complete pair set from the factory,
+// while ContractIDs pins the curated verification pairs up front.
+type RelaySoroswapConfig struct {
+	Enabled    bool   `yaml:"enabled"`
+	AdapterID  string `yaml:"adapter_id"`
+	ProtocolID string `yaml:"protocol_id"`
+	// Factories are the pair-discovery authorities: their `new_pair` contract
+	// events are the per-ledger discovery signal, and their
+	// PairAddressesNIndexed(u32) persistent writes are the adapter-side
+	// registry the fold also honors.
+	Factories []ContractRef `yaml:"factories"`
+	// Routers emit convenience-op events only (init/add/remove/swap). They
+	// are owned so their events decode as recognized non-activities instead
+	// of quarantining — the pair events carry the activity feed.
+	Routers []ContractRef `yaml:"routers"`
+	// PairWasmHashes is an optional allow-list (lowercase hex). When
+	// non-empty, a pair instance whose executable is not listed does not
+	// fold — refuse-don't-guess.
+	PairWasmHashes []string `yaml:"pair_wasm_hashes"`
+	// ContractIDs are curated pairs known ahead of the fold. Pairs deploying
+	// mid-window arrive through Discovery.
+	ContractIDs              []ContractRef        `yaml:"contract_ids"`
+	DiscoveryRefreshInterval time.Duration        `yaml:"discovery_refresh_interval"`
+	Discovery                RelayDiscoveryConfig `yaml:"discovery"`
+}
+
+// RelayFxdaoConfig registers the FxDAO vault adapter. FXDAO is a
+// SNAPSHOT-ONLY surface: the vaults contract emits zero contract events by
+// design, so the registration carries has_activity_feed = false and there is
+// no activity vocabulary anywhere — vault state folds from contract_data
+// deltas only. The protocol's on-chain history is finished; the fold serves
+// that closed book.
+type RelayFxdaoConfig struct {
+	Enabled    bool   `yaml:"enabled"`
+	AdapterID  string `yaml:"adapter_id"`
+	ProtocolID string `yaml:"protocol_id"`
+	// ContractIDs are the owned vaults contracts (the deployment pin).
+	ContractIDs              []ContractRef `yaml:"contract_ids"`
+	DiscoveryRefreshInterval time.Duration `yaml:"discovery_refresh_interval"`
 }
 
 // RelayAquariusConfig registers the Aquarius AMM adapter. The contract set is
@@ -471,6 +520,28 @@ func applyRelayDefaults(cfg *RelayConfig) {
 		}
 		if cfg.Registry.Aquarius.DiscoveryRefreshInterval == 0 {
 			cfg.Registry.Aquarius.DiscoveryRefreshInterval = 30 * time.Second
+		}
+	}
+	if cfg.Registry.Soroswap.Enabled {
+		if cfg.Registry.Soroswap.AdapterID == "" {
+			cfg.Registry.Soroswap.AdapterID = "soroswap"
+		}
+		if cfg.Registry.Soroswap.ProtocolID == "" {
+			cfg.Registry.Soroswap.ProtocolID = "soroswap"
+		}
+		if cfg.Registry.Soroswap.DiscoveryRefreshInterval == 0 {
+			cfg.Registry.Soroswap.DiscoveryRefreshInterval = 30 * time.Second
+		}
+	}
+	if cfg.Registry.Fxdao.Enabled {
+		if cfg.Registry.Fxdao.AdapterID == "" {
+			cfg.Registry.Fxdao.AdapterID = "fxdao"
+		}
+		if cfg.Registry.Fxdao.ProtocolID == "" {
+			cfg.Registry.Fxdao.ProtocolID = "fxdao"
+		}
+		if cfg.Registry.Fxdao.DiscoveryRefreshInterval == 0 {
+			cfg.Registry.Fxdao.DiscoveryRefreshInterval = 30 * time.Second
 		}
 	}
 	if cfg.Observability.MetricsPort == 0 {
