@@ -163,7 +163,10 @@ func (s *Service) warnIfFlooredAboveDeployPins() {
 	if s.Config.Mode == "replay" {
 		if floor := s.Config.Replay.StartLedger; floor > 0 && floor > pin {
 			s.Logger.Warn("replay floor is above the derived deploy-ledger pin; "+
-				"bootstrap Sets for pinned contracts may be missing and HF/USD may be null",
+				"bootstrap Sets for pinned contracts may be missing: HF/USD may be null, "+
+				"reserve-index mappings may be incomplete (unmapped position legs are skipped "+
+				"and counted, never guessed), and auction/queued-reserve coverage starts at "+
+				"the floor — entries created before it and never touched in range stay absent",
 				"replay_start_ledger", floor, "min_deploy_ledger_pin", pin)
 			return
 		}
@@ -826,18 +829,22 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 	// Transform below then reads the freshly-advanced state.
 	var configRecords []bindings.ConfigRecord
 	// dirtyEmissions collects each adapter's per-ledger dirty-set projection
-	// (positions + summaries), computed in the fold loop below — PER LEDGER,
-	// not per event ledger: a TTL lapse or an explicit on-chain close is a
-	// ledger-entry change that arrives with no contract event, so hanging the
-	// emission off routed events would silently drop exactly the dirty sets
-	// this fix exists for (the adapter's LastDirtyPositions is overwritten by
-	// the next fold). Entries are merged into the adapter's routed-event write
-	// when one exists this ledger, else appended as a state-only write, so the
-	// emission always commits in the same persist batch as its fold's cursor
-	// advance — a crash can never skip past an emitted-but-unwritten dirty set.
+	// (positions + summaries) and temporary-state lifecycle rows (auctions +
+	// queued reserves), computed in the fold loop below — PER LEDGER, not per
+	// event ledger: a TTL lapse, an explicit on-chain close, or an auction
+	// fill is a ledger-entry change that arrives with no contract event, so
+	// hanging the emission off routed events would silently drop exactly the
+	// dirty sets this fix exists for (the adapter's LastDirtyPositions /
+	// LastTemporaryStateChanges are overwritten by the next fold). Entries are
+	// merged into the adapter's routed-event write when one exists this
+	// ledger, else appended as a state-only write, so the emission always
+	// commits in the same persist batch as its fold's cursor advance — a
+	// crash can never skip past an emitted-but-unwritten transition set.
 	type dirtyEmission struct {
-		positions []bindings.Position
-		summaries []bindings.PositionSummary
+		positions      []bindings.Position
+		summaries      []bindings.PositionSummary
+		auctions       []bindings.AuctionLifecycle
+		queuedReserves []bindings.QueuedReserveLifecycle
 	}
 	dirtyEmissions := map[string]dirtyEmission{}
 	// entryWrites is this ledger's entry-write enrollment set (Refs #81): every
@@ -894,10 +901,28 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 			return fmt.Errorf("project state %s ledger %d: %w", reg.AdapterID, bundle.LedgerSeq, projErr)
 		}
 		reg.priorState = next
+		// Skipped-leg diagnostics are per-ledger fold output: consume them
+		// immediately, before the next fold overwrites them. Each record is a
+		// structured WARN plus one increment of the (adapter, reason) counter
+		// — the legs the fold refused to guess are observable, never silent.
+		emitDecodeDiagnostics(s.Logger, s.Metrics, reg.Adapter, reg.AdapterID)
 		if goldWrites {
 			configRecords = append(configRecords, records...)
 			if provider, ok := reg.Adapter.(bindings.DirtyPositionsProvider); ok {
 				entryWrites = append(entryWrites, positionEntryWrites(provider.LastDirtyPositions(), next, reg.ProtocolID, bundle.LedgerSeq)...)
+			}
+			// Temporary-state lifecycle rows ride the same cadence rule as the
+			// dirty positions: the transition set is per-ledger fold output
+			// (an auction fill or a queue resolution arrives as an entry
+			// change, often with no routed event), so it is projected here,
+			// against the freshly folded state, and merged into a write below.
+			// Independent of emission mode: it is transition persistence, not
+			// position valuation.
+			if auctions, queued, ok := emitTemporaryStateChanges(reg.Adapter, next, bundle.LedgerSeq, bundle.CloseTime); ok && (len(auctions) > 0 || len(queued) > 0) {
+				de := dirtyEmissions[reg.AdapterID]
+				de.auctions = auctions
+				de.queuedReserves = queued
+				dirtyEmissions[reg.AdapterID] = de
 			}
 			if s.Config.EmissionModeDirty() && adapterSupportsDirtyEmission(reg.Adapter) {
 				if reg.priorKeysByPair == nil {
@@ -920,7 +945,10 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 						"reason", sup.Reason)
 				}
 				if len(positions) > 0 || len(summaries) > 0 {
-					dirtyEmissions[reg.AdapterID] = dirtyEmission{positions: positions, summaries: summaries}
+					de := dirtyEmissions[reg.AdapterID]
+					de.positions = positions
+					de.summaries = summaries
+					dirtyEmissions[reg.AdapterID] = de
 				}
 			}
 		}
@@ -972,7 +1000,6 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 			if de, ok := dirtyEmissions[adapterID]; ok {
 				output.Positions = append(output.Positions, de.positions...)
 				output.Summaries = append(output.Summaries, de.summaries...)
-				delete(dirtyEmissions, adapterID)
 			}
 		} else {
 			// Full-emission mode: Transform projects positions from whole state
@@ -980,6 +1007,15 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 			// emission_mode:full rows also carry reserve_index (#62). The dirty
 			// rows merged above are already annotated by emitDirtyPositions.
 			output.Positions = annotateReserveIndex(output.Positions, stateSnapshot)
+		}
+		// Temporary-state lifecycle rows merge into the routed write in BOTH
+		// emission modes — they were projected in the fold loop regardless, and
+		// a ledger with routed events must not push them into a duplicate
+		// state-only write.
+		if de, ok := dirtyEmissions[adapterID]; ok {
+			output.AuctionLifecycle = append(output.AuctionLifecycle, de.auctions...)
+			output.QueuedReserveLifecycle = append(output.QueuedReserveLifecycle, de.queuedReserves...)
+			delete(dirtyEmissions, adapterID)
 		}
 		for _, q := range output.Quarantine {
 			s.Metrics.QuarantineEvents.WithLabelValues(q.AdapterID).Inc()
@@ -1012,10 +1048,10 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 
 	// Dirty emissions for adapters WITHOUT routed events this ledger — the
 	// TTL-lapse/eviction/close-only ledgers whose entry changes carry no
-	// contract event. Emitted as a state-only write (positions + summaries
-	// only; reserves/contracts/activities keep their event-ledger cadence) so
-	// the dirty set commits with this ledger's cursor advance instead of being
-	// overwritten by the next fold.
+	// contract event. Emitted as a state-only write (positions + summaries +
+	// temporary-state lifecycle rows only; reserves/contracts/activities keep
+	// their event-ledger cadence) so the transition set commits with this
+	// ledger's cursor advance instead of being overwritten by the next fold.
 	if len(dirtyEmissions) > 0 {
 		adapterIDs := make([]string, 0, len(dirtyEmissions))
 		for adapterID := range dirtyEmissions {
@@ -1047,9 +1083,11 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 				ContractsTracked:        reg.ContractsTracked(),
 				Version:                 "v1",
 				Output: &bindings.TransformOutput{
-					LedgerSeq: bundle.LedgerSeq,
-					Positions: de.positions,
-					Summaries: de.summaries,
+					LedgerSeq:              bundle.LedgerSeq,
+					Positions:              de.positions,
+					Summaries:              de.summaries,
+					AuctionLifecycle:       de.auctions,
+					QueuedReserveLifecycle: de.queuedReserves,
 				},
 				StatePoolCount:     statePoolCount,
 				StateUserCount:     stateUserCount,

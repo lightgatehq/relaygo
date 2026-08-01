@@ -22,6 +22,8 @@ var vectorGoldTables = map[string][2]string{
 	"blend_reserve_snapshots":          {"protocol, contract, asset_id, ledger", "t"},
 	"blend_reserve_emission_snapshots": {"protocol, contract, asset_id, side, ledger", "t"},
 	"blend_user_emission_snapshots":    {"address, protocol, contract, reserve_token_id, ledger", "t"},
+	"blend_auction_snapshots":          {"protocol, contract, user_address, auction_type, ledger", "t"},
+	"blend_queued_reserve_snapshots":   {"protocol, contract, asset_id, ledger", "t"},
 	"blend_backstop_snapshots":         {"protocol, contract, ledger", "t"},
 	"position_summary_snapshots":       {"address, protocol, ledger", "t"},
 	"adapter_quarantine_events":        {"id", "(t.id, t.adapter_id, t.ledger_seq, t.tx_hash, t.event_index, t.contract_id, t.reason, t.raw_event, t.metadata)"},
@@ -57,7 +59,31 @@ func goldDigest(t *testing.T, pool *pgxpool.Pool, ctx context.Context) map[strin
 // upserts behave).
 func vectorFixtureBatches() ([][]LedgerPersist, int64) {
 	ct := func(l int64) time.Time { return time.Unix(1_700_000_000+l, 0).UTC() }
-	write := func(l int64, hf, dep string, resSupplied string, posShare string) AdapterLedgerWrite {
+	write := func(l int64, hf, dep string, resSupplied string, posShare string, tempActive bool) AdapterLedgerWrite {
+		var auction bindings.AuctionLifecycle
+		var queued bindings.QueuedReserveLifecycle
+		auction.Active = tempActive
+		queued.Active = tempActive
+		auction.Auction = bindings.Auction{
+			Protocol: "blend", ContractID: "CPOOL", UserAddress: "GUSER",
+			AuctionType: "user_liquidation", LedgerSeq: l,
+		}
+		queued.QueuedReserve = bindings.QueuedReserve{
+			Protocol: "blend", ContractID: "CPOOL", AssetID: "CASSET", LedgerSeq: l,
+		}
+		if tempActive {
+			// Payload columns track resSupplied, so the existing
+			// changed/unchanged ledger pattern exercises the lifecycle tables'
+			// change-only filter too. Inactive rows leave the payload zero —
+			// the writers store NULL for it. Block stays constant so the
+			// unchanged ledgers (102, 106) are genuinely unchanged.
+			auction.Block = 62986500
+			auction.Lot = []bindings.AuctionAmount{{AssetID: "CASSET", AmountRaw: resSupplied}}
+			auction.Bid = []bindings.AuctionAmount{{AssetID: "CASSET2", AmountRaw: posShare}}
+			queued.UnlockTimeRaw = "1800000000"
+			queued.UnlockTime = time.Unix(1_800_000_000, 0).UTC()
+			queued.NewConfig = map[string]string{"c_factor": resSupplied}
+		}
 		return AdapterLedgerWrite{
 			AdapterID: "blend", Protocol: "blend",
 			Output: &bindings.TransformOutput{
@@ -94,6 +120,8 @@ func vectorFixtureBatches() ([][]LedgerPersist, int64) {
 						ReserveTokenID: 2, Side: "borrow", IndexRaw: resSupplied, AccruedRaw: "", LedgerSeq: l,
 					},
 				},
+				AuctionLifecycle:       []bindings.AuctionLifecycle{auction},
+				QueuedReserveLifecycle: []bindings.QueuedReserveLifecycle{queued},
 				Backstops: []bindings.Backstop{{
 					Protocol: "blend", ContractID: "CPOOL", BackstopContract: "CBACK",
 					SharesRaw: resSupplied, Q4WPct: "0.1", LedgerSeq: l,
@@ -115,19 +143,21 @@ func vectorFixtureBatches() ([][]LedgerPersist, int64) {
 	}
 
 	batch1 := []LedgerPersist{
-		lp(101, write(101, "1.5", "1000", "500", "10")), // first rows for every key
-		lp(102, write(102, "1.5", "1000", "500", "10")), // fully unchanged -> change-only skips snapshots
-		lp(103, write(103, "2.5", "1000", "600", "10")), // hf+reserve change, position unchanged
-		lp(104, write(104, "2.5", "2000", "600", "25")), // summary+position change, reserve unchanged
+		lp(101, write(101, "1.5", "1000", "500", "10", true)),  // first rows for every key
+		lp(102, write(102, "1.5", "1000", "500", "10", true)),  // fully unchanged -> change-only skips snapshots
+		lp(103, write(103, "2.5", "1000", "600", "10", true)),  // hf+reserve+auction-lot change, position unchanged
+		lp(104, write(104, "2.5", "2000", "600", "25", false)), // summary+position change, temporary entries REMOVED
 	}
 	// Duplicate conflict key inside one batch: two writes for the same ledger,
-	// the second must win everywhere (sequential upsert semantics).
-	dup := lp(105, write(105, "3.0", "2000", "600", "25"), write(105, "3.5", "2100", "650", "30"))
+	// the second must win everywhere (sequential upsert semantics). The
+	// temporary entries are RESTORED here (active again after the ledger-104
+	// removal) — restore-after-removal must land a new active row.
+	dup := lp(105, write(105, "3.0", "2000", "600", "25", true), write(105, "3.5", "2100", "650", "30", true))
 	batch1 = append(batch1, dup)
 
 	batch2 := []LedgerPersist{
-		lp(106, write(106, "3.5", "2100", "650", "30")), // unchanged ACROSS batches -> LATERAL baseline must skip
-		lp(107, write(107, "4.0", "2100", "999", "30")), // changes again
+		lp(106, write(106, "3.5", "2100", "650", "30", true)), // unchanged ACROSS batches -> LATERAL baseline must skip
+		lp(107, write(107, "4.0", "2100", "999", "30", true)), // changes again
 	}
 	return [][]LedgerPersist{batch1, batch2}, 107
 }
@@ -180,7 +210,8 @@ func TestVectorizedPersistMatchesRowwise(t *testing.T) {
 			t.Errorf("table %s: vectorized digest %s != row-wise %s", table, got[table], wantDigest)
 		}
 	}
-	if want["blend_position_snapshots"] == "<empty>" || want["position_summary_snapshots"] == "<empty>" {
+	if want["blend_position_snapshots"] == "<empty>" || want["position_summary_snapshots"] == "<empty>" ||
+		want["blend_auction_snapshots"] == "<empty>" || want["blend_queued_reserve_snapshots"] == "<empty>" {
 		t.Fatal("fixture produced no snapshot rows — the equivalence comparison is vacuous")
 	}
 

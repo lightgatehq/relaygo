@@ -348,6 +348,16 @@ func (s *Store) persistLedgerInTx(ctx context.Context, tx pgx.Tx, cursorName str
 		if err := insertUserEmissionSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.UserEmissions, changeOnlyFloor); err != nil {
 			return err
 		}
+		// blend_auction_snapshots / blend_queued_reserve_snapshots are the
+		// temporary-state lifecycle tables (auction and queued-reserve
+		// transitions); current state is the matching latest-then-active
+		// _current views.
+		if err := insertAuctionSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.AuctionLifecycle, changeOnlyFloor); err != nil {
+			return err
+		}
+		if err := insertQueuedReserveSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.QueuedReserveLifecycle, changeOnlyFloor); err != nil {
+			return err
+		}
 		// blend_backstop_snapshots is the pool-level twin of blend_reserve_snapshots:
 		// the sole gold write for a pool's aggregate backstop total.
 		if err := insertBackstopSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.Backstops, changeOnlyFloor); err != nil {
@@ -1097,6 +1107,142 @@ func insertUserEmissionSnapshots(ctx context.Context, tx pgx.Tx, observedAt time
 				metadata       = EXCLUDED.metadata
 		`, observedAt.UTC(), u.Address, protocol, u.ContractID, u.ReserveTokenID, u.AssetID, u.Side,
 			u.IndexRaw, u.AccruedRaw, mapJSONAny(meta), u.LedgerSeq, changeOnlyFloor)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// auctionAmountsJSON serializes one auction lot/bid side as its canonical
+// JSON array. The adapter emits entries sorted by asset, so the serialized
+// form has no map-order dependence.
+func auctionAmountsJSON(entries []bindings.AuctionAmount) []byte {
+	if len(entries) == 0 {
+		return []byte(`[]`)
+	}
+	b, err := json.Marshal(entries)
+	if err != nil {
+		return []byte(`[]`)
+	}
+	return b
+}
+
+// insertAuctionSnapshots writes one row per auction lifecycle transition
+// (relay#97) into blend_auction_snapshots, backing the latest-then-active
+// blend_auction_snapshots_current view. Active rows carry the payload (block,
+// canonical lot/bid); inactive rows carry stable identity with NULL payloads
+// — the entry went not-live, and no terminal reason is fabricated.
+//
+// Change-only like its siblings, with the active flag part of the comparison:
+// an unchanged live auction adds no rows, a removal after a removal adds
+// none, and a restore after a removal IS a change (active flips) and lands a
+// new active row. An inactive row is preserved even though its payload is
+// null. Replaying the same ledger is an idempotent conflict update.
+func insertAuctionSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, protocol string, auctions []bindings.AuctionLifecycle, changeOnlyFloor int64) error {
+	for _, a := range auctions {
+		meta := map[string]any{}
+		for k, v := range a.Metadata {
+			meta[k] = v
+		}
+		var block *int64
+		var lot, bid []byte
+		if a.Active {
+			startBlock := a.Block
+			block = &startBlock
+			lot = auctionAmountsJSON(a.Lot)
+			bid = auctionAmountsJSON(a.Bid)
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO blend_auction_snapshots (
+				observed_at, protocol, contract, user_address, auction_type,
+				active, block, lot, bid, metadata, ledger
+			)
+			SELECT
+				$1, $2, $3, $4, $5,
+				$6, $7, $8, $9, $10, $11
+			WHERE NOT EXISTS (
+				SELECT 1 FROM (
+					SELECT * FROM blend_auction_snapshots
+					WHERE protocol = $2 AND contract = $3 AND user_address = $4 AND auction_type = $5
+					  AND ledger < $11 AND ledger >= $12
+					ORDER BY ledger DESC
+					LIMIT 1
+				) prev
+				WHERE prev.active IS NOT DISTINCT FROM $6
+				  AND prev.block  IS NOT DISTINCT FROM $7
+				  AND prev.lot    IS NOT DISTINCT FROM $8::jsonb
+				  AND prev.bid    IS NOT DISTINCT FROM $9::jsonb
+			)
+			ON CONFLICT (protocol, contract, user_address, auction_type, ledger) DO UPDATE SET
+				observed_at = EXCLUDED.observed_at,
+				active      = EXCLUDED.active,
+				block       = EXCLUDED.block,
+				lot         = EXCLUDED.lot,
+				bid         = EXCLUDED.bid,
+				metadata    = EXCLUDED.metadata
+		`, observedAt.UTC(), protocol, a.ContractID, a.UserAddress, a.AuctionType,
+			a.Active, block, lot, bid, mapJSONAny(meta), a.LedgerSeq, changeOnlyFloor)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// insertQueuedReserveSnapshots is the queued-reserve twin of
+// insertAuctionSnapshots (relay#98): one row per ResInit lifecycle transition
+// into blend_queued_reserve_snapshots. Active rows carry the raw unlock time
+// and the queued config verbatim — only the fields present on-chain, absent
+// fields absent, never zero-filled; inactive rows carry stable identity with
+// NULL payloads. Same change-only/idempotency contract as its siblings.
+func insertQueuedReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, protocol string, queued []bindings.QueuedReserveLifecycle, changeOnlyFloor int64) error {
+	for _, q := range queued {
+		meta := map[string]any{}
+		for k, v := range q.Metadata {
+			meta[k] = v
+		}
+		unlockRaw := ""
+		var unlockTime *time.Time
+		var newConfig []byte
+		if q.Active {
+			unlockRaw = q.UnlockTimeRaw
+			if !q.UnlockTime.IsZero() {
+				t := q.UnlockTime.UTC()
+				unlockTime = &t
+			}
+			newConfig = mapJSON(q.NewConfig)
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO blend_queued_reserve_snapshots (
+				observed_at, protocol, contract, asset_id,
+				active, unlock_time_raw, unlock_time, new_config, metadata, ledger
+			)
+			SELECT
+				$1, $2, $3, $4,
+				$5, NULLIF($6,'')::numeric, $7, $8, $9, $10
+			WHERE NOT EXISTS (
+				SELECT 1 FROM (
+					SELECT * FROM blend_queued_reserve_snapshots
+					WHERE protocol = $2 AND contract = $3 AND asset_id = $4
+					  AND ledger < $10 AND ledger >= $11
+					ORDER BY ledger DESC
+					LIMIT 1
+				) prev
+				WHERE prev.active          IS NOT DISTINCT FROM $5
+				  AND prev.unlock_time_raw IS NOT DISTINCT FROM NULLIF($6,'')::numeric
+				  AND prev.unlock_time     IS NOT DISTINCT FROM $7
+				  AND prev.new_config      IS NOT DISTINCT FROM $8::jsonb
+			)
+			ON CONFLICT (protocol, contract, asset_id, ledger) DO UPDATE SET
+				observed_at     = EXCLUDED.observed_at,
+				active          = EXCLUDED.active,
+				unlock_time_raw = EXCLUDED.unlock_time_raw,
+				unlock_time     = EXCLUDED.unlock_time,
+				new_config      = EXCLUDED.new_config,
+				metadata        = EXCLUDED.metadata
+		`, observedAt.UTC(), protocol, q.ContractID, q.AssetID,
+			q.Active, unlockRaw, unlockTime, newConfig, mapJSONAny(meta), q.LedgerSeq, changeOnlyFloor)
 		if err != nil {
 			return err
 		}
