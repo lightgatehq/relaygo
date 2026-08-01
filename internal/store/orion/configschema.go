@@ -28,13 +28,15 @@ const configFixedColumns = `    entity_key TEXT NOT NULL,
 // config schemas. It is the single source that both the committed migration and
 // its drift test derive from, so the migration provably matches the manifest. The
 // output is deterministic: schemas are emitted in table-name order, columns and
-// indexes in declared order.
-func RenderConfigDDL(schemas []bindings.ConfigTableSchema) string {
+// indexes in declared order. label is the migration number the header carries
+// ("007" for the blend file, "022" for aquarius) — each adapter's config tables
+// land in their own numbered migration.
+func RenderConfigDDL(label string, schemas []bindings.ConfigTableSchema) string {
 	ordered := append([]bindings.ConfigTableSchema(nil), schemas...)
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Table < ordered[j].Table })
 
 	var b strings.Builder
-	b.WriteString("-- 007 adapter config snapshots (generated from the adapter ConfigSchema manifest).\n")
+	fmt.Fprintf(&b, "-- %s adapter config snapshots (generated from the adapter ConfigSchema manifest).\n", label)
 	b.WriteString("--\n")
 	b.WriteString("-- Low-frequency, adapter-owned config persisted append-on-change and reloaded\n")
 	b.WriteString("-- on cold start so a relay restart resumes with its config (oracle asset->index\n")
