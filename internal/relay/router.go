@@ -12,6 +12,9 @@ import (
 	"github.com/orion/lightgate-relay/internal/outbox"
 )
 
+// RoutedLedger is one ledger's contract events fanned out by owning
+// adapter, with the events no registered adapter owns quarantined rather
+// than dropped — the quarantine is the audit trail for routing gaps.
 type RoutedLedger struct {
 	LedgerSeq  int64
 	CloseTime  time.Time
@@ -19,14 +22,19 @@ type RoutedLedger struct {
 	Quarantine []bindings.QuarantineEvent
 }
 
+// Router assigns raw contract events to the adapter whose contract set
+// claims them. It holds no state beyond the registry reference.
 type Router struct {
 	registry *Registry
 }
 
+// NewRouter builds a router over the given registry.
 func NewRouter(registry *Registry) *Router {
 	return &Router{registry: registry}
 }
 
+// RouteRawContractEvents fans a bronze ledger's contract events out by
+// adapter ownership (MatchesContract), quarantining the unowned remainder.
 func (r *Router) RouteRawContractEvents(bundle *db.RawLedgerBundle) *RoutedLedger {
 	out := &RoutedLedger{
 		LedgerSeq:  bundle.LedgerSeq,

@@ -455,6 +455,7 @@ func runRelayReplay(ctx context.Context, run replayRun) error {
 // relay repo pools (which open + close inside runReplay).
 func (h *Harness) ReferencePool() *pgxpool.Pool { return h.reference.admin }
 
+// ReplicaPools returns the replica admin pools in node order.
 func (h *Harness) ReplicaPools() []*pgxpool.Pool {
 	pools := make([]*pgxpool.Pool, 0, len(h.replicas))
 	for _, node := range h.replicas {
@@ -467,6 +468,7 @@ func (h *Harness) ReplicaPools() []*pgxpool.Pool {
 // replayRun passes (explicit range or cursor-resume) against a harness node.
 func (h *Harness) ReferenceDSN() string { return h.reference.dsn }
 
+// ReplicaDSNs returns the replica DSNs in node order.
 func (h *Harness) ReplicaDSNs() []string {
 	dsns := make([]string, 0, len(h.replicas))
 	for _, node := range h.replicas {

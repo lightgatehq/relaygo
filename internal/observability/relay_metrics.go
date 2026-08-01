@@ -2,6 +2,9 @@ package observability
 
 import "github.com/prometheus/client_golang/prometheus"
 
+// RelayMetrics is the fold pipeline's Prometheus instrument set: cursor and
+// lag gauges, per-stage duration gauges and histograms (predecode, fold,
+// gold write), and the failure/quarantine counters.
 type RelayMetrics struct {
 	LatestLedger        prometheus.Gauge
 	CursorLedger        prometheus.Gauge
@@ -23,6 +26,7 @@ type RelayMetrics struct {
 	QueueConsumeError   prometheus.Counter
 }
 
+// NewRelayMetrics constructs and registers every relay metric on reg.
 func NewRelayMetrics(reg prometheus.Registerer) *RelayMetrics {
 	m := &RelayMetrics{
 		LatestLedger: prometheus.NewGauge(prometheus.GaugeOpts{

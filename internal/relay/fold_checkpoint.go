@@ -13,6 +13,12 @@ import (
 
 const foldStateSchemaVersion = 1
 
+// RelayStateConfigFingerprint hashes the config identity a fold checkpoint
+// depends on — schema version, network passphrase, and the registry block.
+// A checkpoint written under a different fingerprint must not be resumed:
+// same bronze plus different registry means different folded state.
+// Emission and storage knobs are deliberately excluded; they change how
+// gold is written, not what the folded state is.
 func RelayStateConfigFingerprint(cfg *config.RelayConfig) (string, error) {
 	identity := struct {
 		SchemaVersion     int                        `json:"schema_version"`

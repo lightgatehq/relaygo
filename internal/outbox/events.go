@@ -1,3 +1,9 @@
+// Package outbox turns a bronze ledger into the versioned NATS envelopes the
+// downstream queue consumers receive: one message per ledger close,
+// transaction, operation, and contract event, each with a deterministic
+// content-derived MessageID so redelivery is idempotent. The subject and
+// schema-version constants here are the wire contract the relay's queue
+// router validates against.
 package outbox
 
 import (
@@ -21,6 +27,8 @@ const (
 	SubjectContractEvent = "lightgate.raw.contract.event.v1"
 )
 
+// NATSSubject prepends the configured subject prefix, normalizing stray
+// dots so a blank or dotted prefix cannot produce a malformed subject.
 func NATSSubject(prefix, subject string) string {
 	prefix = strings.Trim(strings.TrimSpace(prefix), ".")
 	if prefix == "" {
@@ -29,6 +37,9 @@ func NATSSubject(prefix, subject string) string {
 	return prefix + "." + strings.TrimLeft(subject, ".")
 }
 
+// Envelope is the versioned message wrapper every raw event ships in:
+// schema version, subject, ledger provenance, a deterministic MessageID,
+// and the payload verbatim.
 type Envelope struct {
 	SchemaVersion string          `json:"schema_version"`
 	MessageType   string          `json:"message_type"`
@@ -44,6 +55,8 @@ type Envelope struct {
 	Metadata      json.RawMessage `json:"metadata"`
 }
 
+// PendingMessage is one claimed outbox row ready to publish: the serialized
+// envelope plus the row identity needed to mark the publish outcome.
 type PendingMessage struct {
 	ID        int64
 	Subject   string
@@ -51,6 +64,9 @@ type PendingMessage struct {
 	Envelope  []byte
 }
 
+// BuildRawEnvelopes decomposes one bronze ledger into its full message fan:
+// a ledger-closed envelope, then one per transaction, operation, and
+// contract event, in that order.
 func BuildRawEnvelopes(e *models.LedgerEnvelope) ([]Envelope, error) {
 	envelopes := make([]Envelope, 0, 1+len(e.Transactions)+len(e.Operations)+len(e.ContractEvents))
 
