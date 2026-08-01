@@ -28,6 +28,9 @@ const (
 	WriteReprojectWithSweep WriteMode = "reproject-with-sweep"
 )
 
+// Store is the gold writer and reader. Every gold table write in the relay
+// goes through one of its methods, and the atomicity contract lives here:
+// PersistLedgers commits row sets and cursor in one transaction.
 type Store struct {
 	pool      *pgxpool.Pool
 	writeMode WriteMode
@@ -46,6 +49,10 @@ type WriterConfig struct {
 	ConfigSchemas []bindings.ConfigTableSchema
 }
 
+// AdapterLedgerWrite is one adapter's complete output for one ledger: the
+// registration metadata gold mirrors, the Transform output rows, and the
+// counts the health classifier grades. The emission passes build these;
+// the store only persists them.
 type AdapterLedgerWrite struct {
 	AdapterID               string
 	Protocol                string
@@ -86,6 +93,9 @@ type AMMGoldTables struct {
 	ConcentratedFrame bool
 }
 
+// FoldCheckpoint is one adapter's serialized silver state at a checkpoint
+// ledger, fingerprinted by the config identity it was folded under and
+// checksummed so a resume can refuse a corrupt or mismatched seed.
 type FoldCheckpoint struct {
 	AdapterID         string
 	LedgerSeq         int64
@@ -95,6 +105,8 @@ type FoldCheckpoint struct {
 	StateChecksum     string
 }
 
+// New builds a constructive-mode store; use NewWriter to select a write
+// mode or wire config-table routing.
 func New(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
 }
@@ -118,6 +130,8 @@ func NewWriter(cfg WriterConfig) (*Store, error) {
 	return &Store{pool: cfg.Pool, writeMode: mode, configTables: configKindTables(cfg.ConfigSchemas)}, nil
 }
 
+// UpsertProtocolRegistration mirrors an adapter's registration metadata
+// into gold's protocols table at startup, before any ledger is folded.
 func (s *Store) UpsertProtocolRegistration(ctx context.Context, write AdapterLedgerWrite) error {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -146,6 +160,9 @@ type LedgerPersist struct {
 	PositionEntries []PositionEntryWrite
 }
 
+// PersistLedger commits a single ledger; it is PersistLedgers with a
+// one-element batch, kept for callers and tests that advance one ledger at
+// a time.
 func (s *Store) PersistLedger(
 	ctx context.Context,
 	cursorName string,
@@ -618,6 +635,9 @@ func adapterHealthForWrite(write AdapterLedgerWrite) (string, string) {
 	return "healthy", ""
 }
 
+// MarkAdapterFailure flags an adapter unhealthy in gold's protocols table
+// with the failing ledger and error text, so the serving side can surface
+// a stalled protocol without reading relay logs.
 func (s *Store) MarkAdapterFailure(ctx context.Context, adapterID, version string, contractsTracked int, ledgerSeq int64, runErr error) error {
 	errText := ""
 	if runErr != nil {
@@ -1407,6 +1427,10 @@ func normalizePositionType(v string) string {
 // auction/emission events — liquidations surface as fill_auction (#65) — land
 // under their own type instead of being dropped. The contract_status_change
 // default stays as defense-in-depth for genuinely unrecognized input.
+//
+// PRUNE(#75): once exact contract event names flow through end-to-end and
+// the enum is the single source of truth, the catch-all default should turn
+// into a hard error instead of silently coercing.
 func normalizeActivityType(v string) string {
 	switch strings.ToLower(v) {
 	case "deposit", "withdraw", "borrow", "repay", "liquidation", "claim_rewards", "flash_loan", "bad_debt", "swap", "add_liquidity", "remove_liquidity", "mint", "burn", "contract_status_change",

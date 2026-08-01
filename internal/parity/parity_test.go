@@ -60,7 +60,7 @@ type groundTruth struct {
 
 func loadGroundTruth(t *testing.T) groundTruth {
 	t.Helper()
-	b, err := os.ReadFile("testdata/testnet_ground_truth.json")
+	b, err := os.ReadFile("../../testdata/testnet_ground_truth.json")
 	if err != nil {
 		t.Fatalf("read ground truth: %v", err)
 	}
