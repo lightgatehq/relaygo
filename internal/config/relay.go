@@ -209,6 +209,7 @@ type RelayRegistryConfig struct {
 	Blend    RelayBlendConfig    `yaml:"blend"`
 	Aquarius RelayAquariusConfig `yaml:"aquarius"`
 	Soroswap RelaySoroswapConfig `yaml:"soroswap"`
+	Fxdao    RelayFxdaoConfig    `yaml:"fxdao"`
 }
 
 // RelaySoroswapConfig registers the Soroswap adapter. Soroswap is a
@@ -241,6 +242,21 @@ type RelaySoroswapConfig struct {
 	ContractIDs              []ContractRef        `yaml:"contract_ids"`
 	DiscoveryRefreshInterval time.Duration        `yaml:"discovery_refresh_interval"`
 	Discovery                RelayDiscoveryConfig `yaml:"discovery"`
+}
+
+// RelayFxdaoConfig registers the FxDAO vault adapter. FXDAO is a
+// SNAPSHOT-ONLY surface: the vaults contract emits zero contract events by
+// design, so the registration carries has_activity_feed = false and there is
+// no activity vocabulary anywhere — vault state folds from contract_data
+// deltas only. The protocol's on-chain history is finished; the fold serves
+// that closed book.
+type RelayFxdaoConfig struct {
+	Enabled    bool   `yaml:"enabled"`
+	AdapterID  string `yaml:"adapter_id"`
+	ProtocolID string `yaml:"protocol_id"`
+	// ContractIDs are the owned vaults contracts (the deployment pin).
+	ContractIDs              []ContractRef `yaml:"contract_ids"`
+	DiscoveryRefreshInterval time.Duration `yaml:"discovery_refresh_interval"`
 }
 
 // RelayAquariusConfig registers the Aquarius AMM adapter. The contract set is
@@ -657,6 +673,17 @@ func applyRelayDefaults(cfg *RelayConfig) {
 		}
 		if cfg.Registry.Soroswap.DiscoveryRefreshInterval == 0 {
 			cfg.Registry.Soroswap.DiscoveryRefreshInterval = 30 * time.Second
+		}
+	}
+	if cfg.Registry.Fxdao.Enabled {
+		if cfg.Registry.Fxdao.AdapterID == "" {
+			cfg.Registry.Fxdao.AdapterID = "fxdao"
+		}
+		if cfg.Registry.Fxdao.ProtocolID == "" {
+			cfg.Registry.Fxdao.ProtocolID = "fxdao"
+		}
+		if cfg.Registry.Fxdao.DiscoveryRefreshInterval == 0 {
+			cfg.Registry.Fxdao.DiscoveryRefreshInterval = 30 * time.Second
 		}
 	}
 	if cfg.Observability.MetricsPort == 0 {
