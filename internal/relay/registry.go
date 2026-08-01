@@ -8,9 +8,11 @@ import (
 	"github.com/daccred/lidapters/bindings"
 	"github.com/daccred/lidapters/blend"
 	"github.com/daccred/lidapters/blend/discovery"
+	"github.com/daccred/lidapters/soroswap"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/orion/lightgate-relay/internal/config"
 	"github.com/orion/lightgate-relay/internal/relay/state"
+	"github.com/orion/lightgate-relay/internal/store/orion"
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
 
@@ -61,9 +63,15 @@ type AdapterRegistration struct {
 	// holdings synthesized from pre-window state, removed range positions,
 	// the last active ledger for the window-end snapshot). Lives on the edge
 	// like priorState; single-goroutine per Service.Run.
-	ammBook      *ammBookkeeping
-	V2WasmHashes map[string]struct{}
-	Adapter      ProtocolAdapter
+	ammBook *ammBookkeeping
+	// AMMGoldTables is the registration's gold table map: the per-protocol
+	// prefixed tables this protocol's AMM slices land in (aquarius_*,
+	// soroswap_*). The persist collectors are protocol-parameterized — this
+	// map is the routing, so a new AMM protocol never copies a collector.
+	// Zero for protocols without an AMM gold surface.
+	AMMGoldTables orion.AMMGoldTables
+	V2WasmHashes  map[string]struct{}
+	Adapter       ProtocolAdapter
 	// Projector is the relay-owned, protocol-agnostic state core that folds each
 	// ledger's bronze raw_meta into typed state via the injected adapter's
 	// DecodeState. It replaces the retired cross-process DB round-trip state reader.
@@ -365,13 +373,20 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 			ContractResolver:        NewBlendContractResolver(pool, cfg.Aquarius.ProtocolID, contractIDs, cfg.Aquarius.DiscoveryRefreshInterval),
 			AMMRewardAsset:          strings.TrimSpace(cfg.Aquarius.RewardAsset),
 			AMMShareTokens:          shareTokens,
-			Adapter:                 adapter,
-			Projector:               projector,
-			FactoryContract:         map[string]struct{}{},
-			DiscoveryAutoRatify:     cfg.Aquarius.Discovery.AutoRatify,
-			PendingRatification:     map[string]struct{}{},
-			RegisterOwned:           adapter.RegisterContracts,
-			RegisterOwnedAssets:     adapter.RegisterAssetContracts,
+			AMMGoldTables: orion.AMMGoldTables{
+				PoolSnapshots:     "aquarius_pool_snapshots",
+				PositionSnapshots: "aquarius_position_snapshots",
+				RewardSnapshots:   "aquarius_reward_snapshots",
+				Activities:        "aquarius_activities",
+				ConcentratedFrame: true,
+			},
+			Adapter:             adapter,
+			Projector:           projector,
+			FactoryContract:     map[string]struct{}{},
+			DiscoveryAutoRatify: cfg.Aquarius.Discovery.AutoRatify,
+			PendingRatification: map[string]struct{}{},
+			RegisterOwned:       adapter.RegisterContracts,
+			RegisterOwnedAssets: adapter.RegisterAssetContracts,
 		}
 		// The Aquarius pricing floor: the pool's instance storage has folded
 		// (its type, tokens, and reserves decoded). There is no external
@@ -397,6 +412,134 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 			routerSet := routers
 			reg.DiscoverContracts = func(meta xdr.LedgerCloseMeta) ([]DiscoveredContract, error) {
 				return discoverAquariusPools(meta, routerSet)
+			}
+		}
+		for contractID := range contractIDs {
+			reg.FactoryContract[contractID] = struct{}{}
+		}
+		r.add(reg)
+	}
+
+	if cfg.Soroswap.Enabled {
+		factories := make(map[string]struct{}, len(cfg.Soroswap.Factories))
+		for _, factoryRef := range cfg.Soroswap.Factories {
+			if id := strings.TrimSpace(factoryRef.ID); id != "" {
+				factories[id] = struct{}{}
+			}
+		}
+		routers := make(map[string]struct{}, len(cfg.Soroswap.Routers))
+		for _, routerRef := range cfg.Soroswap.Routers {
+			if id := strings.TrimSpace(routerRef.ID); id != "" {
+				routers[id] = struct{}{}
+			}
+		}
+		pairHashes := make(map[string]struct{}, len(cfg.Soroswap.PairWasmHashes))
+		for _, hash := range cfg.Soroswap.PairWasmHashes {
+			if h := strings.ToLower(strings.TrimSpace(hash)); h != "" {
+				pairHashes[h] = struct{}{}
+			}
+		}
+		pairs := make([]string, 0, len(cfg.Soroswap.ContractIDs))
+		contractIDs := make(map[string]struct{}, len(cfg.Soroswap.ContractIDs)+len(factories)+len(routers))
+		for _, contractRef := range cfg.Soroswap.ContractIDs {
+			if id := strings.TrimSpace(contractRef.ID); id != "" {
+				pairs = append(pairs, id)
+				contractIDs[id] = struct{}{}
+			}
+		}
+		// Factories and routers join the routed set so their events reach the
+		// adapter's classifier (recognized non-activities / quarantine) — the
+		// quarantine-don't-drop posture needs the events routed, not filtered.
+		for id := range factories {
+			contractIDs[id] = struct{}{}
+		}
+		for id := range routers {
+			contractIDs[id] = struct{}{}
+		}
+
+		adapter, err := soroswap.NewWithConfig(soroswap.Config{
+			AdapterID:      cfg.Soroswap.AdapterID,
+			Protocol:       cfg.Soroswap.ProtocolID,
+			Factories:      factories,
+			Routers:        routers,
+			PairWasmHashes: pairHashes,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("create soroswap adapter: %w", err)
+		}
+		adapter.RegisterPairContracts(pairs...)
+
+		// The wrapper hands DecodeState the SHORT change-variant names the
+		// soroswap decoder compares against (see change_variants.go) —
+		// removal and restore variants are chain truth the fold must see.
+		wrapped := soroswapShortVariants{adapter}
+		projector := state.NewProjector(wrapped, networkPassphrase)
+
+		// Each pair IS its own SEP-41 LP token: LP position state rides
+		// Balance writes on the pair contract itself, so the share-token map
+		// is the identity map over the pair set. Discovered pairs are added
+		// by the RegisterOwned closure below (fold thread, like priorState).
+		shareTokens := make(map[string]string, len(pairs))
+		for _, id := range pairs {
+			shareTokens[id] = id
+		}
+
+		reg := &AdapterRegistration{
+			ProtocolID:              cfg.Soroswap.ProtocolID,
+			ProtocolDisplayName:     "Soroswap",
+			ProtocolIndexingMode:    "event_driven",
+			ProtocolHasActivityFeed: true,
+			ProtocolStatus:          "supported",
+			SupportedPositionTypes:  []string{"lp_principal"},
+			AdapterID:               cfg.Soroswap.AdapterID,
+			ContractTypes:           []string{"pair", "factory", "router"},
+			ContractIDs:             contractIDs,
+			ContractResolver:        NewBlendContractResolver(pool, cfg.Soroswap.ProtocolID, contractIDs, cfg.Soroswap.DiscoveryRefreshInterval),
+			AMMShareTokens:          shareTokens,
+			AMMGoldTables: orion.AMMGoldTables{
+				PoolSnapshots:     "soroswap_pair_snapshots",
+				PositionSnapshots: "soroswap_position_snapshots",
+				Activities:        "soroswap_activities",
+			},
+			Adapter:             wrapped,
+			Projector:           projector,
+			FactoryContract:     map[string]struct{}{},
+			DiscoveryAutoRatify: cfg.Soroswap.Discovery.AutoRatify,
+			PendingRatification: map[string]struct{}{},
+			RegisterOwnedAssets: adapter.RegisterAssetContracts,
+		}
+		// Ownership registration doubles as the share-token identity-map
+		// update: a discovered pair's Balance writes must attribute to the
+		// pair the moment it is owned.
+		reg.RegisterOwned = func(ids ...string) {
+			adapter.RegisterPairContracts(ids...)
+			for _, id := range ids {
+				if id = strings.TrimSpace(id); id != "" {
+					reg.AMMShareTokens[id] = id
+				}
+			}
+		}
+		// The Soroswap pricing floor: the pair's instance storage has folded
+		// (type, tokens, reserves decoded). No external oracle dependency —
+		// a folded instance is the whole floor, same as Aquarius.
+		reg.PricingFloorSatisfied = func(state *bindings.LedgerState, contractID string) bool {
+			if state == nil {
+				return false
+			}
+			for _, p := range state.AMMPools {
+				if p.ContractID == contractID {
+					return p.PoolType != ""
+				}
+			}
+			return false
+		}
+		// Event-based discovery: pairs deploy permissionlessly through the
+		// factory, whose new_pair event is the enumeration signal. The scan
+		// reads bronze raw close-meta only — never RPC, never an API.
+		if len(factories) > 0 {
+			factorySet := factories
+			reg.DiscoverContracts = func(meta xdr.LedgerCloseMeta) ([]DiscoveredContract, error) {
+				return discoverSoroswapPairs(meta, factorySet)
 			}
 		}
 		for contractID := range contractIDs {

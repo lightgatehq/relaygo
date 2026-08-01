@@ -6,6 +6,7 @@ import (
 	"github.com/daccred/lidapters/bindings"
 	"github.com/daccred/lidapters/blend/contracts"
 	"github.com/orion/lightgate-relay/internal/config"
+	"github.com/orion/lightgate-relay/internal/store/orion"
 )
 
 // TestOracleContractsRegisteredAsOwned proves the relay-side wire that lets a
@@ -410,4 +411,83 @@ func TestRegistryRegistersTwoProtocols(t *testing.T) {
 	// DB-backed resolver without the registration naming a concrete type.
 	var _ ContractResolver = aqReg.ContractResolver
 	var _ ContractResolver = blendReg.ContractResolver
+}
+
+// TestRegistryRegistersSoroswap pins the Soroswap registration built on the
+// genericized seams: an AMM whose pairs are their own LP tokens, activity
+// feed under exact on-chain names, gold routed via the registration's table
+// map.
+func TestRegistryRegistersSoroswap(t *testing.T) {
+	t.Parallel()
+
+	const (
+		ssFactory = "CA4HEQTL2WPEUYKYKCDOHCDNIV4QHNJ7EL4J4NQ6VADP7SYHVRYZ7AW2"
+		ssRouter  = "CAG5LRYQ5JVEUI5TEID72EYOVX44TTUJT5BQR2J6J77FH65PCCFAJDDH"
+		ssPair    = "CDLMAKG5TSJA6FGP7LLC2FKJRQW6DQYMEPP6FURFVULDEQMP3PRZ4ISI"
+	)
+
+	cfg := config.RelayRegistryConfig{
+		Blend: config.RelayBlendConfig{Enabled: true, AdapterID: "blend", ProtocolID: "blend"},
+		Soroswap: config.RelaySoroswapConfig{
+			Enabled:     true,
+			AdapterID:   "soroswap",
+			ProtocolID:  "soroswap",
+			Factories:   config.ContractRefs(ssFactory),
+			Routers:     config.ContractRefs(ssRouter),
+			ContractIDs: config.ContractRefs(ssPair),
+		},
+	}
+
+	registry, err := NewRegistry(cfg, nil, "Public Global Stellar Network ; September 2015")
+	if err != nil {
+		t.Fatalf("new registry: %v", err)
+	}
+	if got := len(registry.All()); got != 2 {
+		t.Fatalf("expected 2 registrations, got %d", got)
+	}
+
+	ss, ok := registry.Get("soroswap")
+	if !ok {
+		t.Fatal("expected a soroswap registration")
+	}
+	if !ss.ProtocolHasActivityFeed {
+		t.Fatal("soroswap must register HasActivityFeed=true")
+	}
+	if ss.ProtocolDisplayName != "Soroswap" || ss.ProtocolIndexingMode != "event_driven" {
+		t.Fatalf("soroswap metadata wrong: %q / %q", ss.ProtocolDisplayName, ss.ProtocolIndexingMode)
+	}
+	if ss.DiscoverContracts == nil {
+		t.Fatal("soroswap discovery closure must be wired when a factory is configured")
+	}
+	if ss.AMMGoldTables.PoolSnapshots != "soroswap_pair_snapshots" ||
+		ss.AMMGoldTables.PositionSnapshots != "soroswap_position_snapshots" ||
+		ss.AMMGoldTables.Activities != "soroswap_activities" {
+		t.Fatalf("soroswap gold table map wrong: %+v", ss.AMMGoldTables)
+	}
+	if ss.AMMGoldTables.RewardSnapshots != "" || ss.AMMGoldTables.ConcentratedFrame {
+		t.Fatalf("soroswap has no reward machinery and no tick frame: %+v", ss.AMMGoldTables)
+	}
+	if (orion.AMMGoldTables{}) == ss.AMMGoldTables {
+		t.Fatal("soroswap must carry a gold table map")
+	}
+	// The pair is its own LP share token, and a discovered pair must join
+	// the identity map the moment it is owned.
+	if ss.AMMShareTokens[ssPair] != ssPair {
+		t.Fatalf("curated pair must map to itself as share token, got %q", ss.AMMShareTokens[ssPair])
+	}
+	const discovered = "CAM7DY53G63XA4AJRS24Z6VFYAFSSF76C3RZ45BE5YU3FQS5255OOABP"
+	ss.RegisterOwned(discovered)
+	if ss.AMMShareTokens[discovered] != discovered {
+		t.Fatal("RegisterOwned must extend the pair share-token identity map")
+	}
+	ssOwner, ok := ss.Adapter.(interface{ OwnsContract(string) bool })
+	if !ok {
+		t.Fatal("soroswap adapter does not expose OwnsContract")
+	}
+	for _, id := range []string{ssFactory, ssRouter, ssPair, discovered} {
+		if !ssOwner.OwnsContract(id) {
+			t.Fatalf("expected soroswap adapter to own %s", id)
+		}
+	}
+
 }
