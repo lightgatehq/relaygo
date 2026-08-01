@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/daccred/lidapters/bindings"
+	"github.com/daccred/lidapters/fxdao"
 	"github.com/daccred/lidapters/soroswap"
 )
 
@@ -44,5 +45,14 @@ type soroswapShortVariants struct {
 }
 
 func (a soroswapShortVariants) DecodeState(prior *bindings.LedgerState, changes []bindings.ContractDataChange, ledgerSeq int64) (*bindings.LedgerState, error) {
+	return a.Adapter.DecodeState(prior, shortChangeVariants(changes), ledgerSeq)
+}
+
+// fxdaoShortVariants wraps the fxdao adapter the same way.
+type fxdaoShortVariants struct {
+	*fxdao.Adapter
+}
+
+func (a fxdaoShortVariants) DecodeState(prior *bindings.LedgerState, changes []bindings.ContractDataChange, ledgerSeq int64) (*bindings.LedgerState, error) {
 	return a.Adapter.DecodeState(prior, shortChangeVariants(changes), ledgerSeq)
 }

@@ -79,6 +79,11 @@ type vectorRows struct {
 	// re-run idempotence. Collected by BOTH write modes (collectLedger and
 	// collectAMMLedger) and flushed by the shared persistAMM.
 	amm map[string]*ammStage
+	// Vault rows land in fxdao_vault_snapshots — the snapshot-only vault
+	// family. Change-only selection is relay-side (shapeVaultEmission keys
+	// rows to this ledger's vault entry writes); same write-driven contract
+	// as the AMM rows, so the flush is a plain idempotence upsert.
+	vaults [][]any
 }
 
 // ammStage is one AMM protocol's staged rows plus the table map they flush
@@ -241,6 +246,17 @@ func (v *vectorRows) collectAMMLedger(lp LedgerPersist) {
 // decides WHERE the rows flush, never a copied collector.
 func (v *vectorRows) collectAMMWrite(closeTime time.Time, write AdapterLedgerWrite) {
 	protocol := write.Protocol
+	for _, vault := range write.Output.Vaults {
+		v.vaults = append(v.vaults, []any{
+			closeTime, vault.Address, protocol, vault.ContractID, vault.Denomination,
+			vault.VaultIndexRaw, vault.CollateralRaw, vault.DebtRaw, vault.RatioRaw,
+			vault.CollateralUSD, vault.DebtUSD, vault.Status, vault.LedgerSeq,
+			mapJSON(vault.Metadata),
+		})
+	}
+	if write.AMMTables == (AMMGoldTables{}) {
+		return
+	}
 	stage := v.ammStageFor(write)
 	if stage.tables.Activities != "" {
 		for _, a := range write.Output.Activities {
@@ -875,7 +891,7 @@ func persistAMM(ctx context.Context, tx pgx.Tx, v *vectorRows) error {
 			return fmt.Errorf("persist amm %s: %w", protocol, err)
 		}
 	}
-	return nil
+	return persistVaults(ctx, tx, v.vaults)
 }
 
 // persistAMMProtocol flushes one protocol's staged rows through its table
@@ -1099,4 +1115,47 @@ func persistAMMProtocol(ctx context.Context, tx pgx.Tx, stage *ammStage, stageOr
 	}
 
 	return nil
+}
+
+// persistVaults flushes the vault snapshot family (fxdao_vault_snapshots) —
+// change-only rows shaped relay-side (shapeVaultEmission), upserted on the
+// frozen dedupe key for re-run idempotence. A closed vault's terminal row
+// carries absent amounts (NULL, never zero); fxdao_vaults_current is a
+// DISTINCT-ON view over this history, never a second write path.
+func persistVaults(ctx context.Context, tx pgx.Tx, rows [][]any) error {
+	withOrd := func(in [][]any) [][]any {
+		out := make([][]any, len(in))
+		for i, r := range in {
+			out[i] = append(append(make([]any, 0, len(r)+1), r...), int64(i))
+		}
+		return out
+	}
+	return stageAndInsert(ctx, tx, "_stage_vaults", `
+		CREATE TEMP TABLE _stage_vaults (
+			ts TIMESTAMPTZ, address TEXT, protocol TEXT, contract TEXT, denomination TEXT,
+			vault_index TEXT, collateral TEXT, debt TEXT, ratio TEXT, collateral_usd TEXT,
+			debt_usd TEXT, status TEXT, ledger BIGINT, metadata TEXT, ord BIGINT
+		) ON COMMIT DROP`,
+		[]string{"ts", "address", "protocol", "contract", "denomination", "vault_index", "collateral", "debt", "ratio", "collateral_usd", "debt_usd", "status", "ledger", "metadata", "ord"},
+		withOrd(rows), `
+		INSERT INTO fxdao_vault_snapshots (
+			time, address, protocol, contract, denomination, vault_index, collateral, debt,
+			ratio, collateral_usd, debt_usd, status, ledger, metadata
+		)
+		SELECT DISTINCT ON (ts, ledger, address, contract, denomination)
+			ts, address, protocol, contract, denomination,
+			NULLIF(vault_index,'')::numeric, NULLIF(collateral,'')::numeric, NULLIF(debt,'')::numeric,
+			NULLIF(ratio,'')::numeric, NULLIF(collateral_usd,'')::numeric, NULLIF(debt_usd,'')::numeric,
+			status, ledger, metadata::jsonb
+		FROM _stage_vaults
+		ORDER BY ts, ledger, address, contract, denomination, ord DESC
+		ON CONFLICT (time, ledger, address, contract, denomination) DO UPDATE SET
+			vault_index = EXCLUDED.vault_index,
+			collateral = EXCLUDED.collateral,
+			debt = EXCLUDED.debt,
+			ratio = EXCLUDED.ratio,
+			collateral_usd = EXCLUDED.collateral_usd,
+			debt_usd = EXCLUDED.debt_usd,
+			status = EXCLUDED.status,
+			metadata = EXCLUDED.metadata`)
 }
