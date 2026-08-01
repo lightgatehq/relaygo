@@ -387,3 +387,92 @@ func TestCometContractDuplicateRejected(t *testing.T) {
 		t.Fatal("a duplicate comet contract must fail registry construction")
 	}
 }
+
+// TestRegistryRegistersTwoProtocols proves the registry is no longer
+// single-protocol: with Blend and Aquarius both enabled it carries two
+// registrations with independent metadata, adapters, and contract sets.
+func TestRegistryRegistersTwoProtocols(t *testing.T) {
+	t.Parallel()
+
+	const (
+		blendPool    = "CANNO5MLDIANFGZBIFUAYLY2GZLMJOVQKIGBEGWYWQRCRR3QYKEKJAXU"
+		aquaRouter   = "CBQDHNBFBZYE4MKPWBSJOPIYLW4SFSXAXUTSXJN76GNKYVYPCKWC6QUK"
+		aquaPool     = "CBBMQBNHB2FYVZYV7VNHOJHUMTFJLR4PUMRVQYNW6RHIKZO2NQMIBUCV"
+		aquaShareTok = "CBOHAVUYKQD4C7FIVXEDJCVLUZYUO6RN3VIKEDOTIJGDDV3QN33Y4T4D"
+	)
+
+	cfg := config.RelayRegistryConfig{
+		Blend: config.RelayBlendConfig{
+			Enabled:     true,
+			AdapterID:   "blend",
+			ProtocolID:  "blend",
+			ContractIDs: config.ContractRefs(blendPool),
+		},
+		Aquarius: config.RelayAquariusConfig{
+			Enabled:     true,
+			AdapterID:   "aquarius",
+			ProtocolID:  "aquarius",
+			Routers:     config.ContractRefs(aquaRouter),
+			ContractIDs: config.ContractRefs(aquaPool, aquaShareTok),
+			PoolWasmHashes: map[string]string{
+				"12fca5a7b8e0d5439f634cbe04b0d1d8ed0deaa7dcc31eddbcc9de429fdcccf9": "concentrated",
+			},
+		},
+	}
+
+	registry, err := NewRegistry(cfg, nil, "Public Global Stellar Network ; September 2015")
+	if err != nil {
+		t.Fatalf("new registry: %v", err)
+	}
+	if got := len(registry.All()); got != 2 {
+		t.Fatalf("expected 2 registrations, got %d", got)
+	}
+
+	blendReg, ok := registry.Get("blend")
+	if !ok {
+		t.Fatal("expected a blend registration")
+	}
+	aqReg, ok := registry.Get("aquarius")
+	if !ok {
+		t.Fatal("expected an aquarius registration")
+	}
+
+	if aqReg.ProtocolID != "aquarius" || aqReg.ProtocolDisplayName != "Aquarius" {
+		t.Fatalf("aquarius metadata wrong: %q / %q", aqReg.ProtocolID, aqReg.ProtocolDisplayName)
+	}
+	if !aqReg.ProtocolHasActivityFeed {
+		t.Fatal("aquarius must register HasActivityFeed=true")
+	}
+	if aqReg.ProtocolIndexingMode != "event_driven" || aqReg.ProtocolStatus != "supported" {
+		t.Fatalf("aquarius indexing metadata wrong: %q / %q", aqReg.ProtocolIndexingMode, aqReg.ProtocolStatus)
+	}
+	if aqReg.Projector == nil {
+		t.Fatal("aquarius registration must carry a projector")
+	}
+	if aqReg.DiscoverContracts == nil {
+		t.Fatal("aquarius discovery closure must be wired when a router is configured")
+	}
+
+	// Both the router and the statically pinned contracts (pool + share
+	// token) must be owned so the projector folds their contract_data.
+	owner, ok := aqReg.Adapter.(interface{ OwnsContract(string) bool })
+	if !ok {
+		t.Fatal("aquarius adapter does not expose OwnsContract")
+	}
+	for _, id := range []string{aquaRouter, aquaPool, aquaShareTok} {
+		if !owner.OwnsContract(id) {
+			t.Fatalf("expected aquarius adapter to own %s", id)
+		}
+	}
+	if !aqReg.MatchesContract(aquaPool) {
+		t.Fatal("aquarius registration must match its pinned pool for event routing")
+	}
+	if blendReg.MatchesContract(aquaPool) {
+		t.Fatal("blend registration must not match aquarius contracts")
+	}
+
+	// The resolver seam is an interface now — both protocols use the shared
+	// DB-backed resolver without the registration naming a concrete type.
+	var _ ContractResolver = aqReg.ContractResolver
+	var _ ContractResolver = blendReg.ContractResolver
+}

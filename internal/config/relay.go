@@ -206,7 +206,42 @@ type RelayQueueConfig struct {
 }
 
 type RelayRegistryConfig struct {
-	Blend RelayBlendConfig `yaml:"blend"`
+	Blend    RelayBlendConfig    `yaml:"blend"`
+	Aquarius RelayAquariusConfig `yaml:"aquarius"`
+}
+
+// RelayAquariusConfig registers the Aquarius AMM adapter. The contract set is
+// hand-curated deployment data (router, pools, share tokens) mirroring the
+// deployments/aquarius.pubnet.toml pin file; pool wasm hashes classify each
+// pool's instance layout (constant_product | stable | concentrated) at decode
+// time. Unlike Blend there is no oracle machinery: reward accounting reads the
+// pools' own instance storage, and the AQUA reward asset is a single pinned
+// SAC used when a pool's instance has not yet named its RewardToken.
+type RelayAquariusConfig struct {
+	Enabled    bool   `yaml:"enabled"`
+	AdapterID  string `yaml:"adapter_id"`
+	ProtocolID string `yaml:"protocol_id"`
+	// Routers are the AMM router contracts. Router events carry the
+	// swap/deposit/withdraw/claim activity vocabulary, and the router's
+	// add_pool event is the discovery signal (see Discovery below).
+	Routers []ContractRef `yaml:"routers"`
+	// PoolWasmHashes maps a pool wasm hash (lowercase hex) to its pool type.
+	// A pool instance whose executable hash is not listed refuses to decode
+	// unless AllowUnknownWasm is set — refuse-don't-guess.
+	PoolWasmHashes map[string]string `yaml:"pool_wasm_hashes"`
+	AllowUnknownWasm bool `yaml:"allow_unknown_wasm"`
+	// RewardAsset is the AQUA Stellar Asset Contract — the fallback reward
+	// token id for reward snapshots when a pool's folded instance has not yet
+	// named its RewardToken inside the folded window.
+	RewardAsset string `yaml:"reward_asset"`
+	// ContractIDs are the curated pools AND their share tokens. Share tokens
+	// must be listed statically: LP position state rides Balance writes on the
+	// share token, and a share token discovered mid-fold (from the pool
+	// instance's TokenShare) would have its same-ledger Balance writes
+	// filtered out before decode.
+	ContractIDs              []ContractRef        `yaml:"contract_ids"`
+	DiscoveryRefreshInterval time.Duration        `yaml:"discovery_refresh_interval"`
+	Discovery                RelayDiscoveryConfig `yaml:"discovery"`
 }
 
 type RelayBlendConfig struct {
@@ -563,6 +598,17 @@ func applyRelayDefaults(cfg *RelayConfig) {
 	}
 	if cfg.Registry.Blend.DiscoveryRefreshInterval == 0 {
 		cfg.Registry.Blend.DiscoveryRefreshInterval = 30 * time.Second
+	}
+	if cfg.Registry.Aquarius.Enabled {
+		if cfg.Registry.Aquarius.AdapterID == "" {
+			cfg.Registry.Aquarius.AdapterID = "aquarius"
+		}
+		if cfg.Registry.Aquarius.ProtocolID == "" {
+			cfg.Registry.Aquarius.ProtocolID = "aquarius"
+		}
+		if cfg.Registry.Aquarius.DiscoveryRefreshInterval == 0 {
+			cfg.Registry.Aquarius.DiscoveryRefreshInterval = 30 * time.Second
+		}
 	}
 	if cfg.Observability.MetricsPort == 0 {
 		cfg.Observability.MetricsPort = 9092
