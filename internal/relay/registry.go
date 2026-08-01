@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/daccred/lidapters/aquarius"
 	"github.com/daccred/lidapters/bindings"
 	"github.com/daccred/lidapters/blend"
 	"github.com/daccred/lidapters/blend/discovery"
@@ -43,7 +44,7 @@ type AdapterRegistration struct {
 	AdapterID               string
 	ContractTypes           []string
 	ContractIDs             map[string]struct{}
-	ContractResolver        *BlendContractResolver
+	ContractResolver        ContractResolver
 	V2WasmHashes            map[string]struct{}
 	Adapter                 ProtocolAdapter
 	// Projector is the relay-owned, protocol-agnostic state core that folds each
@@ -278,6 +279,91 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 		// Operators feed one-shot EnumeratePools output back in via the Blend
 		// config's pool_contracts / contract_ids; those flow into contractIDs above
 		// and are mirrored here so ContractsTracked reflects the discovered pool set.
+		for contractID := range contractIDs {
+			reg.FactoryContract[contractID] = struct{}{}
+		}
+		r.add(reg)
+	}
+
+	if cfg.Aquarius.Enabled {
+		routers := make(map[string]struct{}, len(cfg.Aquarius.Routers))
+		for _, routerRef := range cfg.Aquarius.Routers {
+			if id := strings.TrimSpace(routerRef.ID); id != "" {
+				routers[id] = struct{}{}
+			}
+		}
+		contractIDs := make(map[string]struct{}, len(cfg.Aquarius.ContractIDs))
+		for _, contractRef := range cfg.Aquarius.ContractIDs {
+			if id := strings.TrimSpace(contractRef.ID); id != "" {
+				contractIDs[id] = struct{}{}
+			}
+		}
+
+		adapter, err := aquarius.NewWithConfig(aquarius.Config{
+			AdapterID:        cfg.Aquarius.AdapterID,
+			Protocol:         cfg.Aquarius.ProtocolID,
+			Routers:          routers,
+			PoolWasmHashes:   cfg.Aquarius.PoolWasmHashes,
+			AllowUnknownWasm: cfg.Aquarius.AllowUnknownWasm,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("create aquarius adapter: %w", err)
+		}
+
+		// Seed ownership from the curated contract set (pools AND share
+		// tokens — LP position state rides Balance writes on the share token,
+		// which must be owned before its first in-window write folds).
+		for contractID := range contractIDs {
+			adapter.RegisterContracts(contractID)
+		}
+
+		projector := state.NewProjector(adapter, networkPassphrase)
+
+		reg := &AdapterRegistration{
+			ProtocolID:              cfg.Aquarius.ProtocolID,
+			ProtocolDisplayName:     "Aquarius",
+			ProtocolIndexingMode:    "event_driven",
+			ProtocolHasActivityFeed: true,
+			ProtocolStatus:          "supported",
+			SupportedPositionTypes:  []string{"lp_principal", "range_principal", "unclaimed_fee"},
+			AdapterID:               cfg.Aquarius.AdapterID,
+			ContractTypes:           []string{"pool", "share_token", "router"},
+			ContractIDs:             contractIDs,
+			ContractResolver:        NewBlendContractResolver(pool, cfg.Aquarius.ProtocolID, contractIDs, cfg.Aquarius.DiscoveryRefreshInterval),
+			Adapter:                 adapter,
+			Projector:               projector,
+			FactoryContract:         map[string]struct{}{},
+			DiscoveryAutoRatify:     cfg.Aquarius.Discovery.AutoRatify,
+			PendingRatification:     map[string]struct{}{},
+			RegisterOwned:           adapter.RegisterContracts,
+			RegisterOwnedAssets:     adapter.RegisterAssetContracts,
+		}
+		// The Aquarius pricing floor: the pool's instance storage has folded
+		// (its type, tokens, and reserves decoded). There is no external
+		// oracle dependency — valuation, where present, reads the pools' own
+		// reserve state — so a folded instance is the whole floor.
+		reg.PricingFloorSatisfied = func(state *bindings.LedgerState, contractID string) bool {
+			if state == nil {
+				return false
+			}
+			for _, p := range state.AMMPools {
+				if p.ContractID == contractID {
+					return p.PoolType != ""
+				}
+			}
+			return false
+		}
+		// Event-based discovery: Aquarius pools deploy permissionlessly
+		// through the router, whose add_pool event is the one on-chain
+		// enumeration signal (mirrored from the router event vocabulary).
+		// Mainnet keeps hand-curated floors (auto_ratify false); testnet may
+		// auto-ratify. The scan reads bronze raw close-meta only.
+		if len(routers) > 0 {
+			routerSet := routers
+			reg.DiscoverContracts = func(meta xdr.LedgerCloseMeta) ([]DiscoveredContract, error) {
+				return discoverAquariusPools(meta, routerSet)
+			}
+		}
 		for contractID := range contractIDs {
 			reg.FactoryContract[contractID] = struct{}{}
 		}
