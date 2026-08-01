@@ -38,6 +38,9 @@ CREATE TABLE IF NOT EXISTS blend_reserve_emission_snapshots (
     PRIMARY KEY (protocol, contract, asset_id, side, ledger)
 );
 
+-- PRUNE(#95): retrofit for databases created before this migration carried
+-- the emission accrual columns in CREATE TABLE above; drop once every
+-- deployed gold database has been migrated past this point.
 ALTER TABLE blend_reserve_emission_snapshots
     ADD COLUMN IF NOT EXISTS emission_index NUMERIC(40, 0);
 ALTER TABLE blend_reserve_emission_snapshots

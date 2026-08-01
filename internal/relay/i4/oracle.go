@@ -32,12 +32,16 @@ type Oracle struct {
 	Positions []OraclePosition `json:"positions"`
 }
 
+// OracleMeta pins the ground truth's provenance: which pool, at which
+// ledger, on which network.
 type OracleMeta struct {
 	PoolID            string `json:"pool_id"`
 	PinnedLedger      int64  `json:"pinned_ledger"`
 	NetworkPassphrase string `json:"network_passphrase"`
 }
 
+// OracleReserve carries a reserve's frozen b/d exchange rates at the
+// pinned ledger, as decimal strings.
 type OracleReserve struct {
 	PoolContractID string `json:"pool_contract_id"`
 	AssetID        string `json:"asset_id"`
@@ -45,6 +49,8 @@ type OracleReserve struct {
 	DRate          string `json:"d_rate"`
 }
 
+// OraclePosition is one wallet's frozen position row: raw b/d token
+// balances and their underlying conversion at the pinned ledger.
 type OraclePosition struct {
 	PoolContractID string `json:"pool_contract_id"`
 	Address        string `json:"address"`

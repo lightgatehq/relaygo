@@ -12,6 +12,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// LedgerCoverage summarizes how complete bronze is relative to the chain:
+// the network tip and our lag behind it, plus the gap counts inside the
+// ingest span and inside raw_ledgers.
 type LedgerCoverage struct {
 	MainnetLatestLedger int64
 	MainnetLagLedgers   int64
@@ -21,6 +24,9 @@ type LedgerCoverage struct {
 	RawGapLedgers       int64
 }
 
+// ComputeLedgerCoverage measures coverage against bronze and — when rpcURL
+// is set — the network tip. Partial results are still returned alongside
+// the first error, so a dead RPC does not blank the local gap gauges.
 func ComputeLedgerCoverage(ctx context.Context, pool *pgxpool.Pool, rpcURL string, spanStartLedger, currentLedger int64) (LedgerCoverage, error) {
 	coverage := LedgerCoverage{
 		SpanStartLedger: max64(spanStartLedger, 1),
@@ -61,6 +67,7 @@ func ComputeLedgerCoverage(ctx context.Context, pool *pgxpool.Pool, rpcURL strin
 	return coverage, firstErr
 }
 
+// ApplyLedgerCoverage folds a coverage measurement into the health state.
 func ApplyLedgerCoverage(state *HealthState, coverage LedgerCoverage) {
 	if state == nil {
 		return
@@ -75,6 +82,8 @@ func ApplyLedgerCoverage(state *HealthState, coverage LedgerCoverage) {
 	})
 }
 
+// LatestLedgerFromRPC asks a Stellar RPC endpoint for its latest ledger,
+// bounded by a five-second timeout.
 func LatestLedgerFromRPC(ctx context.Context, rpcURL string) (int64, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

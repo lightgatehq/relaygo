@@ -1,3 +1,5 @@
+// Package buildinfo reads the VCS stamp Go embeds at build time so startup
+// logs and health endpoints can say exactly which revision is running.
 package buildinfo
 
 import "runtime/debug"

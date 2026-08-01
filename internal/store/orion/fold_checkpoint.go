@@ -31,6 +31,9 @@ func putFoldCheckpoints(ctx context.Context, tx pgx.Tx, cursorName string, check
 	return nil
 }
 
+// LoadedFoldCheckpoint is a FoldCheckpoint read back with its cursor
+// identity; the resume path verifies fingerprint and checksum before
+// trusting StateJSON.
 type LoadedFoldCheckpoint struct {
 	CursorName        string
 	AdapterID         string
@@ -67,6 +70,9 @@ func (s *Store) ListFoldCheckpointLedgers(ctx context.Context, cursorName string
 	return out, rows.Err()
 }
 
+// LoadLatestFoldCheckpoints returns every adapter's checkpoint at the
+// newest checkpoint ledger at or before atOrBefore (0 means newest
+// overall) for the cursor — the seed a chunked replay resumes from.
 func (s *Store) LoadLatestFoldCheckpoints(ctx context.Context, cursorName string, atOrBefore int64) ([]LoadedFoldCheckpoint, error) {
 	rows, err := s.pool.Query(ctx, `
 		WITH latest AS (

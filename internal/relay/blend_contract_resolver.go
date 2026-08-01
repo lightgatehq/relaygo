@@ -22,6 +22,10 @@ type ContractResolver interface {
 
 var _ ContractResolver = (*BlendContractResolver)(nil)
 
+// BlendContractResolver answers contract-ownership queries from the union
+// of the static config pins and the ratified rows of gold's
+// discovered_contracts, refreshing the discovered set on a fixed interval
+// so runtime-ratified pools start folding without a restart.
 type BlendContractResolver struct {
 	pool            *pgxpool.Pool
 	protocol        string
@@ -33,6 +37,8 @@ type BlendContractResolver struct {
 	loadedAt   time.Time
 }
 
+// NewBlendContractResolver builds a resolver over the gold pool for one
+// protocol; staticIDs is cloned, so the caller's map stays untouched.
 func NewBlendContractResolver(pool *pgxpool.Pool, protocol string, staticIDs map[string]struct{}, refreshInterval time.Duration) *BlendContractResolver {
 	clonedStatic := make(map[string]struct{}, len(staticIDs))
 	for contractID := range staticIDs {
@@ -47,6 +53,8 @@ func NewBlendContractResolver(pool *pgxpool.Pool, protocol string, staticIDs map
 	}
 }
 
+// Has reports ownership: static pins answer immediately, the discovered
+// set answers after an interval-gated refresh.
 func (r *BlendContractResolver) Has(contractID string) bool {
 	if contractID == "" {
 		return false
@@ -61,6 +69,7 @@ func (r *BlendContractResolver) Has(contractID string) bool {
 	return ok
 }
 
+// Count returns the size of the static-plus-discovered union.
 func (r *BlendContractResolver) Count() int {
 	r.refreshIfNeeded()
 	r.mu.RLock()

@@ -31,12 +31,20 @@ type DiscoveredContract struct {
 	TxHash     string
 }
 
+// ProtocolAdapter is the minimal lidapters surface the relay requires of
+// every protocol: identity plus the pure Transform from folded state to
+// gold-shaped output.
 type ProtocolAdapter interface {
 	ID() string
 	Protocol() string
 	Transform(input bindings.TransformInput) (*bindings.TransformOutput, error)
 }
 
+// AdapterRegistration is one protocol's complete wiring: identity and
+// display metadata, the contract set that scopes routing and folding, the
+// projector that folds its state, and the optional protocol-specific hooks
+// (discovery, emission, asset registration). The engine iterates these;
+// nothing outside the registry knows protocol names.
 type AdapterRegistration struct {
 	ProtocolID              string
 	ProtocolDisplayName     string
@@ -134,11 +142,16 @@ type AdapterRegistration struct {
 	RegisterOwnedAssets func(ids ...string)
 }
 
+// Registry is the protocol roster for one relay run: the adapters enabled
+// in config, fully wired. It is built once at startup and read-only after.
 type Registry struct {
 	byAdapterID map[string]*AdapterRegistration
 	all         []*AdapterRegistration
 }
 
+// NewRegistry wires every enabled protocol block in cfg into a registered
+// adapter: blend (lending), aquarius and soroswap (AMM), fxdao (vaults).
+// The pool is gold — resolvers read discovered_contracts through it.
 func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPassphrase string) (*Registry, error) {
 	r := &Registry{
 		byAdapterID: map[string]*AdapterRegistration{},
@@ -628,10 +641,13 @@ func (r *Registry) add(reg *AdapterRegistration) {
 	r.all = append(r.all, reg)
 }
 
+// All returns the registrations in registration order; callers must not
+// mutate the slice.
 func (r *Registry) All() []*AdapterRegistration {
 	return r.all
 }
 
+// Get looks a registration up by adapter ID.
 func (r *Registry) Get(adapterID string) (*AdapterRegistration, bool) {
 	v, ok := r.byAdapterID[adapterID]
 	return v, ok
@@ -654,6 +670,9 @@ func (r *Registry) ConfigSchemas() []bindings.ConfigTableSchema {
 	return out
 }
 
+// ContractsTracked counts the contracts currently scoping this adapter —
+// resolver-backed when discovery is live, otherwise the static pin sets.
+// Exported to gold as protocol registration metadata.
 func (a *AdapterRegistration) ContractsTracked() int {
 	if a.ContractResolver != nil {
 		return a.ContractResolver.Count()
@@ -689,6 +708,8 @@ func (a *AdapterRegistration) AddPools(poolIDs []string) {
 	}
 }
 
+// MatchesContract reports whether this adapter owns a contract: static pins
+// first, then the discovery-backed resolver when one is wired.
 func (a *AdapterRegistration) MatchesContract(contractID string) bool {
 	if _, ok := a.ContractIDs[contractID]; ok {
 		return true

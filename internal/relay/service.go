@@ -36,6 +36,11 @@ type BronzeRepository interface {
 	Pool() *pgxpool.Pool
 }
 
+// Service is the fold orchestrator: it owns the run modes (live tail,
+// bounded replay), drives ledgers from bronze through the projector and the
+// emission passes, and flushes the results to gold in cursor-atomic
+// batches. All seams (persist, checkpoint, chunk plan) are injectable
+// fields so tests can pin orchestration without a database.
 type Service struct {
 	Config *config.RelayConfig
 	// Repo is the bronze pool: it reads raw_ledgers (the ledger log) and the raw
@@ -79,6 +84,10 @@ type Service struct {
 	// run contexts that hydrate their prior from gold (live cold start,
 	// crash/handover resume); from-floor replays leave it false so closes are
 	// re-derived from bronze alone.
+	//
+	// PRUNE(#100): the gold fallback and this flag exist to cover pairs the
+	// cold-start seed misses; once a from-floor replay is the only supported
+	// resume path, the fallback and its seams can go.
 	goldTombstoneFallback bool
 	// listCheckpoints, restoreChunkSeed and advanceCursor are the chunked
 	// replay's gold seams: the checkpoint-ledger listing the chunk planner
@@ -153,6 +162,10 @@ func (s *Service) bundleHandler() func(ctx context.Context, bundle *db.RawLedger
 	return s.processBundle
 }
 
+// Run executes the configured mode to completion: registration sync, cold
+// start seeding, then either the bounded replay or the live NATS-triggered
+// tail. It returns when the replay window is folded, the context is
+// canceled, or the pipeline fails.
 func (s *Service) Run(ctx context.Context) error {
 	if s.ActivityManifestMode {
 		if err := s.prepareActivityManifest(ctx); err != nil {
@@ -649,6 +662,10 @@ func (s *Service) seedConfigState(ctx context.Context, cursor int64) error {
 // explicitly pinned start-ledger / from-floor replay must keep re-deriving
 // closes from bronze itself, not inherit them from gold; there the cache
 // starts empty and the fallback stays disarmed (activePositionsFetcher).
+//
+// PRUNE(#100): cold-start seeding from gold is a bridge for resume paths
+// that predate reliable from-floor replay; remove together with
+// goldTombstoneFallback when that bridge is retired.
 func (s *Service) seedPriorPositions(ctx context.Context, cursor int64) error {
 	if s.Store == nil || s.Registry == nil {
 		return nil
