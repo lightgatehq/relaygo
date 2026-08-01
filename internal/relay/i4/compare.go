@@ -142,7 +142,7 @@ func defaultGoldEntities() []goldEntity {
 			valueCols:    []string{"unlock_time_raw"},
 			ledgerScoped: true,
 		},
-	}, aquariusGoldEntities()...)
+	}, append(aquariusGoldEntities(), soroswapGoldEntities()...)...)
 }
 
 // aquariusGoldEntities is the aquarius wing of the gold surface — the four
@@ -188,6 +188,44 @@ func aquariusGoldEntities() []goldEntity {
 			groupCols:    []string{"protocol", "contract"},
 			orderCols:    []string{"activity_type", "tx_hash", "event_index", "address", "asset_id", "ledger"},
 			valueCols:    []string{"amount", "ledger"},
+			ledgerScoped: true,
+		},
+	}
+}
+
+// soroswapGoldEntities is the soroswap wing of the gold surface — the three
+// frozen tables plus the positions-current view. Same scope statement as the
+// aquarius wing: compared columns are exactly the columns BOTH engines derive
+// from chain state; `metadata` (engine source stamps) and `usd_value`/`apr`
+// (pricing-binding-dependent) are deliberately absent. Soroswap pairs are
+// constant-product only, so there is no tick frame and no reward table.
+func soroswapGoldEntities() []goldEntity {
+	return []goldEntity{
+		{
+			table:     "soroswap_positions_current",
+			groupCols: []string{"protocol", "contract"},
+			orderCols: []string{"address", "component_kind", "asset_id"},
+			valueCols: []string{"amount", "share_amount"},
+		},
+		{
+			table:        "soroswap_pair_snapshots",
+			groupCols:    []string{"protocol", "contract", "pool_type"},
+			orderCols:    []string{"ledger", "tokens", "router_contract", "wasm_hash"},
+			valueCols:    []string{"total_shares", "fee_fraction", "protocol_fee_fraction"},
+			ledgerScoped: true,
+		},
+		{
+			table:        "soroswap_position_snapshots",
+			groupCols:    []string{"protocol", "contract"},
+			orderCols:    []string{"address", "component_kind", "asset_id", "ledger"},
+			valueCols:    []string{"amount", "share_amount"},
+			ledgerScoped: true,
+		},
+		{
+			table:        "soroswap_activities",
+			groupCols:    []string{"protocol", "contract"},
+			orderCols:    []string{"activity_type", "tx_hash", "event_index", "address", "asset_id", "ledger"},
+			valueCols:    []string{"amount", "share_amount", "ledger"},
 			ledgerScoped: true,
 		},
 	}

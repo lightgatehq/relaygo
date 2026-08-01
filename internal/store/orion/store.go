@@ -61,6 +61,29 @@ type AdapterLedgerWrite struct {
 	StatePoolCount          int
 	StateUserCount          int
 	StateBackstopCount      int
+	// AMMTables is the registration's gold table map for AMM protocols: the
+	// per-protocol prefixed tables this write's AMM slices (and, when
+	// Activities is set, its exact-name activity feed) land in. The zero
+	// value means the write carries no AMM gold surface (blend, fxdao).
+	AMMTables AMMGoldTables
+}
+
+// AMMGoldTables names one AMM protocol's frozen gold tables — the
+// registration-supplied routing the shared persist collectors write through,
+// so a new AMM protocol is a table map plus an adapter, never a copied
+// collector. ConcentratedFrame selects the wide pool-snapshot column frame
+// (amplification, tick/sqrt-price, fee-growth and reward checkpoint columns,
+// and tick-bounded position identity); protocols whose frozen DDL carries
+// none of those columns (soroswap's constant-product pairs) leave it false.
+type AMMGoldTables struct {
+	PoolSnapshots     string
+	PositionSnapshots string
+	// RewardSnapshots is empty for protocols with no reward machinery.
+	RewardSnapshots string
+	// Activities is the protocol's exact-on-chain-name feed table; empty
+	// routes activities to the shared blend feed (normalized vocabulary).
+	Activities        string
+	ConcentratedFrame bool
 }
 
 type FoldCheckpoint struct {
@@ -241,18 +264,18 @@ func (s *Store) persistLedgersBoundedFresh(
 	if s.writeMode == WriteReprojectWithSweep {
 		// The corrective reprojection path keeps the row-wise writers: its
 		// per-ledger orphan sweep is interleaved with per-ledger writes by
-		// design. It is the rare path, not the bulk one. The aquarius tables
-		// have no row-wise writers (and the sweep does not cover them): their
-		// rows are batch-collected here and flushed set-based below, same as
-		// the constructive path.
-		aquariusRows := &vectorRows{}
+		// design. It is the rare path, not the bulk one. The per-protocol AMM
+		// and vault tables have no row-wise writers (and the sweep does not
+		// cover them): their rows are batch-collected here and flushed
+		// set-based below, same as the constructive path.
+		ammRows := &vectorRows{}
 		for _, lp := range batch {
 			if err := s.persistLedgerInTx(ctx, tx, cursorName, lp, changeOnlyFloor); err != nil {
 				return err
 			}
-			aquariusRows.collectAquariusLedger(lp)
+			ammRows.collectAMMLedger(lp)
 		}
-		if err := persistAquarius(ctx, tx, aquariusRows); err != nil {
+		if err := persistAMM(ctx, tx, ammRows); err != nil {
 			return err
 		}
 	} else {
@@ -274,7 +297,7 @@ func (s *Store) persistLedgersBoundedFresh(
 		if err := persistVectorized(ctx, tx, rows, changeOnlyFloor); err != nil {
 			return err
 		}
-		if err := persistAquarius(ctx, tx, rows); err != nil {
+		if err := persistAMM(ctx, tx, rows); err != nil {
 			return err
 		}
 	}
@@ -433,10 +456,10 @@ func (s *Store) persistLedgerInTx(ctx context.Context, tx pgx.Tx, cursorName str
 		if err := insertBackstopSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.Backstops, changeOnlyFloor); err != nil {
 			return err
 		}
-		// Aquarius activities live in aquarius_activities (exact on-chain
-		// names) and flush via persistAquarius — never the blend feed, whose
-		// normalization would coerce the AMM vocabulary.
-		if write.Protocol != "aquarius" {
+		// A protocol with its own exact-name feed (aquarius_activities,
+		// soroswap_activities) flushes via persistAMM — never the blend feed,
+		// whose normalization would coerce the AMM vocabulary.
+		if write.AMMTables.Activities == "" {
 			if err := insertActivities(ctx, tx, write.Protocol, write.Output.Activities); err != nil {
 				return err
 			}
