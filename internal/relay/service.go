@@ -21,12 +21,13 @@ import (
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
 
-// bronzeRepository is the slice of *db.Repository the Service uses. It exists
+// BronzeRepository is the slice of *db.Repository the Service uses. It exists
 // so tests can substitute an in-memory implementation and observe the run
 // loops (e.g. assert coverage refresh stays off the per-ledger path) without a
 // live database — the same seam lightgate's ingest service grew for the same
-// regression.
-type bronzeRepository interface {
+// regression. replay.source=cdp leaves it nil: the CDP replay loop never
+// touches a bronze repository.
+type BronzeRepository interface {
 	LatestRawLedger(ctx context.Context) (int64, bool, error)
 	ListRawLedgerBundlesWithOptions(ctx context.Context, fromLedger, toLedger int64, limit int, opts db.RawLedgerBundleOptions) ([]*db.RawLedgerBundle, error)
 	GetRawLedgerBundle(ctx context.Context, ledgerSeq int64) (*db.RawLedgerBundle, error)
@@ -40,7 +41,7 @@ type Service struct {
 	// coverage counts. Store is the gold pool: it writes the served read-model
 	// (snapshots + cursor, one atomic tx) and is read for the cursor. In single-DB
 	// mode both pools resolve to the same database.
-	Repo                 bronzeRepository
+	Repo                 BronzeRepository
 	Registry             *Registry
 	Router               *Router
 	Store                *orion.Store
@@ -91,6 +92,20 @@ type Service struct {
 	// (nil means Store.RepairChunkBoundaries); it runs after every chunk has
 	// committed and before the main cursor reconciles.
 	repairBoundaries func(ctx context.Context, bounds []orion.ChunkBounds) (int64, error)
+	// OpenCDPSource builds the bounded CDP ledger source for replay.source=cdp
+	// runs; nil means the SDK-backed default (cdp_replay.go). Tests inject a
+	// fake to pin range preparation, sequence verification, resume, and error
+	// propagation without S3.
+	OpenCDPSource func(ctx context.Context, cfg *config.RelayConfig) (*CDPSource, error)
+	// cursorStartFn, restoreCheckpointFn and seedResumeStateFn are the CDP
+	// replay's gold resume seams: nil means the Store-backed defaults
+	// (cursorStart, restoreFoldCheckpoint, and the config/positions hydration
+	// pair a checkpoint-less resume needs). Tests inject stubs to pin the
+	// resume contract — checkpoint+1, never re-folding committed ledgers —
+	// without a database.
+	cursorStartFn       func(ctx context.Context) (int64, bool, error)
+	restoreCheckpointFn func(ctx context.Context, atOrBefore int64) (int64, bool, error)
+	seedResumeStateFn   func(ctx context.Context, cursor int64) error
 	// changeOnlyFloor bounds the change-only snapshot writers' baseline
 	// lookback for this Service's gold commits (see PersistLedgersBounded).
 	// 0 — every non-chunk pipeline — keeps the unbounded serial baseline;
@@ -178,6 +193,13 @@ func (s *Service) syncProtocolRegistrations(ctx context.Context) error {
 }
 
 func (s *Service) runReplay(ctx context.Context) error {
+	if s.Config.Replay.Source == config.ReplaySourceCDP {
+		// CDP replay (replay.source=cdp): a parallel source loop over the
+		// public ledger datastore. No bronze repository, no LatestRawLedger,
+		// no bronze coverage watch — cdp_replay.go owns range resolution,
+		// resume, fetch, and source-specific health.
+		return s.runReplayCDP(ctx)
+	}
 	startLedger := s.Config.Replay.StartLedger
 	if startLedger <= 0 {
 		cursor, found, err := s.cursorStart(ctx)

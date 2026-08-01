@@ -2,6 +2,11 @@ mode: live
 pipeline: lightgate-relay
 
 replay:
+  # source: bronze is the default and what this config runs — replay reads the
+  # bronze raw_ledgers log. The alternative, source: cdp, replays a bounded
+  # range directly from the public ledger datastore with no bronze database
+  # (see relay.cdp.example.yaml); it is opt-in and changes nothing here.
+  # source: bronze
   start_ledger: 62986500
   end_ledger: 62988500
   batch_size: 250

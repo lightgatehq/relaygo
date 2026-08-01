@@ -25,7 +25,7 @@ import (
 // there is no cross-process checkpoint to cap against and no live coverage-retry
 // to back off. Their unit tests are removed with the functions.
 
-// fakeBronzeRepo satisfies the bronzeRepository seam without a database: it
+// fakeBronzeRepo satisfies the BronzeRepository seam without a database: it
 // serves a fixed set of raw-ledger bundles by range. Pool() returns nil, which
 // ComputeLedgerCoverage handles by skipping its COUNT(*) queries — the RPC tip
 // lookup still fires, which is what the coverage spy below counts.
