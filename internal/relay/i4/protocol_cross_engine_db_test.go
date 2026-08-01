@@ -12,8 +12,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// TestSoroswapCrossEngineGold is the
-// cross-engine gate for the Soroswap fold — the same contract as
+// TestSoroswapCrossEngineGold and TestFxdaoCrossEngineGold are the
+// cross-engine gates for the Soroswap and FXDAO folds — the same contract as
 // TestAquariusCrossEngineGold: this engine's gold and the reference engine's
 // gold, both folded over the SAME mainnet window, must carry identical
 // per-protocol row sets (grouped counts, exact-decimal sums, content hashes;
@@ -29,6 +29,10 @@ import (
 
 func TestSoroswapCrossEngineGold(t *testing.T) {
 	runProtocolCrossEngineGate(t, "soroswap", "I4_SOROSWAP", soroswapGoldEntities())
+}
+
+func TestFxdaoCrossEngineGold(t *testing.T) {
+	runProtocolCrossEngineGate(t, "fxdao", "I4_FXDAO", fxdaoGoldEntities())
 }
 
 func runProtocolCrossEngineGate(t *testing.T, protocol, envPrefix string, entities []goldEntity) {

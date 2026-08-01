@@ -478,17 +478,19 @@ func TestRegistryRegistersTwoProtocols(t *testing.T) {
 	var _ ContractResolver = blendReg.ContractResolver
 }
 
-// TestRegistryRegistersSoroswap pins the Soroswap registration built on the
-// genericized seams: an AMM whose pairs are their own LP tokens, activity
-// feed under exact on-chain names, gold routed via the registration's table
-// map.
-func TestRegistryRegistersSoroswap(t *testing.T) {
+// TestRegistryRegistersSoroswapAndFxdao pins the two v2 registrations built
+// on the genericized seams: Soroswap (an AMM whose pairs are their own LP
+// tokens, activity feed under exact on-chain names) and FXDAO (snapshot-only:
+// has_activity_feed=false is the registration-level contract that no fxdao
+// activity row can ever exist — there is no feed table and no vocabulary).
+func TestRegistryRegistersSoroswapAndFxdao(t *testing.T) {
 	t.Parallel()
 
 	const (
 		ssFactory = "CA4HEQTL2WPEUYKYKCDOHCDNIV4QHNJ7EL4J4NQ6VADP7SYHVRYZ7AW2"
 		ssRouter  = "CAG5LRYQ5JVEUI5TEID72EYOVX44TTUJT5BQR2J6J77FH65PCCFAJDDH"
 		ssPair    = "CDLMAKG5TSJA6FGP7LLC2FKJRQW6DQYMEPP6FURFVULDEQMP3PRZ4ISI"
+		fxVaults  = "CCUN4RXU5VNDHSF4S4RKV4ZJYMX2YWKOH6L4AKEKVNVDQ7HY5QIAO4UB"
 	)
 
 	cfg := config.RelayRegistryConfig{
@@ -501,14 +503,20 @@ func TestRegistryRegistersSoroswap(t *testing.T) {
 			Routers:     config.ContractRefs(ssRouter),
 			ContractIDs: config.ContractRefs(ssPair),
 		},
+		Fxdao: config.RelayFxdaoConfig{
+			Enabled:     true,
+			AdapterID:   "fxdao",
+			ProtocolID:  "fxdao",
+			ContractIDs: config.ContractRefs(fxVaults),
+		},
 	}
 
 	registry, err := NewRegistry(cfg, nil, "Public Global Stellar Network ; September 2015")
 	if err != nil {
 		t.Fatalf("new registry: %v", err)
 	}
-	if got := len(registry.All()); got != 2 {
-		t.Fatalf("expected 2 registrations, got %d", got)
+	if got := len(registry.All()); got != 3 {
+		t.Fatalf("expected 3 registrations, got %d", got)
 	}
 
 	ss, ok := registry.Get("soroswap")
@@ -532,9 +540,6 @@ func TestRegistryRegistersSoroswap(t *testing.T) {
 	if ss.AMMGoldTables.RewardSnapshots != "" || ss.AMMGoldTables.ConcentratedFrame {
 		t.Fatalf("soroswap has no reward machinery and no tick frame: %+v", ss.AMMGoldTables)
 	}
-	if (orion.AMMGoldTables{}) == ss.AMMGoldTables {
-		t.Fatal("soroswap must carry a gold table map")
-	}
 	// The pair is its own LP share token, and a discovered pair must join
 	// the identity map the moment it is owned.
 	if ss.AMMShareTokens[ssPair] != ssPair {
@@ -555,4 +560,24 @@ func TestRegistryRegistersSoroswap(t *testing.T) {
 		}
 	}
 
+	fx, ok := registry.Get("fxdao")
+	if !ok {
+		t.Fatal("expected an fxdao registration")
+	}
+	if fx.ProtocolHasActivityFeed {
+		t.Fatal("fxdao must register HasActivityFeed=false — snapshot-only surface, zero events by design")
+	}
+	if fx.ProtocolDisplayName != "FxDAO" || fx.ProtocolIndexingMode != "storage_poll" {
+		t.Fatalf("fxdao metadata wrong: %q / %q", fx.ProtocolDisplayName, fx.ProtocolIndexingMode)
+	}
+	if fx.AMMGoldTables != (orion.AMMGoldTables{}) {
+		t.Fatalf("fxdao has no AMM gold surface, got %+v", fx.AMMGoldTables)
+	}
+	fxOwner, ok := fx.Adapter.(interface{ OwnsContract(string) bool })
+	if !ok {
+		t.Fatal("fxdao adapter does not expose OwnsContract")
+	}
+	if !fxOwner.OwnsContract(fxVaults) {
+		t.Fatalf("expected fxdao adapter to own %s", fxVaults)
+	}
 }

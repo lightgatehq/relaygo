@@ -142,7 +142,7 @@ func defaultGoldEntities() []goldEntity {
 			valueCols:    []string{"unlock_time_raw"},
 			ledgerScoped: true,
 		},
-	}, append(aquariusGoldEntities(), soroswapGoldEntities()...)...)
+	}, append(append(aquariusGoldEntities(), soroswapGoldEntities()...), fxdaoGoldEntities()...)...)
 }
 
 // aquariusGoldEntities is the aquarius wing of the gold surface — the four
@@ -226,6 +226,31 @@ func soroswapGoldEntities() []goldEntity {
 			groupCols:    []string{"protocol", "contract"},
 			orderCols:    []string{"activity_type", "tx_hash", "event_index", "address", "asset_id", "ledger"},
 			valueCols:    []string{"amount", "share_amount", "ledger"},
+			ledgerScoped: true,
+		},
+	}
+}
+
+// fxdaoGoldEntities is the fxdao wing — the one frozen snapshot table plus
+// the vaults-current view. There is deliberately NO activities entity: the
+// protocol registers activity-feed-less and no fxdao activity table exists.
+// status (active|closed) rides the ordered/hashed columns so a missed closure
+// diverges the content hash even when the amount columns are NULL on both
+// sides; ratio and the USD columns are honest-null in both engines and are
+// summed anyway — a fabricated valuation on either side breaks the sum.
+func fxdaoGoldEntities() []goldEntity {
+	return []goldEntity{
+		{
+			table:     "fxdao_vaults_current",
+			groupCols: []string{"protocol", "contract"},
+			orderCols: []string{"address", "denomination", "status"},
+			valueCols: []string{"vault_index", "collateral", "debt", "ratio"},
+		},
+		{
+			table:        "fxdao_vault_snapshots",
+			groupCols:    []string{"protocol", "contract", "denomination"},
+			orderCols:    []string{"address", "status", "ledger"},
+			valueCols:    []string{"vault_index", "collateral", "debt", "ratio"},
 			ledgerScoped: true,
 		},
 	}

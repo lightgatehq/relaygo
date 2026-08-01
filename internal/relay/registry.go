@@ -8,6 +8,7 @@ import (
 	"github.com/daccred/lidapters/bindings"
 	"github.com/daccred/lidapters/blend"
 	"github.com/daccred/lidapters/blend/discovery"
+	"github.com/daccred/lidapters/fxdao"
 	"github.com/daccred/lidapters/soroswap"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/orion/lightgate-relay/internal/config"
@@ -567,6 +568,56 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 			reg.FactoryContract[contractID] = struct{}{}
 		}
 		r.add(reg)
+	}
+
+	if cfg.Fxdao.Enabled {
+		contractIDs := make(map[string]struct{}, len(cfg.Fxdao.ContractIDs))
+		vaultsContracts := make(map[string]struct{}, len(cfg.Fxdao.ContractIDs))
+		for _, contractRef := range cfg.Fxdao.ContractIDs {
+			if id := strings.TrimSpace(contractRef.ID); id != "" {
+				contractIDs[id] = struct{}{}
+				vaultsContracts[id] = struct{}{}
+			}
+		}
+
+		adapter, err := fxdao.NewWithConfig(fxdao.Config{
+			AdapterID:       cfg.Fxdao.AdapterID,
+			Protocol:        cfg.Fxdao.ProtocolID,
+			VaultsContracts: vaultsContracts,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("create fxdao adapter: %w", err)
+		}
+
+		// Same short-variant wrapper as soroswap: FxDAO's 28-day-TTL vault
+		// entries make archival and restore the COMMON case — the decoder
+		// must see LedgerEntryRestored as a restore (live, variant preserved)
+		// and only a genuine Removed as a close.
+		wrapped := fxdaoShortVariants{adapter}
+		projector := state.NewProjector(wrapped, networkPassphrase)
+
+		// FXDAO is a snapshot-only surface (has_activity_feed = false): the
+		// vaults contract emits zero events by design, so there is no
+		// activity vocabulary anywhere — vault state folds from
+		// contract_data deltas only, and any event that DOES arrive on the
+		// contract is quarantined by the adapter as an anomaly.
+		r.add(&AdapterRegistration{
+			ProtocolID:              cfg.Fxdao.ProtocolID,
+			ProtocolDisplayName:     "FxDAO",
+			ProtocolIndexingMode:    "storage_poll",
+			ProtocolHasActivityFeed: false,
+			ProtocolStatus:          "supported",
+			SupportedPositionTypes:  []string{"vault"},
+			AdapterID:               cfg.Fxdao.AdapterID,
+			ContractTypes:           []string{"vaults"},
+			ContractIDs:             contractIDs,
+			ContractResolver:        NewBlendContractResolver(pool, cfg.Fxdao.ProtocolID, contractIDs, cfg.Fxdao.DiscoveryRefreshInterval),
+			Adapter:                 wrapped,
+			Projector:               projector,
+			FactoryContract:         map[string]struct{}{},
+			PendingRatification:     map[string]struct{}{},
+			RegisterOwned:           adapter.RegisterContracts,
+		})
 	}
 
 	return r, nil
