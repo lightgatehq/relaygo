@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"sort"
 	"strings"
@@ -98,4 +99,52 @@ func poolsFromInstanceStorage(storage xdr.ScMap) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// discoverAquariusPools scans one ledger's close-meta for Aquarius router
+// `add_pool` contract events and returns the deployed pools. Aquarius pools
+// deploy permissionlessly through the router — the router's add_pool event is
+// the one on-chain enumeration signal, so per-ledger discovery scans for it
+// exactly the way Blend discovery scans the PoolFactory's deploy event. The
+// event shape: topic[0] is the symbol "add_pool"; the event data is a vec
+// whose first element is the deployed pool's contract address.
+func discoverAquariusPools(meta xdr.LedgerCloseMeta, routers map[string]struct{}) ([]DiscoveredContract, error) {
+	if len(routers) == 0 {
+		return nil, nil
+	}
+	ledgerSeq := int64(meta.LedgerSequence())
+	var out []DiscoveredContract
+	for i := 0; i < meta.CountTransactions(); i++ {
+		txHash := meta.TransactionHash(i)
+		for _, event := range contractEventsFromTransactionMeta(meta.TxApplyProcessing(i)) {
+			router := contractID(event)
+			if _, ok := routers[router]; !ok {
+				continue
+			}
+			v0, ok := event.Body.GetV0()
+			if !ok || len(v0.Topics) == 0 {
+				continue
+			}
+			sym, ok := v0.Topics[0].GetSym()
+			if !ok || string(sym) != "add_pool" {
+				continue
+			}
+			items, ok := scValVec(v0.Data)
+			if !ok || len(items) == 0 {
+				continue
+			}
+			pool, ok := scValAddress(items[0])
+			if !ok || !strings.HasPrefix(pool, "C") {
+				continue
+			}
+			out = append(out, DiscoveredContract{
+				ContractID: pool,
+				Kind:       "pool",
+				FactoryID:  router,
+				LedgerSeq:  ledgerSeq,
+				TxHash:     hex.EncodeToString(txHash[:]),
+			})
+		}
+	}
+	return out, nil
 }

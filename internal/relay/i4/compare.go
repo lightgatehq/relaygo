@@ -36,7 +36,7 @@ type goldEntity struct {
 // accumulators — and the per-account summary snapshot carries the valuation/health
 // roll-up, so a value drift anywhere in the gold surface is caught.
 func defaultGoldEntities() []goldEntity {
-	return []goldEntity{
+	return append([]goldEntity{
 		// Current state = the latest-ledger-per-identity views over the snapshots.
 		{
 			table:     "blend_position_snapshots_current",
@@ -122,6 +122,54 @@ func defaultGoldEntities() []goldEntity {
 			groupCols:    []string{"entity_key"},
 			orderCols:    []string{"ledger", "removed", "payload"},
 			valueCols:    []string{"ledger", "reserve_index", "c_factor", "l_factor"},
+			ledgerScoped: true,
+		},
+	}, aquariusGoldEntities()...)
+}
+
+// aquariusGoldEntities is the aquarius wing of the gold surface — the four
+// frozen tables plus the positions-current view. These carry the cross-engine
+// gate against the reference engine's fold of the same window, so the
+// compared columns are exactly the columns BOTH engines derive from chain
+// state: identity, amounts, shares, tick frame, reserves (via the tokens
+// JSON) and the pool's reward checkpoints. Engine-tagged columns are
+// deliberately absent — `metadata` carries each engine's source stamp, and
+// `usd_value` exists only in engines that load the pricing bindings — so
+// their exclusion is a scope statement, not a tolerance.
+func aquariusGoldEntities() []goldEntity {
+	return []goldEntity{
+		{
+			table:     "aquarius_positions_current",
+			groupCols: []string{"protocol", "contract"},
+			orderCols: []string{"address", "component_kind", "asset_id", "tick_lower", "tick_upper"},
+			valueCols: []string{"amount", "share_amount"},
+		},
+		{
+			table:        "aquarius_pool_snapshots",
+			groupCols:    []string{"protocol", "contract", "pool_type"},
+			orderCols:    []string{"ledger", "tokens", "reward_token"},
+			valueCols:    []string{"total_shares", "fee_fraction", "protocol_fee_fraction", "amplification", "tick_spacing", "sqrt_price_x96", "current_tick", "active_liquidity", "fee_growth_global_0_x128", "fee_growth_global_1_x128", "reward_tps", "reward_expired_at", "reward_accumulated", "reward_last_time", "working_supply"},
+			ledgerScoped: true,
+		},
+		{
+			table:        "aquarius_position_snapshots",
+			groupCols:    []string{"protocol", "contract"},
+			orderCols:    []string{"address", "component_kind", "asset_id", "tick_lower", "tick_upper", "ledger"},
+			valueCols:    []string{"amount", "share_amount"},
+			ledgerScoped: true,
+		},
+		{
+			table:        "aquarius_reward_snapshots",
+			groupCols:    []string{"protocol", "contract"},
+			orderCols:    []string{"address", "reward_token", "reward_kind", "ledger"},
+			valueCols:    []string{"amount"},
+			ledgerScoped: true,
+		},
+		{
+			table:        "aquarius_activities",
+			groupCols:    []string{"protocol", "contract"},
+			orderCols:    []string{"activity_type", "tx_hash", "event_index", "address", "asset_id", "ledger"},
+			valueCols:    []string{"amount", "ledger"},
 			ledgerScoped: true,
 		},
 	}

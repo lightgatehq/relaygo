@@ -8,6 +8,20 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// ContractResolver answers "is this contract tracked by the registration?"
+// (static config set + ratified discoveries) and how many contracts that is.
+// It is the seam that lets AdapterRegistration stay protocol-agnostic: each
+// protocol supplies a resolver rather than the registration naming a concrete
+// protocol type. BlendContractResolver below is the DB-backed implementation
+// every protocol currently uses (it is protocol-parameterized — the Blend name
+// records its origin, not a coupling).
+type ContractResolver interface {
+	Has(contractID string) bool
+	Count() int
+}
+
+var _ ContractResolver = (*BlendContractResolver)(nil)
+
 type BlendContractResolver struct {
 	pool            *pgxpool.Pool
 	protocol        string

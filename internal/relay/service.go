@@ -262,7 +262,10 @@ func (s *Service) runReplay(ctx context.Context) error {
 		// loop below is replaced by the pipeline's consumer, which applies the
 		// same per-ledger step strictly in order. The default (0) keeps the
 		// serial loop untouched.
-		return s.runReplayDecodeAhead(ctx, startLedger, endLedger)
+		if err := s.runReplayDecodeAhead(ctx, startLedger, endLedger); err != nil {
+			return err
+		}
+		return s.emitAMMWindowEnd(ctx, endLedger)
 	}
 	for current <= endLedger {
 		bundles, err := s.readContiguousBatch(ctx, current, endLedger, s.Config.Replay.WaitForBronze)
@@ -294,6 +297,50 @@ func (s *Service) runReplay(ctx context.Context) error {
 	// run's final cursor position must be durable before replay reports done.
 	if err := s.flushPersist(ctx); err != nil {
 		return err
+	}
+	return s.emitAMMWindowEnd(ctx, endLedger)
+}
+
+// emitAMMWindowEnd persists each AMM adapter's window-end snapshot after a
+// bounded replay: every live holding re-valued at the protocol's last active
+// ledger (see shapeAMMWindowEnd), so the positions-current view reads
+// end-of-window truth. Runs after the final flush; the write commits under
+// the already-final cursor.
+func (s *Service) emitAMMWindowEnd(ctx context.Context, endLedger int64) error {
+	if s.Registry == nil || !s.Config.Replay.GoldWritesEnabled() {
+		return nil
+	}
+	for _, reg := range s.Registry.All() {
+		emission, ledgerSeq, closeTime, err := shapeAMMWindowEnd(reg)
+		if err != nil {
+			return fmt.Errorf("amm window-end snapshot %s: %w", reg.AdapterID, err)
+		}
+		if emission.empty() {
+			continue
+		}
+		write := orion.AdapterLedgerWrite{
+			AdapterID:               reg.AdapterID,
+			Protocol:                reg.ProtocolID,
+			ProtocolDisplayName:     reg.ProtocolDisplayName,
+			ProtocolIndexingMode:    reg.ProtocolIndexingMode,
+			ProtocolHasActivityFeed: reg.ProtocolHasActivityFeed,
+			ProtocolStatus:          reg.ProtocolStatus,
+			SupportedPositionTypes:  reg.SupportedPositionTypes,
+			ContractsTracked:        reg.ContractsTracked(),
+			Version:                 "v1",
+			Output: &bindings.TransformOutput{
+				LedgerSeq:     ledgerSeq,
+				AMMComponents: emission.components,
+			},
+		}
+		if err := s.Store.PersistLedgers(ctx, s.Config.Cursor.Name, s.Config.Cursor.Kind, endLedger, []orion.LedgerPersist{{
+			LedgerSeq: ledgerSeq,
+			CloseTime: closeTime,
+			Writes:    []orion.AdapterLedgerWrite{write},
+		}}); err != nil {
+			return fmt.Errorf("persist amm window-end snapshot %s: %w", reg.AdapterID, err)
+		}
+		s.Logger.Info("amm window-end snapshot persisted", "adapter", reg.AdapterID, "ledger", ledgerSeq, "components", len(emission.components))
 	}
 	return nil
 }
@@ -818,6 +865,14 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 		summaries []bindings.PositionSummary
 	}
 	dirtyEmissions := map[string]dirtyEmission{}
+	// ammEmissions collects each AMM adapter's write-driven per-ledger gold
+	// rows (see shapeAMMEmission) — computed in the fold loop, PER LEDGER,
+	// for the same reason dirtyEmissions is: an entry write with no contract
+	// event still owes its gold rows, and the dirty signals are derived from
+	// this ledger's change set, which the next fold overwrites. Merged into
+	// the adapter's routed-event write when one exists, else appended as a
+	// state-only write.
+	ammEmissions := map[string]*ammEmission{}
 	// entryWrites is this ledger's entry-write enrollment set (Refs #81): every
 	// dirty (address, pool) pair adjudicated against the folded state,
 	// INDEPENDENT of emission mode and of whether the entry projects any legs.
@@ -901,6 +956,25 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 					dirtyEmissions[reg.AdapterID] = dirtyEmission{positions: positions, summaries: summaries}
 				}
 			}
+			// AMM adapters: write-driven pool/component/reward emission,
+			// keyed to this ledger's entry writes and state deltas.
+			if next != nil && len(next.AMMPools) > 0 {
+				emission, aerr := shapeAMMEmission(reg, previousState, next, changes, func() (*bindings.TransformOutput, error) {
+					return reg.Adapter.Transform(bindings.TransformInput{
+						LedgerSeq: bundle.LedgerSeq,
+						CloseTime: bundle.CloseTime,
+						State:     next,
+					})
+				}, bundle.LedgerSeq, bundle.CloseTime)
+				if aerr != nil {
+					s.Metrics.AdapterFailures.WithLabelValues(reg.AdapterID).Inc()
+					_ = s.Store.MarkAdapterFailure(ctx, reg.AdapterID, "v1", reg.ContractsTracked(), bundle.LedgerSeq, aerr)
+					return fmt.Errorf("project amm emission %s ledger %d: %w", reg.AdapterID, bundle.LedgerSeq, aerr)
+				}
+				if !emission.empty() {
+					ammEmissions[reg.AdapterID] = emission
+				}
+			}
 		}
 	}
 
@@ -945,6 +1019,30 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 			s.Metrics.AdapterFailures.WithLabelValues(adapterID).Inc()
 			_ = s.Store.MarkAdapterFailure(ctx, adapterID, "v1", reg.ContractsTracked(), bundle.LedgerSeq, err)
 			return fmt.Errorf("adapter transform %s ledger %d: %w", adapterID, bundle.LedgerSeq, err)
+		}
+		// The transform's whole-state AMM slices never reach gold directly:
+		// gold AMM rows are write-driven (shapeAMMEmission, computed in the
+		// fold loop above) — replace, then merge this ledger's shaped set.
+		output.AMMPools = nil
+		output.AMMComponents = nil
+		output.AMMRewards = nil
+		if emission, ok := ammEmissions[adapterID]; ok {
+			output.AMMPools = emission.pools
+			output.AMMComponents = emission.components
+			output.AMMRewards = emission.rewards
+			delete(ammEmissions, adapterID)
+		}
+		if reg.ProtocolID == "aquarius" {
+			// Vocabulary-approved admin events (config_rewards & co.) carry
+			// no user address by design; attribute them to their contract
+			// instead of leaving them quarantined.
+			recoverAquariusAdminActivities(output, bundle.CloseTime)
+			// A routed protocol event marks the ledger active for the
+			// window-end snapshot even when no entry write emitted rows.
+			if len(events) > 0 && reg.ammBook != nil {
+				reg.ammBook.lastActiveLedger = bundle.LedgerSeq
+				reg.ammBook.lastActiveClose = bundle.CloseTime.UTC()
+			}
 		}
 		if usesDirtyEmission {
 			if de, ok := dirtyEmissions[adapterID]; ok {
@@ -1032,6 +1130,42 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 				StatePoolCount:     statePoolCount,
 				StateUserCount:     stateUserCount,
 				StateBackstopCount: stateBackstopCount,
+			})
+		}
+	}
+
+	// AMM emissions for adapters WITHOUT routed events this ledger — an entry
+	// write with no contract event (or one whose events all classified as
+	// recognized non-activities) still owes its pool/component/reward rows.
+	// Same state-only-write pattern as the dirty emissions above.
+	if len(ammEmissions) > 0 {
+		adapterIDs := make([]string, 0, len(ammEmissions))
+		for adapterID := range ammEmissions {
+			adapterIDs = append(adapterIDs, adapterID)
+		}
+		sort.Strings(adapterIDs)
+		for _, adapterID := range adapterIDs {
+			reg, ok := s.Registry.Get(adapterID)
+			if !ok {
+				continue
+			}
+			emission := ammEmissions[adapterID]
+			writes = append(writes, orion.AdapterLedgerWrite{
+				AdapterID:               adapterID,
+				Protocol:                reg.ProtocolID,
+				ProtocolDisplayName:     reg.ProtocolDisplayName,
+				ProtocolIndexingMode:    reg.ProtocolIndexingMode,
+				ProtocolHasActivityFeed: reg.ProtocolHasActivityFeed,
+				ProtocolStatus:          reg.ProtocolStatus,
+				SupportedPositionTypes:  reg.SupportedPositionTypes,
+				ContractsTracked:        reg.ContractsTracked(),
+				Version:                 "v1",
+				Output: &bindings.TransformOutput{
+					LedgerSeq:     bundle.LedgerSeq,
+					AMMPools:      emission.pools,
+					AMMComponents: emission.components,
+					AMMRewards:    emission.rewards,
+				},
 			})
 		}
 	}
