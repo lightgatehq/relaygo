@@ -120,6 +120,12 @@ type Service struct {
 	pendingPersist []orion.LedgerPersist
 	pendingLedgers int
 	pendingCursor  int64
+	// pendingCloseTime is the close time of the highest folded ledger since
+	// the last flush — the freshness anchor committed atomically with the
+	// cursor (V1-09 D-05). Tracked separately from pendingPersist because an
+	// event-empty ledger advances the cursor with no per-ledger rows to carry
+	// its close time.
+	pendingCloseTime time.Time
 }
 
 // bundleHandler resolves the per-ledger fold step (see handleBundle).
@@ -845,6 +851,12 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 		summaries      []bindings.PositionSummary
 		auctions       []bindings.AuctionLifecycle
 		queuedReserves []bindings.QueuedReserveLifecycle
+		// backstopPositions is the affected-backstop projection (V1-09 D-10):
+		// revalued backstop rows for exactly the pairs the fold invalidated
+		// this ledger, merged like positions but produced even when the
+		// lending dirty set is empty (a Comet/price tick touches no lending
+		// pair).
+		backstopPositions []bindings.Position
 	}
 	dirtyEmissions := map[string]dirtyEmission{}
 	// entryWrites is this ledger's entry-write enrollment set (Refs #81): every
@@ -950,6 +962,27 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 					de.summaries = summaries
 					dirtyEmissions[reg.AdapterID] = de
 				}
+				// Affected-backstop emission (V1-09 D-10): re-emit exactly the
+				// backstop pairs this ledger invalidated — a holder's own
+				// balance write, its pool's PoolBalance, a linked Comet
+				// reserve/supply write, or a BLND/USDC price tick. Dirty mode
+				// strips state.Backstops before Transform, so without this the
+				// revalued rows never reach gold. Runs under the same
+				// dirty-mode gate as the lending projection: full mode already
+				// emits every backstop row from whole state.
+				if adapterSupportsDirtyBackstopEmission(reg.Adapter) {
+					backstopPositions, _, berr := emitDirtyBackstops(reg.Adapter, next, bundle.LedgerSeq, bundle.CloseTime, reg.ProtocolID)
+					if berr != nil {
+						s.Metrics.AdapterFailures.WithLabelValues(reg.AdapterID).Inc()
+						_ = s.Store.MarkAdapterFailure(ctx, reg.AdapterID, "v1", reg.ContractsTracked(), bundle.LedgerSeq, berr)
+						return fmt.Errorf("project dirty backstops %s ledger %d: %w", reg.AdapterID, bundle.LedgerSeq, berr)
+					}
+					if len(backstopPositions) > 0 {
+						de := dirtyEmissions[reg.AdapterID]
+						de.backstopPositions = backstopPositions
+						dirtyEmissions[reg.AdapterID] = de
+					}
+				}
 			}
 		}
 	}
@@ -999,6 +1032,7 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 		if usesDirtyEmission {
 			if de, ok := dirtyEmissions[adapterID]; ok {
 				output.Positions = append(output.Positions, de.positions...)
+				output.Positions = append(output.Positions, de.backstopPositions...)
 				output.Summaries = append(output.Summaries, de.summaries...)
 			}
 		} else {
@@ -1084,7 +1118,7 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 				Version:                 "v1",
 				Output: &bindings.TransformOutput{
 					LedgerSeq:              bundle.LedgerSeq,
-					Positions:              de.positions,
+					Positions:              append(de.positions, de.backstopPositions...),
 					Summaries:              de.summaries,
 					AuctionLifecycle:       de.auctions,
 					QueuedReserveLifecycle: de.queuedReserves,
@@ -1107,6 +1141,9 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 	// which is byte-for-byte today's one-transaction-per-ledger behavior.
 	s.pendingLedgers++
 	s.pendingCursor = bundle.LedgerSeq
+	if bundle.CloseTime.After(s.pendingCloseTime) {
+		s.pendingCloseTime = bundle.CloseTime
+	}
 	var checkpoints []orion.FoldCheckpoint
 	if s.shouldCheckpoint(bundle.LedgerSeq, s.Config.Replay.EndLedger) {
 		var err error
@@ -1180,7 +1217,7 @@ func (s *Service) flushPersist(ctx context.Context) error {
 	persist := s.persistBatchFn
 	if persist == nil {
 		persist = func(ctx context.Context, cursorLedger int64, batch []orion.LedgerPersist) error {
-			return s.Store.PersistLedgersBounded(ctx, s.Config.Cursor.Name, s.Config.Cursor.Kind, cursorLedger, batch, s.changeOnlyFloor)
+			return s.Store.PersistLedgersBoundedFresh(ctx, s.Config.Cursor.Name, s.Config.Cursor.Kind, cursorLedger, batch, s.changeOnlyFloor, s.pendingCloseTime)
 		}
 	}
 	if err := persist(ctx, s.pendingCursor, s.pendingPersist); err != nil {
@@ -1190,6 +1227,7 @@ func (s *Service) flushPersist(ctx context.Context) error {
 	s.pendingPersist = nil
 	s.pendingLedgers = 0
 	s.pendingCursor = 0
+	s.pendingCloseTime = time.Time{}
 	return nil
 }
 

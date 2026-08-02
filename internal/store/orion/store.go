@@ -178,6 +178,43 @@ func (s *Store) PersistLedgersBounded(
 	batch []LedgerPersist,
 	changeOnlyFloor int64,
 ) error {
+	// The freshness anchor derives from the batch itself; an empty batch (an
+	// event-empty ledger run committing only its cursor advance) carries no
+	// close time and skips the anchor write — the committed pair simply stays
+	// at the last non-empty batch, still atomically consistent. The production
+	// service path uses PersistLedgersBoundedFresh, which always supplies the
+	// chain close time and rejects a missing one.
+	return s.persistLedgersBoundedFresh(ctx, cursorName, cursorKind, cursorLedger, batch, changeOnlyFloor, batchCloseTime(batch), false)
+}
+
+// PersistLedgersBoundedFresh is PersistLedgersBounded with the committed
+// freshness anchor supplied by the caller: the close time of the highest
+// folded ledger in the batch, tracked across event-empty ledgers that
+// contribute no per-ledger rows. A zero anchor is REJECTED (V1-09 D-05: a
+// committed cursor without its chain close time is a deploy-halting defect,
+// not a skippable condition).
+func (s *Store) PersistLedgersBoundedFresh(
+	ctx context.Context,
+	cursorName string,
+	cursorKind string,
+	cursorLedger int64,
+	batch []LedgerPersist,
+	changeOnlyFloor int64,
+	freshnessAt time.Time,
+) error {
+	return s.persistLedgersBoundedFresh(ctx, cursorName, cursorKind, cursorLedger, batch, changeOnlyFloor, freshnessAt, true)
+}
+
+func (s *Store) persistLedgersBoundedFresh(
+	ctx context.Context,
+	cursorName string,
+	cursorKind string,
+	cursorLedger int64,
+	batch []LedgerPersist,
+	changeOnlyFloor int64,
+	freshnessAt time.Time,
+	requireFreshness bool,
+) error {
 	if cursorLedger <= 0 {
 		return fmt.Errorf("gold cursor ledger must be > 0")
 	}
@@ -230,10 +267,32 @@ func (s *Store) PersistLedgersBounded(
 			return err
 		}
 	}
+	if batchTime := batchCloseTime(batch); batchTime.After(freshnessAt) {
+		freshnessAt = batchTime
+	}
+	if freshnessAt.IsZero() {
+		if requireFreshness {
+			return fmt.Errorf("gold commit at cursor %d has no committed ledger close time", cursorLedger)
+		}
+	} else if err := upsertFoldFreshnessIndexedAt(ctx, tx, cursorName, cursorLedger, freshnessAt); err != nil {
+		return err
+	}
 	if err := upsertCursor(ctx, tx, cursorName, cursorKind, cursorLedger); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// batchCloseTime is the close time of the batch's highest ledger — the
+// committed chain timestamp the freshness anchor pins (D-05). Ledgers are
+// validated strictly ordered above, so the last element is the maximum; its
+// zero value (a commit with no chain close time) is rejected by
+// upsertFoldFreshnessIndexedAt.
+func batchCloseTime(batch []LedgerPersist) time.Time {
+	if len(batch) == 0 {
+		return time.Time{}
+	}
+	return batch[len(batch)-1].CloseTime
 }
 
 // AdvanceCursor commits a bare cursor upsert in its own (small) transaction —
@@ -944,8 +1003,9 @@ func insertPositionSnapshots(ctx context.Context, tx pgx.Tx, closeTime time.Time
 // The writer is change-only: a reserve gets a new row at this ledger only when its
 // economic state differs from the reserve's latest snapshot at an EARLIER ledger.
 // The comparison covers the economic columns (supplied/borrowed, utilization, the
-// APYs/caps, the factors, the b_rate/d_rate accumulators, oracle contract and rate
-// config) and excludes observed_at and metadata (close time / audit, not state), so
+// APYs/caps, the factors, the b_rate/d_rate accumulators, the accrual_last_time
+// checkpoint, oracle contract and rate config) and excludes observed_at and
+// metadata (close time / audit, not state), so
 // a reserve whose state has not moved stops accumulating a redundant row every
 // ledger — keeping the DISTINCT ON current view fast and bounding growth now that
 // retention is relaxed. A same-ledger reprojection overwrites in place via ON
@@ -968,14 +1028,14 @@ func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time
 			INSERT INTO blend_reserve_snapshots (
 				observed_at, protocol, contract, asset_id, total_supplied, total_borrowed,
 				utilization, supply_apy, borrow_apy, supply_cap, borrow_cap,
-				c_factor, l_factor, b_rate, d_rate, oracle_contract, reserve_config, metadata, ledger
+				c_factor, l_factor, b_rate, d_rate, accrual_last_time, oracle_contract, reserve_config, metadata, ledger
 			)
 			SELECT
 				$1, $2, $3, $4, NULLIF($5,'')::numeric, NULLIF($6,'')::numeric,
 				NULLIF($7,'')::numeric, NULLIF($8,'')::numeric, NULLIF($9,'')::numeric,
 				NULLIF($10,'')::numeric, NULLIF($11,'')::numeric,
 				NULLIF($12,'')::numeric, NULLIF($13,'')::numeric,
-				NULLIF($14,'')::numeric, NULLIF($15,'')::numeric, NULLIF($16,''),
+				NULLIF($14,'')::numeric, NULLIF($15,'')::numeric, NULLIF($21,'')::bigint, NULLIF($16,''),
 				$17, $18, $19
 			WHERE NOT EXISTS (
 				SELECT 1 FROM (
@@ -995,6 +1055,7 @@ func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time
 				  AND prev.l_factor        IS NOT DISTINCT FROM NULLIF($13,'')::numeric
 				  AND prev.b_rate          IS NOT DISTINCT FROM NULLIF($14,'')::numeric
 				  AND prev.d_rate          IS NOT DISTINCT FROM NULLIF($15,'')::numeric
+				  AND prev.accrual_last_time IS NOT DISTINCT FROM NULLIF($21,'')::bigint
 				  AND prev.oracle_contract IS NOT DISTINCT FROM NULLIF($16,'')
 				  AND prev.reserve_config  IS NOT DISTINCT FROM $17::jsonb
 			)
@@ -1011,13 +1072,14 @@ func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time
 				l_factor = EXCLUDED.l_factor,
 				b_rate = EXCLUDED.b_rate,
 				d_rate = EXCLUDED.d_rate,
+				accrual_last_time = EXCLUDED.accrual_last_time,
 				oracle_contract = EXCLUDED.oracle_contract,
 				reserve_config = EXCLUDED.reserve_config,
 				metadata = EXCLUDED.metadata
 		`, observedAt.UTC(), protocol, r.ContractID, r.AssetID, r.TotalSupplied, r.TotalBorrowed,
 			r.Utilization, r.SupplyAPY, r.BorrowAPY, r.SupplyCap, r.BorrowCap,
 			r.CFactor, r.LFactor, r.Metadata["b_rate"], r.Metadata["d_rate"], r.OracleContract,
-			mapJSON(reserveConfig), mapJSONAny(meta), r.LedgerSeq, changeOnlyFloor)
+			mapJSON(reserveConfig), mapJSONAny(meta), r.LedgerSeq, changeOnlyFloor, r.Metadata["accrual_last_time"])
 		if err != nil {
 			return err
 		}
@@ -1770,6 +1832,11 @@ func parseTags(csv string) []string {
 // the health/metrics gauges (see service.go's refreshCoverage) so the API can
 // derive seconds_behind_network from ledger lag rather than a snapshot row's
 // updated_at, which tracks fold throughput, not the chain.
+//
+// It deliberately does NOT touch last_indexed_at: the committed ledger close
+// timestamp is owned by the gold commit path (upsertFoldFreshnessIndexedAt,
+// V1-09 D-05), which writes it atomically with the cursor advance. A
+// ticker-cadence write must never move a chain-derived anchor.
 func (s *Store) UpsertFoldFreshness(ctx context.Context, cursorName string, lastIndexedLedger, chainTipLedger, ledgerLag int64) error {
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO relay_fold_freshness (cursor_name, last_indexed_ledger, chain_tip_ledger, ledger_lag, updated_at)
@@ -1780,5 +1847,58 @@ func (s *Store) UpsertFoldFreshness(ctx context.Context, cursorName string, last
 			ledger_lag = EXCLUDED.ledger_lag,
 			updated_at = now()
 	`, cursorName, lastIndexedLedger, chainTipLedger, ledgerLag)
+	return err
+}
+
+// upsertFoldFreshnessIndexedAt persists the committed ledger close timestamp
+// (last_indexed_at) beside last_indexed_ledger INSIDE the gold batch's
+// transaction, immediately before the cursor advance — so the ledger, its
+// chain-derived close time, the gold rows, and any fold checkpoint commit or
+// roll back as one (V1-09 D-05/D-13). It is the only writer of
+// last_indexed_at, and the only timestamp a read-time liability projection
+// may target: reproducible across identical database reads, never wall clock.
+//
+// Rejections (the batch fails and the deploy halts rather than committing a
+// dishonest anchor): a missing close time at a committed cursor, and a close
+// time OLDER than the previously committed one at a same-or-forward ledger
+// (a cursor/time inversion). A strictly backward ledger — the corrective
+// reprojection path rewriting an old range — is a no-op with GREATEST
+// semantics, mirroring upsertCursor: the committed row already reflects the
+// newer state.
+func upsertFoldFreshnessIndexedAt(ctx context.Context, tx pgx.Tx, cursorName string, lastIndexedLedger int64, lastIndexedAt time.Time) error {
+	if lastIndexedLedger <= 0 {
+		return fmt.Errorf("fold freshness ledger must be > 0")
+	}
+	if lastIndexedAt.IsZero() {
+		return fmt.Errorf("fold freshness rejected at cursor %s ledger %d: no committed ledger close time", cursorName, lastIndexedLedger)
+	}
+	var prevLedger int64
+	var prevAt *time.Time
+	err := tx.QueryRow(ctx, `
+		SELECT last_indexed_ledger, last_indexed_at FROM relay_fold_freshness
+		WHERE cursor_name = $1 FOR UPDATE
+	`, cursorName).Scan(&prevLedger, &prevAt)
+	if err == pgx.ErrNoRows {
+		_, err = tx.Exec(ctx, `
+			INSERT INTO relay_fold_freshness (cursor_name, last_indexed_ledger, last_indexed_at, updated_at)
+			VALUES ($1, $2, $3, now())
+		`, cursorName, lastIndexedLedger, lastIndexedAt.UTC())
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	if lastIndexedLedger < prevLedger {
+		return nil
+	}
+	if prevAt != nil && lastIndexedAt.UTC().Before(*prevAt) {
+		return fmt.Errorf("fold freshness regression rejected at cursor %s ledger %d: close time %s precedes committed %s",
+			cursorName, lastIndexedLedger, lastIndexedAt.UTC(), prevAt.UTC())
+	}
+	_, err = tx.Exec(ctx, `
+		UPDATE relay_fold_freshness
+		SET last_indexed_ledger = $2, last_indexed_at = $3, updated_at = now()
+		WHERE cursor_name = $1
+	`, cursorName, lastIndexedLedger, lastIndexedAt.UTC())
 	return err
 }

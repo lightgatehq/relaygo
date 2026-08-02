@@ -76,10 +76,16 @@ var goldSchemaColumns = map[string][]string{
 		"c_factor", "l_factor", "oracle_contract", "reserve_config", "metadata",
 		"ledger",
 	},
+	"blend_reserve_accrual_current": {
+		"protocol", "contract", "asset_id", "total_supplied", "total_borrowed",
+		"utilization", "supply_apy", "borrow_apy", "supply_cap", "borrow_cap",
+		"c_factor", "l_factor", "b_rate", "d_rate", "accrual_last_time", "oracle_contract", "reserve_config", "metadata",
+		"ledger",
+	},
 	"blend_reserve_snapshots": {
 		"observed_at", "protocol", "contract", "asset_id", "total_supplied",
 		"total_borrowed", "utilization", "supply_apy", "borrow_apy", "supply_cap",
-		"borrow_cap", "c_factor", "l_factor", "b_rate", "d_rate", "oracle_contract",
+		"borrow_cap", "c_factor", "l_factor", "b_rate", "d_rate", "accrual_last_time", "oracle_contract",
 		"reserve_config", "metadata", "ledger",
 	},
 	"position_summary_snapshots": {

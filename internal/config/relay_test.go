@@ -455,3 +455,51 @@ storage:
 		})
 	}
 }
+
+func TestLoadRelayCometContracts(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "relay.yaml")
+	content := []byte(`
+mode: replay
+storage:
+  postgres:
+    connection_string: postgres://user:pass@localhost:5432/lightgate
+registry:
+  blend:
+    enabled: true
+    oracle_contracts:
+      - id: CCVTVW2CVA7JLH4ROQGP3CU4T3EXVCK66AZGSM4MUQPXAI4QHCZPOATS
+        deploy_ledger_pin: 56569289
+    comet_contracts:
+      - id: CAS3FL6TLZKDGGSISDBWGGPXT3NRR4DYTZD7YOD3HMYO6LTJUVGRVEAM
+        deploy_ledger_pin: 50000000
+      - CDUQO4R2V4WJX6FHKJQSHLXVM6SZ3FKBHQFQVLS4TVD2N6FK7LZJ43R4
+`)
+	if err := os.WriteFile(path, content, 0o644); err != nil {
+		t.Fatalf("write relay config: %v", err)
+	}
+
+	cfg, err := LoadRelay(path)
+	if err != nil {
+		t.Fatalf("load relay config: %v", err)
+	}
+
+	comets := cfg.Registry.Blend.CometContracts
+	if len(comets) != 2 {
+		t.Fatalf("expected 2 comet contracts, got %d", len(comets))
+	}
+	if comets[0].ID != "CAS3FL6TLZKDGGSISDBWGGPXT3NRR4DYTZD7YOD3HMYO6LTJUVGRVEAM" || comets[0].DeployLedgerPin != 50000000 {
+		t.Fatalf("comet[0] = %+v, want the object form with its pin", comets[0])
+	}
+	if comets[1].ID != "CDUQO4R2V4WJX6FHKJQSHLXVM6SZ3FKBHQFQVLS4TVD2N6FK7LZJ43R4" || comets[1].DeployLedgerPin != 0 {
+		t.Fatalf("comet[1] = %+v, want the scalar back-compat form", comets[1])
+	}
+
+	// The comet pin participates in the floor (V1-09: the fold must reach the
+	// Comet's bootstrap writes in-window), unlike the price-feed exclusion.
+	if got := cfg.Registry.Blend.MinDeployLedgerPin(); got != 50000000 {
+		t.Fatalf("MinDeployLedgerPin = %d, want 50000000 (the comet pin must gate the floor)", got)
+	}
+}

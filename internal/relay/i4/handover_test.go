@@ -121,7 +121,13 @@ func buildHandoverBronze(t *testing.T) handoverWindow {
 	}
 
 	floorLedger := mkLedger(floor, floorBronze.RawMeta, true)
-	floorLedger.CloseTime = time.Unix(floorBronze.CloseTimeUnix, 0).UTC()
+	// The floor row rides the same synthetic close-time axis as the rest of the
+	// window. It previously overrode the axis with the frozen fixture's REAL
+	// chain close time, making the window non-monotone (a 2026 stamp followed
+	// by 2023 stamps) — impossible on-chain, and rejected by the committed
+	// close-time freshness anchor (V1-09 D-05), which requires exactly the
+	// monotonicity this fixture faked away. The fold's own close time comes
+	// from the close-meta either way, so fold semantics are unchanged.
 	special := map[int64]BronzeLedger{
 		floor:        floorLedger,
 		activitySeq:  mkLedger(activitySeq, activityMeta, true),

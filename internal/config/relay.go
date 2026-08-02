@@ -241,6 +241,16 @@ type RelayBlendConfig struct {
 	// config (backstop_ref); this list is the static, up-front registration
 	// (mirrors OracleContracts, for the same ordering reasons).
 	BackstopContracts []ContractRef `yaml:"backstop_contracts"`
+	// CometContracts lists the Comet (BToken) LP contracts behind the pools'
+	// backstops. The fold can only learn a backstop's BToken address from the
+	// backstop instance's deploy write, which is far too late: the projector
+	// filters contract_data through adapter ownership BEFORE decode, so a Comet
+	// learned mid-fold would have every earlier reserve/supply write missing
+	// and the backstop's LP valuation would fold from a partial history. Like
+	// OracleContracts/BackstopContracts, these must be static up-front; they
+	// register into the adapter's distinct Comet set (never the Blend pool
+	// decoder) and participate in MinDeployLedgerPin.
+	CometContracts []ContractRef `yaml:"comet_contracts"`
 	// PriceFeeds lists the Reflector price-feed contracts backing the pools'
 	// oracle-aggregators. On mainnet a pool's registered oracle (OracleContracts
 	// above) is an aggregator VIEW contract that never writes a price on-ledger;
@@ -345,6 +355,7 @@ func (b RelayBlendConfig) MinDeployLedgerPin() int64 {
 	consider(b.ContractIDs)
 	consider(b.OracleContracts)
 	consider(b.BackstopContracts)
+	consider(b.CometContracts)
 	// PriceFeeds are deliberately NOT considered: the Reflector feeds re-publish
 	// every round and rewrite their instance in the same transaction, so any
 	// floor is fully fed within one round — their 2024 create ledgers must not
