@@ -59,6 +59,11 @@ type incrementalStrategy struct {
 	// lastOut is the LedgerState returned by the previous decodeState call. The
 	// carried mirror is only valid as a continuation of that exact state.
 	lastOut *bindings.LedgerState
+	// continued reports whether the current decodeState call carried the
+	// mirror (prior was lastOut) rather than reseeding it — the precondition
+	// for snapshot to reuse lastOut's pending/users slices when no cache
+	// entry changed this ledger.
+	continued bool
 
 	// keys is every pendingPos entry, sorted by (address, pool) — the order the
 	// paranoid sort gives both the PendingUserPositions and (blockwise) the
@@ -104,8 +109,10 @@ func (s *incrementalStrategy) decodeState(prior *bindings.LedgerState, changes [
 		// prior exactly as paranoid would. One O(total state) ledger, then the
 		// carry takes over.
 		s.reseed(prior)
+		s.continued = false
 	} else {
 		s.normalizeCarry()
+		s.continued = true
 	}
 	s.mirror.ledgerSeq = ledgerSeq
 	for _, change := range changes {
@@ -277,6 +284,11 @@ func (s *incrementalStrategy) snapshot(closeTime time.Time) (*bindings.LedgerSta
 	// strategies expose an identical set for the same ledger.
 	dirty := finalizeDirtyPositions(s.dirty, b.pendingPos)
 
+	// Captured before the update loop clears s.dirty: when nothing touched
+	// the pending/users caches this ledger, the assembly below may reuse the
+	// last output's slices instead of copying every entry (issue #67).
+	cachesTouched := len(s.dirty) > 0
+
 	for composite, identity := range s.dirty {
 		pending, live := b.pendingPos[composite]
 		entry, present := s.index[composite]
@@ -314,9 +326,18 @@ func (s *incrementalStrategy) snapshot(closeTime time.Time) (*bindings.LedgerSta
 
 	var pending []contracts.PendingUserPosition
 	var users []contracts.UserReservePosition
-	if s.bisect.rebuildSnapshot {
+	switch {
+	case s.bisect.rebuildSnapshot:
 		pending, users = s.rebuildPendingUsers()
-	} else {
+	case s.continued && s.lastOut != nil && !cachesTouched:
+		// No pending entry changed and no pool remapping invalidated a
+		// block: the last output's slices are exactly what the copy below
+		// would reproduce, entry for entry. Returned states are immutable by
+		// contract, so sharing them is safe — and it removes the
+		// O(total positions) materialization from every ledger that does not
+		// touch a position (issue #67's unconditional-copy defect).
+		pending, users = s.lastOut.PendingUserPositions, s.lastOut.Users
+	default:
 		pending = make([]contracts.PendingUserPosition, 0, len(s.keys))
 		users = make([]contracts.UserReservePosition, 0, s.usersLen)
 		for _, entry := range s.keys {

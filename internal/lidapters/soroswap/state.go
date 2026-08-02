@@ -25,16 +25,70 @@ const (
 	pairKeyKLast    = 5
 )
 
+// stateMirror is the carried fold builder (#67): the pool and position maps
+// the paranoid path rebuilds from scratch every ledger, plus the asset
+// metadata list, kept across calls so a continuation fold costs O(changes)
+// instead of O(total positions). base is the cloned prior it was seeded
+// from — the source of any LedgerState fields this fold never touches.
+type stateMirror struct {
+	base      *bindings.LedgerState
+	pools     map[string]bindings.AMMPoolState
+	positions map[string]bindings.AMMPositionState
+	assets    []bindings.AMMAssetMetadata
+}
+
 // DecodeState is a pure reducer: (prior, changes, ledgerSeq) -> next. Two
 // passes per ledger — a discovery pass registers pairs from the factory's
 // PairAddressesNIndexed(u32) persistent writes, then the fold pass decodes
 // pair instances (raw u32 keys), LP Balance entries and TotalSupply.
 // A Restored change is a live write (the entry came back from archival with
 // its bytes intact); only a Removed change tombstones.
+//
+// Two-strategy fold: when prior IS this adapter's own last output (pointer
+// identity), the carried mirror continues — the JSON clone, map rebuild and
+// slice re-sort all vanish, and a ledger that mutates nothing returns the
+// last output unchanged (it is immutable by contract). Any other prior
+// reseeds the mirror from prior via the full clone — the paranoid reference
+// path; purity of (prior content, changes) -> next holds either way.
 func (a *Adapter) DecodeState(prior *bindings.LedgerState, changes []bindings.ContractDataChange, ledgerSeq int64) (*bindings.LedgerState, error) {
-	next := cloneState(prior)
 	a.dirty = nil
+	carried := a.lastOut != nil && prior == a.lastOut
+	if !carried {
+		a.lastOut = nil // a stale continuation must never leak into materialize
+		base := cloneState(prior)
+		m := &stateMirror{
+			base:      base,
+			pools:     make(map[string]bindings.AMMPoolState, len(base.AMMPools)),
+			positions: make(map[string]bindings.AMMPositionState, len(base.AMMPositions)),
+			assets:    base.AMMAssets,
+		}
+		for _, p := range base.AMMPools {
+			m.pools[p.ContractID] = p
+		}
+		for _, p := range base.AMMPositions {
+			m.positions[positionKey(p)] = p
+		}
+		a.mirror = m
+	}
+	mutated := a.foldChanges(changes)
+	sort.Slice(a.dirty, func(i, j int) bool {
+		if a.dirty[i].PoolContractID != a.dirty[j].PoolContractID {
+			return a.dirty[i].PoolContractID < a.dirty[j].PoolContractID
+		}
+		return a.dirty[i].Address < a.dirty[j].Address
+	})
+	if carried && !mutated {
+		return a.lastOut, nil
+	}
+	next := a.materialize()
+	a.lastOut = next
+	return next, nil
+}
 
+// foldChanges applies one ledger's changes to the carried mirror and reports
+// whether any of them mutated state (factory pair discovery updates adapter
+// bookkeeping, not state).
+func (a *Adapter) foldChanges(changes []bindings.ContractDataChange) bool {
 	for _, c := range changes {
 		if _, isFactory := a.factories[c.ContractID]; !isFactory || c.ValueXDR == nil {
 			continue
@@ -54,14 +108,8 @@ func (a *Adapter) DecodeState(prior *bindings.LedgerState, changes []bindings.Co
 		}
 	}
 
-	pools := map[string]bindings.AMMPoolState{}
-	for _, p := range next.AMMPools {
-		pools[p.ContractID] = p
-	}
-	positions := map[string]bindings.AMMPositionState{}
-	for _, p := range next.AMMPositions {
-		positions[positionKey(p)] = p
-	}
+	pools, positions := a.mirror.pools, a.mirror.positions
+	mutated := false
 
 	for _, c := range changes {
 		if !a.OwnsContract(c.ContractID) {
@@ -75,7 +123,8 @@ func (a *Adapter) DecodeState(prior *bindings.LedgerState, changes []bindings.Co
 			val, vok := decodeVal(*c.ValueXDR)
 			if kok && vok {
 				if m, ok := assetMetadata(c.ContractID, key, val); ok {
-					upsertAsset(&next.AMMAssets, m)
+					upsertAsset(&a.mirror.assets, m)
+					mutated = true
 				}
 			}
 			continue
@@ -97,6 +146,7 @@ func (a *Adapter) DecodeState(prior *bindings.LedgerState, changes []bindings.Co
 			if c.ChangeType == "Removed" {
 				if holder := balanceHolder(key); holder != "" {
 					a.tombstonePosition(positions, c.ContractID, holder)
+					mutated = true
 				}
 			}
 			continue
@@ -148,7 +198,8 @@ func (a *Adapter) DecodeState(prior *bindings.LedgerState, changes []bindings.Co
 						touched = true
 					case "METADATA":
 						if m, ok := assetMetadata(c.ContractID, entry.Key, entry.Val); ok {
-							upsertAsset(&next.AMMAssets, m)
+							upsertAsset(&a.mirror.assets, m)
+							mutated = true
 						}
 					}
 				}
@@ -157,30 +208,55 @@ func (a *Adapter) DecodeState(prior *bindings.LedgerState, changes []bindings.Co
 		if holder := balanceHolder(key); holder != "" {
 			if shares := i128String(val); shares != "" {
 				a.upsertPosition(positions, c.ContractID, holder, shares)
+				mutated = true
 			}
 		}
 		if touched {
 			pools[c.ContractID] = p
+			mutated = true
 		}
 	}
+	return mutated
+}
 
-	next.AMMPools = next.AMMPools[:0]
-	for _, p := range pools {
-		next.AMMPools = append(next.AMMPools, p)
+// materialize assembles a fresh LedgerState from the carried mirror — the
+// same rebuild-and-sort tail the paranoid path always ran, including the
+// nil-vs-empty distinction its [:0] reslicing carries through the JSON
+// clone. Pool token slices are deep-copied so the mirror's in-place reserve
+// updates on later ledgers can never reach into an already-returned
+// (immutable) state.
+func (a *Adapter) materialize() *bindings.LedgerState {
+	next := &bindings.LedgerState{}
+	prev := a.mirror.base
+	if a.lastOut != nil {
+		prev = a.lastOut
 	}
-	sort.Slice(next.AMMPools, func(i, j int) bool { return next.AMMPools[i].ContractID < next.AMMPools[j].ContractID })
-	next.AMMPositions = next.AMMPositions[:0]
-	for _, p := range positions {
-		next.AMMPositions = append(next.AMMPositions, p)
+	if a.mirror.base != nil {
+		*next = *a.mirror.base
 	}
-	sort.Slice(next.AMMPositions, func(i, j int) bool { return positionKey(next.AMMPositions[i]) < positionKey(next.AMMPositions[j]) })
-	sort.Slice(a.dirty, func(i, j int) bool {
-		if a.dirty[i].PoolContractID != a.dirty[j].PoolContractID {
-			return a.dirty[i].PoolContractID < a.dirty[j].PoolContractID
+	next.AMMPools = nil
+	if len(a.mirror.pools) > 0 || (prev != nil && prev.AMMPools != nil) {
+		next.AMMPools = make([]bindings.AMMPoolState, 0, len(a.mirror.pools))
+		for _, p := range a.mirror.pools {
+			p.Tokens = append([]bindings.AMMTokenReserve(nil), p.Tokens...)
+			next.AMMPools = append(next.AMMPools, p)
 		}
-		return a.dirty[i].Address < a.dirty[j].Address
-	})
-	return next, nil
+		sort.Slice(next.AMMPools, func(i, j int) bool { return next.AMMPools[i].ContractID < next.AMMPools[j].ContractID })
+	}
+	next.AMMPositions = nil
+	if len(a.mirror.positions) > 0 || (prev != nil && prev.AMMPositions != nil) {
+		next.AMMPositions = make([]bindings.AMMPositionState, 0, len(a.mirror.positions))
+		for _, p := range a.mirror.positions {
+			next.AMMPositions = append(next.AMMPositions, p)
+		}
+		sort.Slice(next.AMMPositions, func(i, j int) bool { return positionKey(next.AMMPositions[i]) < positionKey(next.AMMPositions[j]) })
+	}
+	next.AMMAssets = nil
+	if a.mirror.assets != nil {
+		next.AMMAssets = make([]bindings.AMMAssetMetadata, 0, len(a.mirror.assets))
+		next.AMMAssets = append(next.AMMAssets, a.mirror.assets...)
+	}
+	return next
 }
 
 func (a *Adapter) upsertPosition(positions map[string]bindings.AMMPositionState, pair, holder, shares string) {

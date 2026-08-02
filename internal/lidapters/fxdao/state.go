@@ -12,23 +12,66 @@ import (
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
 
+// stateMirror is the carried fold builder (#67): the vault and info maps the
+// paranoid path rebuilds from scratch every ledger, kept across calls so a
+// continuation fold costs O(changes) instead of O(total vaults). base is the
+// cloned prior it was seeded from — the source of any LedgerState fields this
+// fold never touches, carried through to every materialized output.
+type stateMirror struct {
+	base   *bindings.LedgerState
+	vaults map[string]bindings.VaultState
+	infos  map[string]bindings.VaultsInfoState
+}
+
 // DecodeState is a pure reducer: (prior, changes, ledgerSeq) -> next. It folds
 // persistent Vault entries, VaultIndex writes (dirty-signal only — the value
 // duplicates the vault's own index field) and the instance VaultsInfo maps.
 // Restored changes are LIVE writes with the raw variant preserved; only a
 // genuine Removed change closes a vault.
+//
+// Two-strategy fold: when prior IS this adapter's own last output (pointer
+// identity), the carried mirror continues — the JSON clone, map rebuild and
+// slice re-sort all vanish, and a ledger that mutates nothing returns the
+// last output unchanged (it is immutable by contract). Any other prior —
+// first ledger, checkpoint restore, caller-side rewind — reseeds the mirror
+// from prior via the full clone, which is exactly the paranoid reference
+// path; purity of (prior content, changes) -> next holds either way.
 func (a *Adapter) DecodeState(prior *bindings.LedgerState, changes []bindings.ContractDataChange, ledgerSeq int64) (*bindings.LedgerState, error) {
-	next := cloneState(prior)
 	a.dirty = nil
+	carried := a.lastOut != nil && prior == a.lastOut
+	if !carried {
+		a.lastOut = nil // a stale continuation must never leak into materialize
+		base := cloneState(prior)
+		m := &stateMirror{
+			base:   base,
+			vaults: make(map[string]bindings.VaultState, len(base.Vaults)),
+			infos:  make(map[string]bindings.VaultsInfoState, len(base.VaultsInfo)),
+		}
+		for _, v := range base.Vaults {
+			m.vaults[vaultKey(v.ContractID, v.Account, v.Denomination)] = v
+		}
+		for _, v := range base.VaultsInfo {
+			m.infos[v.ContractID+"|"+v.Denomination] = v
+		}
+		a.mirror = m
+	}
+	mutated := a.foldChanges(changes)
+	sortDirty(a.dirty)
+	a.dirty = dedupeDirty(a.dirty)
+	if carried && !mutated {
+		return a.lastOut, nil
+	}
+	next := a.materialize()
+	a.lastOut = next
+	return next, nil
+}
 
-	vaults := map[string]bindings.VaultState{}
-	for _, v := range next.Vaults {
-		vaults[vaultKey(v.ContractID, v.Account, v.Denomination)] = v
-	}
-	infos := map[string]bindings.VaultsInfoState{}
-	for _, v := range next.VaultsInfo {
-		infos[v.ContractID+"|"+v.Denomination] = v
-	}
+// foldChanges applies one ledger's changes to the carried mirror and reports
+// whether any of them mutated state (a VaultIndex write is a dirty signal,
+// not a state change).
+func (a *Adapter) foldChanges(changes []bindings.ContractDataChange) bool {
+	vaults, infos := a.mirror.vaults, a.mirror.infos
+	mutated := false
 
 	for _, c := range changes {
 		if !a.OwnsContract(c.ContractID) {
@@ -60,6 +103,7 @@ func (a *Adapter) DecodeState(prior *bindings.LedgerState, changes []bindings.Co
 				// Deleted on-chain: the amounts are gone — absent, not zero.
 				v.IndexRaw, v.CollateralRaw, v.DebtRaw = "", "", ""
 				vaults[k] = v
+				mutated = true
 				a.dirty = append(a.dirty, DirtyVault{ContractID: c.ContractID, Account: account, Denomination: denom, Kind: bindings.DirtyRemoval})
 			}
 			continue
@@ -80,6 +124,7 @@ func (a *Adapter) DecodeState(prior *bindings.LedgerState, changes []bindings.Co
 					continue
 				}
 				f := fields(entry.Val)
+				mutated = true
 				infos[c.ContractID+"|"+denom] = bindings.VaultsInfoState{
 					Protocol:           a.cfg.Protocol,
 					ContractID:         c.ContractID,
@@ -110,6 +155,7 @@ func (a *Adapter) DecodeState(prior *bindings.LedgerState, changes []bindings.Co
 			// Restored = live, with the raw change variant preserved.
 			v.Restored = c.ChangeType == "Restored"
 			vaults[k] = v
+			mutated = true
 			a.dirty = append(a.dirty, DirtyVault{ContractID: c.ContractID, Account: account, Denomination: denom, Kind: bindings.DirtyUpsert})
 			continue
 		}
@@ -122,26 +168,45 @@ func (a *Adapter) DecodeState(prior *bindings.LedgerState, changes []bindings.Co
 		}
 		// Other persistent keys on the vaults contract: recognized-not-carried.
 	}
+	return mutated
+}
 
-	next.Vaults = next.Vaults[:0]
-	for _, v := range vaults {
-		next.Vaults = append(next.Vaults, v)
+// materialize assembles a fresh LedgerState from the carried mirror — the
+// same rebuild-and-sort tail the paranoid path always ran, including the
+// nil-vs-empty distinction its [:0] reslicing carries through the JSON
+// clone. Fields this fold never touches are carried from the mirror's base.
+func (a *Adapter) materialize() *bindings.LedgerState {
+	next := &bindings.LedgerState{}
+	prev := a.mirror.base
+	if a.lastOut != nil {
+		prev = a.lastOut
 	}
-	sort.Slice(next.Vaults, func(i, j int) bool {
-		return vaultKey(next.Vaults[i].ContractID, next.Vaults[i].Account, next.Vaults[i].Denomination) <
-			vaultKey(next.Vaults[j].ContractID, next.Vaults[j].Account, next.Vaults[j].Denomination)
-	})
-	next.VaultsInfo = next.VaultsInfo[:0]
-	for _, v := range infos {
-		next.VaultsInfo = append(next.VaultsInfo, v)
+	if a.mirror.base != nil {
+		*next = *a.mirror.base
 	}
-	sort.Slice(next.VaultsInfo, func(i, j int) bool {
-		return next.VaultsInfo[i].ContractID+"|"+next.VaultsInfo[i].Denomination <
-			next.VaultsInfo[j].ContractID+"|"+next.VaultsInfo[j].Denomination
-	})
-	sortDirty(a.dirty)
-	a.dirty = dedupeDirty(a.dirty)
-	return next, nil
+	next.Vaults = nil
+	if len(a.mirror.vaults) > 0 || (prev != nil && prev.Vaults != nil) {
+		next.Vaults = make([]bindings.VaultState, 0, len(a.mirror.vaults))
+		for _, v := range a.mirror.vaults {
+			next.Vaults = append(next.Vaults, v)
+		}
+		sort.Slice(next.Vaults, func(i, j int) bool {
+			return vaultKey(next.Vaults[i].ContractID, next.Vaults[i].Account, next.Vaults[i].Denomination) <
+				vaultKey(next.Vaults[j].ContractID, next.Vaults[j].Account, next.Vaults[j].Denomination)
+		})
+	}
+	next.VaultsInfo = nil
+	if len(a.mirror.infos) > 0 || (prev != nil && prev.VaultsInfo != nil) {
+		next.VaultsInfo = make([]bindings.VaultsInfoState, 0, len(a.mirror.infos))
+		for _, v := range a.mirror.infos {
+			next.VaultsInfo = append(next.VaultsInfo, v)
+		}
+		sort.Slice(next.VaultsInfo, func(i, j int) bool {
+			return next.VaultsInfo[i].ContractID+"|"+next.VaultsInfo[i].Denomination <
+				next.VaultsInfo[j].ContractID+"|"+next.VaultsInfo[j].Denomination
+		})
+	}
+	return next
 }
 
 // dedupeDirty collapses duplicate (contract, account, denomination) entries

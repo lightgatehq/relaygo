@@ -18,27 +18,72 @@ import (
 // guessed (0, 0) range and surfaces the refusal instead (absent is not zero).
 const diagMissingTickBounds = "aquarius_position_missing_tick_bounds"
 
+// stateMirror is the carried fold builder (#67): the pool and position maps
+// the paranoid path rebuilds from scratch every ledger, plus the asset
+// metadata list, kept across calls so a continuation fold costs O(changes)
+// instead of O(total positions). base is the cloned prior it was seeded
+// from — the source of any LedgerState fields this fold never touches.
+type stateMirror struct {
+	base      *bindings.LedgerState
+	pools     map[string]bindings.AMMPoolState
+	positions map[string]bindings.AMMPositionState
+	assets    []bindings.AMMAssetMetadata
+}
+
 // DecodeState is a pure delta fold. JSON values are supported for audited
 // fixtures; production entries are decoded from ScVal XDR maps/vectors.
+//
+// Two-strategy fold: when prior IS this adapter's own last output (pointer
+// identity), the carried mirror continues — the JSON clone, map rebuild and
+// slice re-sort all vanish, and a ledger that mutates nothing returns the
+// last output unchanged (it is immutable by contract). Any other prior
+// reseeds the mirror from prior via the full clone — the paranoid reference
+// path; purity of (prior content, changes) -> next holds either way. The
+// pool-seed gap fill runs on every fold in both modes, exactly as the
+// paranoid path always did.
 func (a *Adapter) DecodeState(prior *bindings.LedgerState, changes []bindings.ContractDataChange, ledgerSeq int64) (*bindings.LedgerState, error) {
-	next := cloneState(prior)
 	a.diagnostics = nil
 	a.dirty = nil
-	pools := map[string]bindings.AMMPoolState{}
-	for _, p := range next.AMMPools {
-		pools[p.ContractID] = p
+	carried := a.lastOut != nil && prior == a.lastOut
+	if !carried {
+		a.lastOut = nil // a stale continuation must never leak into materialize
+		base := cloneState(prior)
+		m := &stateMirror{
+			base:      base,
+			pools:     make(map[string]bindings.AMMPoolState, len(base.AMMPools)),
+			positions: make(map[string]bindings.AMMPositionState, len(base.AMMPositions)),
+			assets:    base.AMMAssets,
+		}
+		for _, p := range base.AMMPools {
+			m.pools[p.ContractID] = p
+		}
+		for _, p := range base.AMMPositions {
+			m.positions[positionKey(p)] = p
+		}
+		a.mirror = m
 	}
-	positions := map[string]bindings.AMMPositionState{}
-	for _, p := range next.AMMPositions {
-		positions[positionKey(p)] = p
+	mutated := a.foldChanges(changes, ledgerSeq)
+	if carried && !mutated {
+		return a.lastOut, nil
 	}
-	a.applyPoolSeeds(pools, positions)
+	next := a.materialize()
+	a.lastOut = next
+	return next, nil
+}
+
+// foldChanges applies the seed gap fill and one ledger's changes to the
+// carried mirror, reporting whether anything mutated state.
+func (a *Adapter) foldChanges(changes []bindings.ContractDataChange, ledgerSeq int64) bool {
+	pools, positions := a.mirror.pools, a.mirror.positions
+	mutated := a.applyPoolSeeds(pools, positions)
 	for _, c := range changes {
 		if !a.OwnsContract(c.ContractID) {
 			continue
 		}
 		if c.ValueXDR == nil || !c.Live || (c.LiveUntilLedgerSeq != nil && *c.LiveUntilLedgerSeq < uint32(ledgerSeq)) {
-			a.applyEntryRemoval(c, pools, positions)
+			if a.applyEntryRemoval(c, pools, positions) {
+				mutated = true
+			}
 			continue
 		}
 		key, _ := decodeVal(c.KeyXDR)
@@ -55,6 +100,7 @@ func (a *Adapter) DecodeState(prior *bindings.LedgerState, changes []bindings.Co
 					if shares := firstUint(val); shares != "" {
 						upsertClassicShares(positions, poolID, owner, shares)
 						a.markDirty(poolID, owner, 0, 0, bindings.DirtyUpsert)
+						mutated = true
 					}
 				}
 			}
@@ -62,7 +108,8 @@ func (a *Adapter) DecodeState(prior *bindings.LedgerState, changes []bindings.Co
 		}
 		if _, isAsset := a.assets[c.ContractID]; isAsset {
 			if m, ok := assetMetadata(c.ContractID, key, val); ok {
-				upsertAsset(&next.AMMAssets, m)
+				upsertAsset(&a.mirror.assets, m)
+				mutated = true
 			}
 			continue
 		}
@@ -177,6 +224,7 @@ func (a *Adapter) DecodeState(prior *bindings.LedgerState, changes []bindings.Co
 					current.WorkingBalanceRaw = weight
 					positions[k] = current
 					a.markDirty(c.ContractID, owner, 0, 0, bindings.DirtyUpsert)
+					mutated = true
 				}
 			}
 		case "position", "positions", "balance":
@@ -215,6 +263,7 @@ func (a *Adapter) DecodeState(prior *bindings.LedgerState, changes []bindings.Co
 			}
 			positions[positionKey(current)] = current
 			a.markDirty(current.PoolContractID, current.Address, current.TickLower, current.TickUpper, bindings.DirtyUpsert)
+			mutated = true
 		case "userrewarddata":
 			if pos, ok := decodeRewardPosition(c.ContractID, key, val); ok {
 				current := positions[positionKey(pos)]
@@ -225,12 +274,14 @@ func (a *Adapter) DecodeState(prior *bindings.LedgerState, changes []bindings.Co
 				current.RewardPoolAccumulatedRaw = pos.RewardPoolAccumulatedRaw
 				positions[positionKey(current)] = current
 				a.markDirty(current.PoolContractID, current.Address, current.TickLower, current.TickUpper, bindings.DirtyUpsert)
+				mutated = true
 			}
 		default:
 			if user := addr(key); user != "" {
 				if shares := firstUint(val); shares != "" {
 					upsertClassicShares(positions, c.ContractID, user, shares)
 					a.markDirty(c.ContractID, user, 0, 0, bindings.DirtyUpsert)
+					mutated = true
 				}
 			}
 		}
@@ -249,19 +300,50 @@ func (a *Adapter) DecodeState(prior *bindings.LedgerState, changes []bindings.Co
 		}
 		if p.PoolType != "" || len(p.Tokens) > 0 {
 			pools[c.ContractID] = p
+			mutated = true
 		}
 	}
-	next.AMMPools = next.AMMPools[:0]
-	for _, p := range pools {
-		next.AMMPools = append(next.AMMPools, p)
+	return mutated
+}
+
+// materialize assembles a fresh LedgerState from the carried mirror — the
+// same rebuild-and-sort tail the paranoid path always ran, including the
+// nil-vs-empty distinction its [:0] reslicing carries through the JSON
+// clone. Pool token slices are deep-copied so the mirror's in-place reserve
+// updates on later ledgers can never reach into an already-returned
+// (immutable) state.
+func (a *Adapter) materialize() *bindings.LedgerState {
+	next := &bindings.LedgerState{}
+	prev := a.mirror.base
+	if a.lastOut != nil {
+		prev = a.lastOut
 	}
-	sort.Slice(next.AMMPools, func(i, j int) bool { return next.AMMPools[i].ContractID < next.AMMPools[j].ContractID })
-	next.AMMPositions = next.AMMPositions[:0]
-	for _, p := range positions {
-		next.AMMPositions = append(next.AMMPositions, p)
+	if a.mirror.base != nil {
+		*next = *a.mirror.base
 	}
-	sort.Slice(next.AMMPositions, func(i, j int) bool { return positionKey(next.AMMPositions[i]) < positionKey(next.AMMPositions[j]) })
-	return next, nil
+	next.AMMPools = nil
+	if len(a.mirror.pools) > 0 || (prev != nil && prev.AMMPools != nil) {
+		next.AMMPools = make([]bindings.AMMPoolState, 0, len(a.mirror.pools))
+		for _, p := range a.mirror.pools {
+			p.Tokens = append([]bindings.AMMTokenReserve(nil), p.Tokens...)
+			next.AMMPools = append(next.AMMPools, p)
+		}
+		sort.Slice(next.AMMPools, func(i, j int) bool { return next.AMMPools[i].ContractID < next.AMMPools[j].ContractID })
+	}
+	next.AMMPositions = nil
+	if len(a.mirror.positions) > 0 || (prev != nil && prev.AMMPositions != nil) {
+		next.AMMPositions = make([]bindings.AMMPositionState, 0, len(a.mirror.positions))
+		for _, p := range a.mirror.positions {
+			next.AMMPositions = append(next.AMMPositions, p)
+		}
+		sort.Slice(next.AMMPositions, func(i, j int) bool { return positionKey(next.AMMPositions[i]) < positionKey(next.AMMPositions[j]) })
+	}
+	next.AMMAssets = nil
+	if a.mirror.assets != nil {
+		next.AMMAssets = make([]bindings.AMMAssetMetadata, 0, len(a.mirror.assets))
+		next.AMMAssets = append(next.AMMAssets, a.mirror.assets...)
+	}
+	return next
 }
 
 // applyPoolSeeds folds each configured pool seed into the working maps as a
@@ -269,33 +351,44 @@ func (a *Adapter) DecodeState(prior *bindings.LedgerState, changes []bindings.Co
 // predates the folded window) is inserted from the seed, and individual empty
 // fields on a present pool are filled from the seed. Values the fold already
 // observed from the chain are never overridden. Runs before each ledger's
-// change loop, so chain writes in-window always supersede the seed.
-func (a *Adapter) applyPoolSeeds(pools map[string]bindings.AMMPoolState, positions map[string]bindings.AMMPositionState) {
+// change loop, so chain writes in-window always supersede the seed. Reports
+// whether any fill actually changed state — after the first application the
+// pass is a no-op, so a quiet carried fold stays quiet.
+func (a *Adapter) applyPoolSeeds(pools map[string]bindings.AMMPoolState, positions map[string]bindings.AMMPositionState) bool {
+	anyChanged := false
 	for _, seed := range a.cfg.PoolSeeds {
 		if strings.TrimSpace(seed.ContractID) == "" {
 			continue
 		}
 		p, ok := pools[seed.ContractID]
+		poolChanged := !ok
 		if !ok {
 			p = bindings.AMMPoolState{Protocol: a.cfg.Protocol, ContractID: seed.ContractID}
 		}
-		if p.Protocol == "" {
+		if p.Protocol == "" && a.cfg.Protocol != "" {
 			p.Protocol = a.cfg.Protocol
+			poolChanged = true
 		}
-		if p.RouterContract == "" {
+		if p.RouterContract == "" && seed.RouterContract != "" {
 			p.RouterContract = seed.RouterContract
+			poolChanged = true
 		}
-		if p.PoolHash == "" {
+		if p.PoolHash == "" && seed.PoolHash != "" {
 			p.PoolHash = seed.PoolHash
+			poolChanged = true
 		}
-		if p.PoolType == "" {
+		if p.PoolType == "" && seed.PoolType != "" {
 			p.PoolType = seed.PoolType
+			poolChanged = true
 		}
 		for i, id := range seed.Tokens {
 			if id == "" {
 				continue
 			}
-			upsertToken(&p.Tokens, i, id, "")
+			if i >= len(p.Tokens) || p.Tokens[i].AssetID != id {
+				upsertToken(&p.Tokens, i, id, "")
+				poolChanged = true
+			}
 		}
 		for i, r := range seed.ReservesRaw {
 			if r == "" {
@@ -303,18 +396,25 @@ func (a *Adapter) applyPoolSeeds(pools map[string]bindings.AMMPoolState, positio
 			}
 			if i < len(p.Tokens) && p.Tokens[i].ReserveRaw == "" {
 				upsertToken(&p.Tokens, i, "", r)
+				poolChanged = true
 			}
 		}
-		if p.TotalSharesRaw == "" {
+		if p.TotalSharesRaw == "" && seed.TotalSharesRaw != "" {
 			p.TotalSharesRaw = seed.TotalSharesRaw
+			poolChanged = true
 		}
-		if p.FeeFractionRaw == "" {
+		if p.FeeFractionRaw == "" && seed.FeeFractionRaw != "" {
 			p.FeeFractionRaw = seed.FeeFractionRaw
+			poolChanged = true
 		}
-		if p.ProtocolFeeFractionRaw == "" {
+		if p.ProtocolFeeFractionRaw == "" && seed.ProtocolFeeFractionRaw != "" {
 			p.ProtocolFeeFractionRaw = seed.ProtocolFeeFractionRaw
+			poolChanged = true
 		}
-		pools[seed.ContractID] = p
+		if poolChanged {
+			pools[seed.ContractID] = p
+			anyChanged = true
+		}
 		for _, sp := range seed.Positions {
 			if strings.TrimSpace(sp.Address) == "" {
 				continue
@@ -325,17 +425,18 @@ func (a *Adapter) applyPoolSeeds(pools map[string]bindings.AMMPoolState, positio
 			if !ok {
 				current = pos
 			}
-			changed := !ok
+			posChanged := !ok
 			if current.SharesRaw == "" && sp.SharesRaw != "" {
 				current.SharesRaw = sp.SharesRaw
-				changed = true
+				posChanged = true
 			}
 			if current.PendingRewardRaw == "" && sp.PendingRewardRaw != "" {
 				current.PendingRewardRaw = sp.PendingRewardRaw
-				changed = true
+				posChanged = true
 			}
-			positions[key] = current
-			if changed {
+			if posChanged {
+				positions[key] = current
+				anyChanged = true
 				// The gap fill is a state mutation like any other: the fold
 				// that first materializes a seeded position must report it
 				// dirty, or a dirty-scoped emission would never see it.
@@ -343,6 +444,7 @@ func (a *Adapter) applyPoolSeeds(pools map[string]bindings.AMMPoolState, positio
 			}
 		}
 	}
+	return anyChanged
 }
 
 // applyEntryRemoval folds an entry deletion/eviction/expiry. Only an
@@ -352,7 +454,8 @@ func (a *Adapter) applyPoolSeeds(pools map[string]bindings.AMMPoolState, positio
 // the close tombstones), and a removed reward checkpoint zeroes only the
 // pending claim. Before this refinement any removed entry deleted the pool
 // and every position in it.
-func (a *Adapter) applyEntryRemoval(c bindings.ContractDataChange, pools map[string]bindings.AMMPoolState, positions map[string]bindings.AMMPositionState) {
+// It reports whether it mutated state.
+func (a *Adapter) applyEntryRemoval(c bindings.ContractDataChange, pools map[string]bindings.AMMPoolState, positions map[string]bindings.AMMPositionState) bool {
 	poolID := c.ContractID
 	if mapped, isShare := a.shareTokens[c.ContractID]; isShare {
 		poolID = mapped
@@ -362,7 +465,7 @@ func (a *Adapter) applyEntryRemoval(c bindings.ContractDataChange, pools map[str
 		case "balance", "position", "positions":
 			probe := bindings.AMMPositionState{PoolContractID: poolID, Address: addrInKey(key)}
 			if probe.Address == "" {
-				return
+				return false
 			}
 			if lo, hi, ok := ticksInKey(key); ok {
 				probe.TickLower, probe.TickUpper = lo, hi
@@ -381,12 +484,13 @@ func (a *Adapter) applyEntryRemoval(c bindings.ContractDataChange, pools map[str
 					kind = bindings.DirtyRemoval
 				}
 				a.markDirty(poolID, probe.Address, probe.TickLower, probe.TickUpper, kind)
+				return true
 			}
-			return
+			return false
 		case "userrewarddata":
 			probe := bindings.AMMPositionState{PoolContractID: poolID, Address: addrInKey(key)}
 			if probe.Address == "" {
-				return
+				return false
 			}
 			k := positionKey(probe)
 			if current, exists := positions[k]; exists {
@@ -395,20 +499,25 @@ func (a *Adapter) applyEntryRemoval(c bindings.ContractDataChange, pools map[str
 				positions[k] = current
 				// The position itself survives a removed reward checkpoint.
 				a.markDirty(poolID, probe.Address, probe.TickLower, probe.TickUpper, bindings.DirtyUpsert)
+				return true
 			}
-			return
+			return false
 		case "workingbalance", "user":
-			return
+			return false
 		}
 	}
 	// Instance-level (or undecodable-key) removal: the pool itself is gone.
+	_, hadPool := pools[c.ContractID]
 	delete(pools, c.ContractID)
+	mutated := hadPool
 	for k, p := range positions {
 		if p.PoolContractID == c.ContractID {
 			delete(positions, k)
 			a.markDirty(p.PoolContractID, p.Address, p.TickLower, p.TickUpper, bindings.DirtyRemoval)
+			mutated = true
 		}
 	}
+	return mutated
 }
 
 // upsertClassicShares folds a share-balance write into the classic (untick'd)

@@ -51,6 +51,14 @@ type Adapter struct {
 	cfg       Config
 	contracts map[string]struct{}
 	dirty     []DirtyVault
+	// mirror/lastOut carry the fold between DecodeState calls (#67): the
+	// mirror is trusted only when the next call's prior is exactly lastOut
+	// (pointer identity); any other prior reseeds it paranoid-style. The
+	// returned LedgerState is immutable by contract — it is the baseline the
+	// next call builds on. One adapter must not be shared by concurrent
+	// folds (same contract as the dirty set).
+	mirror  *stateMirror
+	lastOut *bindings.LedgerState
 }
 
 var _ bindings.ProtocolAdapter = (*Adapter)(nil)
