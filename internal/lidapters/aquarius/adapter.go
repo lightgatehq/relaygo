@@ -60,12 +60,35 @@ type Adapter struct {
 	// concentrated Position key without decodable tick bounds), overwritten
 	// by each DecodeState call. See bindings.DecodeDiagnosticsProvider.
 	diagnostics []bindings.DecodeDiagnostic
+	// dirty records every position identity the most recent DecodeState call
+	// created, mutated, zeroed or removed — including positions inserted by
+	// the pool-seed gap fill on the fold that first applies them. Overwritten
+	// by each DecodeState call. See bindings.AMMDirtyPositionsProvider.
+	dirty []bindings.DirtyAMMPosition
 }
 
 var _ bindings.ProtocolAdapter = (*Adapter)(nil)
 var _ bindings.StateReporter = (*Adapter)(nil)
 var _ bindings.AssetRegistrar = (*Adapter)(nil)
 var _ bindings.DecodeDiagnosticsProvider = (*Adapter)(nil)
+var _ bindings.AMMDirtyPositionsProvider = (*Adapter)(nil)
+
+// LastDirtyAMMPositions reports the position identities the most recent
+// DecodeState call touched. Same single-fold-at-a-time contract as the
+// interface documents: read immediately after folding.
+func (a *Adapter) LastDirtyAMMPositions() []bindings.DirtyAMMPosition { return a.dirty }
+
+// markDirty appends one touched position identity to the per-fold dirty set.
+// Duplicates are allowed; consumers dedupe.
+func (a *Adapter) markDirty(pool, owner string, lo, hi int32, kind bindings.DirtyKind) {
+	a.dirty = append(a.dirty, bindings.DirtyAMMPosition{
+		Address:        owner,
+		PoolContractID: pool,
+		TickLower:      lo,
+		TickUpper:      hi,
+		Kind:           kind,
+	})
+}
 
 // LastDecodeDiagnostics reports the entries the most recent DecodeState call
 // refused to fold rather than guess about. Same single-fold-at-a-time

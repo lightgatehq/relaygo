@@ -23,6 +23,7 @@ const diagMissingTickBounds = "aquarius_position_missing_tick_bounds"
 func (a *Adapter) DecodeState(prior *bindings.LedgerState, changes []bindings.ContractDataChange, ledgerSeq int64) (*bindings.LedgerState, error) {
 	next := cloneState(prior)
 	a.diagnostics = nil
+	a.dirty = nil
 	pools := map[string]bindings.AMMPoolState{}
 	for _, p := range next.AMMPools {
 		pools[p.ContractID] = p
@@ -53,6 +54,7 @@ func (a *Adapter) DecodeState(prior *bindings.LedgerState, changes []bindings.Co
 				if owner := addrInKey(key); owner != "" {
 					if shares := firstUint(val); shares != "" {
 						upsertClassicShares(positions, poolID, owner, shares)
+						a.markDirty(poolID, owner, 0, 0, bindings.DirtyUpsert)
 					}
 				}
 			}
@@ -174,6 +176,7 @@ func (a *Adapter) DecodeState(prior *bindings.LedgerState, changes []bindings.Co
 					}
 					current.WorkingBalanceRaw = weight
 					positions[k] = current
+					a.markDirty(c.ContractID, owner, 0, 0, bindings.DirtyUpsert)
 				}
 			}
 		case "position", "positions", "balance":
@@ -211,6 +214,7 @@ func (a *Adapter) DecodeState(prior *bindings.LedgerState, changes []bindings.Co
 				current.HadShares = true
 			}
 			positions[positionKey(current)] = current
+			a.markDirty(current.PoolContractID, current.Address, current.TickLower, current.TickUpper, bindings.DirtyUpsert)
 		case "userrewarddata":
 			if pos, ok := decodeRewardPosition(c.ContractID, key, val); ok {
 				current := positions[positionKey(pos)]
@@ -220,11 +224,13 @@ func (a *Adapter) DecodeState(prior *bindings.LedgerState, changes []bindings.Co
 				current.PendingRewardRaw = pos.PendingRewardRaw
 				current.RewardPoolAccumulatedRaw = pos.RewardPoolAccumulatedRaw
 				positions[positionKey(current)] = current
+				a.markDirty(current.PoolContractID, current.Address, current.TickLower, current.TickUpper, bindings.DirtyUpsert)
 			}
 		default:
 			if user := addr(key); user != "" {
 				if shares := firstUint(val); shares != "" {
 					upsertClassicShares(positions, c.ContractID, user, shares)
+					a.markDirty(c.ContractID, user, 0, 0, bindings.DirtyUpsert)
 				}
 			}
 		}
@@ -319,13 +325,22 @@ func (a *Adapter) applyPoolSeeds(pools map[string]bindings.AMMPoolState, positio
 			if !ok {
 				current = pos
 			}
-			if current.SharesRaw == "" {
+			changed := !ok
+			if current.SharesRaw == "" && sp.SharesRaw != "" {
 				current.SharesRaw = sp.SharesRaw
+				changed = true
 			}
-			if current.PendingRewardRaw == "" {
+			if current.PendingRewardRaw == "" && sp.PendingRewardRaw != "" {
 				current.PendingRewardRaw = sp.PendingRewardRaw
+				changed = true
 			}
 			positions[key] = current
+			if changed {
+				// The gap fill is a state mutation like any other: the fold
+				// that first materializes a seeded position must report it
+				// dirty, or a dirty-scoped emission would never see it.
+				a.markDirty(seed.ContractID, sp.Address, 0, 0, bindings.DirtyUpsert)
+			}
 		}
 	}
 }
@@ -361,6 +376,11 @@ func (a *Adapter) applyEntryRemoval(c bindings.ContractDataChange, pools map[str
 				current.PendingFee0Raw = ""
 				current.PendingFee1Raw = ""
 				positions[k] = current
+				kind := bindings.DirtyUpsert
+				if strings.HasSuffix(c.ChangeType, "Removed") {
+					kind = bindings.DirtyRemoval
+				}
+				a.markDirty(poolID, probe.Address, probe.TickLower, probe.TickUpper, kind)
 			}
 			return
 		case "userrewarddata":
@@ -373,6 +393,8 @@ func (a *Adapter) applyEntryRemoval(c bindings.ContractDataChange, pools map[str
 				current.PendingRewardRaw = "0"
 				current.RewardPoolAccumulatedRaw = ""
 				positions[k] = current
+				// The position itself survives a removed reward checkpoint.
+				a.markDirty(poolID, probe.Address, probe.TickLower, probe.TickUpper, bindings.DirtyUpsert)
 			}
 			return
 		case "workingbalance", "user":
@@ -384,6 +406,7 @@ func (a *Adapter) applyEntryRemoval(c bindings.ContractDataChange, pools map[str
 	for k, p := range positions {
 		if p.PoolContractID == c.ContractID {
 			delete(positions, k)
+			a.markDirty(p.PoolContractID, p.Address, p.TickLower, p.TickUpper, bindings.DirtyRemoval)
 		}
 	}
 }

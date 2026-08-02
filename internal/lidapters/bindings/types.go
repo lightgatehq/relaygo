@@ -335,6 +335,41 @@ type DirtyPositionsProvider interface {
 	LastDirtyPositions() []DirtyPosition
 }
 
+// DirtyAMMPosition is one AMM position identity whose state entry the ledger
+// just folded touched: created, mutated, zeroed or removed. It is the
+// tick-aware AMM analog of DirtyPosition — a concentrated-liquidity position
+// keys on (address, pool, tick_lower, tick_upper), so the (address, pool)
+// pair alone cannot name it; classic LP holdings carry (0, 0) bounds.
+type DirtyAMMPosition struct {
+	Address        string
+	PoolContractID string
+	TickLower      int32
+	TickUpper      int32
+	Kind           DirtyKind
+}
+
+// AMMDirtyPositionsProvider is an additive capability an AMM adapter MAY
+// implement alongside ProtocolAdapter: after a DecodeState call, it reports
+// every position identity that ledger's fold created, mutated or removed —
+// a SUPERSET of the positions whose emitted values changed (a touched-but-
+// value-identical write may appear; a consumer diffs prior vs next for the
+// reported keys only). It exists so a per-ledger emission layer can scope its
+// prior/next state diff to O(dirty) instead of scanning every accumulated
+// position (the AMM analog of DirtyPositionsProvider, which blend-shaped
+// consumers use for (address, pool) pairs and gold entry enrollment — a
+// deliberately separate capability, so implementing this one has no gold
+// side effects).
+//
+// Same single-fold-at-a-time contract as DirtyPositionsProvider: the set
+// reflects the most recent DecodeState call, is overwritten by the next one,
+// and must be read immediately after folding, before the next ledger. The
+// completeness invariant is absolute: any fold path that writes, zeroes or
+// deletes a position MUST report it here, or a dirty-scoped consumer will
+// silently miss the change.
+type AMMDirtyPositionsProvider interface {
+	LastDirtyAMMPositions() []DirtyAMMPosition
+}
+
 // Required DecodeDiagnostic reason codes. An unmapped index has no configured
 // reserve behind it (the cold-start/bounded-replay case: the reserve's
 // ResConfig never folded, so its true index is unknown); a duplicate index has

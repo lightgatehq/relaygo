@@ -58,6 +58,7 @@ type Adapter struct {
 
 var _ bindings.ProtocolAdapter = (*Adapter)(nil)
 var _ bindings.DirtyPositionsProvider = (*Adapter)(nil)
+var _ bindings.AMMDirtyPositionsProvider = (*Adapter)(nil)
 var _ bindings.StateReporter = (*Adapter)(nil)
 var _ bindings.AssetRegistrar = (*Adapter)(nil)
 
@@ -183,4 +184,19 @@ func (a *Adapter) StateStats(s *bindings.LedgerState) bindings.StateStats {
 // interface documents: read immediately after folding.
 func (a *Adapter) LastDirtyPositions() []bindings.DirtyPosition {
 	return a.dirty
+}
+
+// LastDirtyAMMPositions is the tick-aware view of the same per-fold dirty
+// set (bindings.AMMDirtyPositionsProvider). Soroswap positions are classic
+// LP balances — every identity carries (0, 0) tick bounds.
+func (a *Adapter) LastDirtyAMMPositions() []bindings.DirtyAMMPosition {
+	out := make([]bindings.DirtyAMMPosition, 0, len(a.dirty))
+	for _, d := range a.dirty {
+		out = append(out, bindings.DirtyAMMPosition{
+			Address:        d.Address,
+			PoolContractID: d.PoolContractID,
+			Kind:           d.Kind,
+		})
+	}
+	return out
 }
