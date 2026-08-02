@@ -333,6 +333,114 @@ func TestTemporaryStateBoundedFloorDoesNotReadSiblingFuture(t *testing.T) {
 	}
 }
 
+// TestTemporaryStateCorrectedSameLedgerReplayRemovesStaleTransition protects
+// corrective replay semantics in both persistence paths. If ledger 102 was
+// first persisted as a removal but a corrected replay says the entity stayed
+// unchanged from ledger 101, the stale 102 row must be deleted and compacted
+// away; otherwise the latest-then-active view incorrectly hides live state.
+func TestTemporaryStateCorrectedSameLedgerReplayRemovesStaleTransition(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode WriteMode
+	}{
+		{name: "vectorized", mode: WriteConstructive},
+		{name: "row-wise", mode: WriteReprojectWithSweep},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := newTestPool(t)
+			store, err := NewWriter(WriterConfig{Pool: pool, Mode: tc.mode})
+			if err != nil {
+				t.Fatalf("new writer: %v", err)
+			}
+			ctx := context.Background()
+			auction := auctionLifecycleRow("blend", "CPOOL", "GUSER", 101, 1, "500")
+			queued := queuedLifecycleRow("blend", "CPOOL", "CASSET", 101, map[string]string{"c_factor": "1"})
+
+			// Initial (incorrect) history: both entities appear removed at 102.
+			persistTemporary(t, store, ctx, 0,
+				tempWrite(101, []bindings.AuctionLifecycle{auction}, []bindings.QueuedReserveLifecycle{queued}),
+				tempWrite(102,
+					[]bindings.AuctionLifecycle{auctionRemovalRow("blend", "CPOOL", "GUSER", 102)},
+					[]bindings.QueuedReserveLifecycle{queuedRemovalRow("blend", "CPOOL", "CASSET", 102)}),
+			)
+
+			// Correct ledger 102 to the unchanged live state from 101.
+			auction.LedgerSeq = 102
+			queued.LedgerSeq = 102
+			persistTemporary(t, store, ctx, 0,
+				tempWrite(102, []bindings.AuctionLifecycle{auction}, []bindings.QueuedReserveLifecycle{queued}),
+			)
+
+			for _, table := range []string{"blend_auction_snapshots", "blend_queued_reserve_snapshots"} {
+				var rows, ledger102 int
+				if err := store.Pool().QueryRow(ctx,
+					"SELECT count(*), count(*) FILTER (WHERE ledger = 102) FROM "+table).
+					Scan(&rows, &ledger102); err != nil {
+					t.Fatalf("query %s: %v", table, err)
+				}
+				if rows != 1 || ledger102 != 0 {
+					t.Errorf("%s rows=%d ledger102=%d, want one baseline row and no stale corrected row", table, rows, ledger102)
+				}
+			}
+			for _, view := range []string{"blend_auction_snapshots_current", "blend_queued_reserve_snapshots_current"} {
+				var current int
+				if err := store.Pool().QueryRow(ctx, "SELECT count(*) FROM "+view).Scan(&current); err != nil {
+					t.Fatalf("query %s: %v", view, err)
+				}
+				if current != 1 {
+					t.Errorf("%s rows=%d, want corrected live entity", view, current)
+				}
+			}
+		})
+	}
+}
+
+// A corrected reprojection may emit no lifecycle transition at all for a
+// ledger that previously held a stale row. The row-wise corrective mode's
+// ledger-scoped orphan sweep must remove that stale row; constructive replay
+// deliberately does not infer removals from absence.
+func TestTemporaryStateCorrectedReplayWithNoTransitionSweepsStaleRow(t *testing.T) {
+	pool := newTestPool(t)
+	store, err := NewWriter(WriterConfig{Pool: pool, Mode: WriteReprojectWithSweep})
+	if err != nil {
+		t.Fatalf("new writer: %v", err)
+	}
+	ctx := context.Background()
+
+	persistTemporary(t, store, ctx, 0,
+		tempWrite(101,
+			[]bindings.AuctionLifecycle{auctionLifecycleRow("blend", "CPOOL", "GUSER", 101, 1, "500")},
+			[]bindings.QueuedReserveLifecycle{queuedLifecycleRow("blend", "CPOOL", "CASSET", 101, map[string]string{"c_factor": "1"})}),
+		tempWrite(102,
+			[]bindings.AuctionLifecycle{auctionRemovalRow("blend", "CPOOL", "GUSER", 102)},
+			[]bindings.QueuedReserveLifecycle{queuedRemovalRow("blend", "CPOOL", "CASSET", 102)}),
+	)
+
+	// Correct ledger 102: no temporary entry changed, so no transition exists.
+	persistTemporary(t, store, ctx, 0, tempWrite(102, nil, nil))
+
+	for _, table := range []string{"blend_auction_snapshots", "blend_queued_reserve_snapshots"} {
+		var rows, ledger102 int
+		if err := store.Pool().QueryRow(ctx,
+			"SELECT count(*), count(*) FILTER (WHERE ledger = 102) FROM "+table).
+			Scan(&rows, &ledger102); err != nil {
+			t.Fatalf("query %s: %v", table, err)
+		}
+		if rows != 1 || ledger102 != 0 {
+			t.Errorf("%s rows=%d ledger102=%d, want baseline only after empty corrected replay", table, rows, ledger102)
+		}
+	}
+	for _, view := range []string{"blend_auction_snapshots_current", "blend_queued_reserve_snapshots_current"} {
+		var current int
+		if err := store.Pool().QueryRow(ctx, "SELECT count(*) FROM "+view).Scan(&current); err != nil {
+			t.Fatalf("query %s: %v", view, err)
+		}
+		if current != 1 {
+			t.Errorf("%s rows=%d, want corrected live entity", view, current)
+		}
+	}
+}
+
 // TestTemporaryStateMigrationReplayTwice pins the migration's idempotency
 // under the glob+sort+Exec runner: applying 019 twice succeeds and leaves
 // both tables, both current views, and the latest-then-active semantics

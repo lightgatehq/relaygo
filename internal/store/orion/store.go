@@ -427,10 +427,10 @@ type entitySweep struct {
 	keys         func(w AdapterLedgerWrite) []string
 }
 
-// snapshotSweeps is the set of per-ledger snapshot tables swept on a reprojection:
-// positions, reserves, and (since this sprint) per-account summaries. Each entry's
-// identityCols must match its keyFn column order/separator exactly so the SQL-side
-// row key and the Go-side produced key compare byte-for-byte.
+// snapshotSweeps is the set of per-ledger snapshot tables swept on a corrective
+// reprojection. Constructive replay never calls this sweep. Each entry's
+// identityCols must match its keyFn column order/separator exactly so the
+// SQL-side row key and the Go-side produced key compare byte-for-byte.
 var snapshotSweeps = []entitySweep{
 	{
 		table:        "blend_position_snapshots",
@@ -472,6 +472,28 @@ var snapshotSweeps = []entitySweep{
 			out := make([]string, 0, len(w.Output.UserEmissions))
 			for _, u := range w.Output.UserEmissions {
 				out = append(out, userEmissionSnapshotKey(w.Protocol, u))
+			}
+			return out
+		},
+	},
+	{
+		table:        "blend_auction_snapshots",
+		identityCols: "protocol, contract, user_address, auction_type",
+		keys: func(w AdapterLedgerWrite) []string {
+			out := make([]string, 0, len(w.Output.AuctionLifecycle))
+			for _, a := range w.Output.AuctionLifecycle {
+				out = append(out, auctionSnapshotKey(w.Protocol, a))
+			}
+			return out
+		},
+	},
+	{
+		table:        "blend_queued_reserve_snapshots",
+		identityCols: "protocol, contract, asset_id",
+		keys: func(w AdapterLedgerWrite) []string {
+			out := make([]string, 0, len(w.Output.QueuedReserveLifecycle))
+			for _, q := range w.Output.QueuedReserveLifecycle {
+				out = append(out, queuedReserveSnapshotKey(w.Protocol, q))
 			}
 			return out
 		},
@@ -553,6 +575,14 @@ func reserveEmissionSnapshotKey(protocol string, e bindings.ReserveEmission) str
 
 func userEmissionSnapshotKey(protocol string, u bindings.UserEmission) string {
 	return strings.Join([]string{u.Address, protocol, u.ContractID, strconv.Itoa(int(u.ReserveTokenID))}, "\x1f")
+}
+
+func auctionSnapshotKey(protocol string, a bindings.AuctionLifecycle) string {
+	return strings.Join([]string{protocol, a.ContractID, a.UserAddress, a.AuctionType}, "\x1f")
+}
+
+func queuedReserveSnapshotKey(protocol string, q bindings.QueuedReserveLifecycle) string {
+	return strings.Join([]string{protocol, q.ContractID, q.AssetID}, "\x1f")
 }
 
 func positionSummarySnapshotKey(protocol string, s bindings.PositionSummary) string {
@@ -1153,6 +1183,17 @@ func insertAuctionSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time
 			lot = auctionAmountsJSON(a.Lot)
 			bid = auctionAmountsJSON(a.Bid)
 		}
+		// A replay may correct a previously persisted transition at this exact
+		// ledger. Remove it before comparing against the latest earlier row:
+		// when the correction equals that baseline, change-only persistence
+		// must leave no row at this ledger rather than preserve stale state.
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM blend_auction_snapshots
+			WHERE protocol = $1 AND contract = $2 AND user_address = $3
+			  AND auction_type = $4 AND ledger = $5
+		`, protocol, a.ContractID, a.UserAddress, a.AuctionType, a.LedgerSeq); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `
 			INSERT INTO blend_auction_snapshots (
 				observed_at, protocol, contract, user_address, auction_type,
@@ -1212,6 +1253,16 @@ func insertQueuedReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt tim
 				unlockTime = &t
 			}
 			newConfig = mapJSON(q.NewConfig)
+		}
+		// See insertAuctionSnapshots: corrected same-ledger replays replace
+		// stale transitions, including the case where the corrected value is
+		// identical to the preceding row and therefore should be compacted.
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM blend_queued_reserve_snapshots
+			WHERE protocol = $1 AND contract = $2 AND asset_id = $3
+			  AND ledger = $4
+		`, protocol, q.ContractID, q.AssetID, q.LedgerSeq); err != nil {
+			return err
 		}
 		_, err := tx.Exec(ctx, `
 			INSERT INTO blend_queued_reserve_snapshots (

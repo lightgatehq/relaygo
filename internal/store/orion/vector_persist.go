@@ -228,6 +228,10 @@ func quarantineRow(q bindings.QuarantineEvent) []any {
 // stageAndInsert copies rows into a TEMP staging table (created ON COMMIT DROP
 // inside the batch transaction) and runs the table's single set-based insert.
 func stageAndInsert(ctx context.Context, tx pgx.Tx, stage string, ddl string, cols []string, rows [][]any, insertSQL string) error {
+	return stageAndInsertWithCleanup(ctx, tx, stage, ddl, cols, rows, "", insertSQL)
+}
+
+func stageAndInsertWithCleanup(ctx context.Context, tx pgx.Tx, stage string, ddl string, cols []string, rows [][]any, cleanupSQL, insertSQL string) error {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -236,6 +240,11 @@ func stageAndInsert(ctx context.Context, tx pgx.Tx, stage string, ddl string, co
 	}
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{stage}, cols, pgx.CopyFromRows(rows)); err != nil {
 		return fmt.Errorf("copy %s: %w", stage, err)
+	}
+	if cleanupSQL != "" {
+		if _, err := tx.Exec(ctx, cleanupSQL); err != nil {
+			return fmt.Errorf("clean %s conflicts: %w", stage, err)
+		}
 	}
 	if _, err := tx.Exec(ctx, insertSQL); err != nil {
 		return fmt.Errorf("flush %s: %w", stage, err)
@@ -601,13 +610,18 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows, changeOnly
 	// none, and a restore after a removal IS a change (the active flag is part
 	// of the comparison) and lands a new active row. Inactive rows carry NULL
 	// payloads and are preserved as rows.
-	if err := stageAndInsert(ctx, tx, "_stage_auctions", `
+	if err := stageAndInsertWithCleanup(ctx, tx, "_stage_auctions", `
 		CREATE TEMP TABLE _stage_auctions (
 			observed_at TIMESTAMPTZ, protocol TEXT, contract TEXT, user_address TEXT, auction_type TEXT,
 			active BOOLEAN, block BIGINT, lot TEXT, bid TEXT, metadata TEXT, ledger BIGINT, ord BIGINT
 		) ON COMMIT DROP`,
 		[]string{"observed_at", "protocol", "contract", "user_address", "auction_type", "active", "block", "lot", "bid", "metadata", "ledger", "ord"},
-		withOrd(v.auctions), withChangeOnlyFloor(`
+		withOrd(v.auctions), `
+		DELETE FROM blend_auction_snapshots t
+		USING _stage_auctions s
+		WHERE t.protocol = s.protocol AND t.contract = s.contract
+		  AND t.user_address = s.user_address AND t.auction_type = s.auction_type
+		  AND t.ledger = s.ledger`, withChangeOnlyFloor(`
 		WITH deduped AS (
 			SELECT DISTINCT ON (protocol, contract, user_address, auction_type, ledger) *
 			FROM _stage_auctions
@@ -659,14 +673,18 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows, changeOnly
 	// blend_queued_reserve_snapshots: same lifecycle contract as auctions over
 	// (active, unlock_time_raw, unlock_time, new_config). The queued config
 	// carries only fields present on-chain; inactive payloads are NULL.
-	if err := stageAndInsert(ctx, tx, "_stage_queued_reserves", `
+	if err := stageAndInsertWithCleanup(ctx, tx, "_stage_queued_reserves", `
 		CREATE TEMP TABLE _stage_queued_reserves (
 			observed_at TIMESTAMPTZ, protocol TEXT, contract TEXT, asset_id TEXT,
 			active BOOLEAN, unlock_time_raw TEXT, unlock_time TIMESTAMPTZ, new_config TEXT,
 			metadata TEXT, ledger BIGINT, ord BIGINT
 		) ON COMMIT DROP`,
 		[]string{"observed_at", "protocol", "contract", "asset_id", "active", "unlock_time_raw", "unlock_time", "new_config", "metadata", "ledger", "ord"},
-		withOrd(v.queuedReserves), withChangeOnlyFloor(`
+		withOrd(v.queuedReserves), `
+		DELETE FROM blend_queued_reserve_snapshots t
+		USING _stage_queued_reserves s
+		WHERE t.protocol = s.protocol AND t.contract = s.contract
+		  AND t.asset_id = s.asset_id AND t.ledger = s.ledger`, withChangeOnlyFloor(`
 		WITH deduped AS (
 			SELECT DISTINCT ON (protocol, contract, asset_id, ledger) *
 			FROM _stage_queued_reserves

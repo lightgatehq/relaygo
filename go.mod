@@ -14,6 +14,8 @@ require (
 
 require github.com/nats-io/nats.go v1.52.0
 
+require github.com/kylelemons/godebug v1.1.0 // indirect
+
 require (
 	cloud.google.com/go v0.114.0 // indirect
 	cloud.google.com/go/auth v0.5.1 // indirect
@@ -47,7 +49,7 @@ require (
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/creachadair/jrpc2 v1.2.0 // indirect
 	github.com/creachadair/mds v0.13.4 // indirect
-	github.com/daccred/lidapters v0.11.1-0.20260802102428-1825bce218fd
+	github.com/daccred/lidapters v0.12.2-0.20260802104424-ab29993db65b
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
 	github.com/djherbis/fscache v0.10.1 // indirect
 	github.com/felixge/httpsnoop v1.0.4 // indirect
