@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/daccred/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 	"github.com/jackc/pgx/v5"
 )
 

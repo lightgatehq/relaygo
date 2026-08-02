@@ -1,7 +1,7 @@
 package relay
 
 import (
-	"github.com/daccred/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
 

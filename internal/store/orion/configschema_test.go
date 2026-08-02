@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/daccred/lidapters/aquarius"
-	"github.com/daccred/lidapters/bindings"
-	"github.com/daccred/lidapters/blend"
+	"github.com/orion/lightgate-relay/internal/lidapters/aquarius"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/blend"
 )
 
 // blendSchemas returns the blend adapter's declared config schema — the single

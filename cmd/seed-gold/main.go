@@ -28,8 +28,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/daccred/lidapters/bindings"
-	"github.com/daccred/lidapters/blend"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/blend"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	relaystate "github.com/orion/lightgate-relay/internal/relay/state"
