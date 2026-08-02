@@ -6,7 +6,7 @@ import (
 	"io"
 	"time"
 
-	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/daccred/lidapters/bindings"
 	stellar_ingest "github.com/stellar/go-stellar-sdk/ingest"
 	"github.com/stellar/go-stellar-sdk/xdr"
 )

@@ -8,8 +8,8 @@ import (
 	"sort"
 	"time"
 
-	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
-	"github.com/orion/lightgate-relay/internal/lidapters/blend"
+	"github.com/daccred/lidapters/bindings"
+	"github.com/daccred/lidapters/blend"
 	"github.com/stellar/go-stellar-sdk/strkey"
 	"github.com/stellar/go-stellar-sdk/xdr"
 

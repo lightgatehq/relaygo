@@ -17,8 +17,8 @@ import (
 	"fmt"
 	"strconv"
 
-	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
-	"github.com/orion/lightgate-relay/internal/lidapters/blend/contracts"
+	"github.com/daccred/lidapters/bindings"
+	"github.com/daccred/lidapters/blend/contracts"
 	"github.com/jackc/pgx/v5"
 )
 

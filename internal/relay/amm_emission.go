@@ -1,13 +1,11 @@
 package relay
 
 import (
-	"fmt"
-	"sort"
 	"strings"
 	"time"
 
-	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
-	"github.com/orion/lightgate-relay/internal/lidapters/blend/contracts"
+	"github.com/daccred/lidapters/bindings"
+	"github.com/daccred/lidapters/blend/contracts"
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
 
@@ -121,36 +119,10 @@ func shapeAMMEmission(
 	for _, p := range next.AMMPools {
 		nextPools[p.ContractID] = p
 	}
-
-	// Dirty scoping (#66): an adapter reporting its per-fold touched position
-	// identities (bindings.AMMDirtyPositionsProvider) lets every prior/next
-	// diff below run over ONLY those identities, via binary search on the
-	// key-sorted AMMPositions slices (DecodeState sorts by positionKey on
-	// exit, and the checkpoint JSON round-trip preserves that order) — the
-	// quiet-ledger cost drops from O(all accumulated positions) to
-	// O(this ledger's changes). Without the capability the original full
-	// scans run unchanged; that path doubles as the reference the dirty
-	// equivalence test pins against.
-	dirtyProvider, dirtyScoped := reg.Adapter.(bindings.AMMDirtyPositionsProvider)
-	var priorPositions map[ammPositionKey]bindings.AMMPositionState
-	var priorAt func(k ammPositionKey) (bindings.AMMPositionState, bool)
-	if dirtyScoped {
-		priorAt = func(k ammPositionKey) (bindings.AMMPositionState, bool) {
-			if prior == nil {
-				return bindings.AMMPositionState{}, false
-			}
-			return findAMMPosition(prior.AMMPositions, k)
-		}
-	} else {
-		priorPositions = map[ammPositionKey]bindings.AMMPositionState{}
-		if prior != nil {
-			for _, p := range prior.AMMPositions {
-				priorPositions[ammPositionKey{p.Address, p.PoolContractID, p.TickLower, p.TickUpper}] = p
-			}
-		}
-		priorAt = func(k ammPositionKey) (bindings.AMMPositionState, bool) {
-			p, ok := priorPositions[k]
-			return p, ok
+	priorPositions := map[ammPositionKey]bindings.AMMPositionState{}
+	if prior != nil {
+		for _, p := range prior.AMMPositions {
+			priorPositions[ammPositionKey{p.Address, p.PoolContractID, p.TickLower, p.TickUpper}] = p
 		}
 	}
 
@@ -269,9 +241,9 @@ func shapeAMMEmission(
 		return a.PendingRewardRaw != b.PendingRewardRaw ||
 			a.RewardPoolAccumulatedRaw != b.RewardPoolAccumulatedRaw
 	}
-	deltaStep := func(p bindings.AMMPositionState) {
+	for _, p := range next.AMMPositions {
 		k := ammPositionKey{p.Address, p.PoolContractID, p.TickLower, p.TickUpper}
-		before, existed := priorAt(k)
+		before, existed := priorPositions[k]
 		if !existed || positionDirtyFields(before, p) {
 			dirtyPositions[k] = struct{}{}
 		}
@@ -283,29 +255,6 @@ func shapeAMMEmission(
 		// tombstone — stop re-emitting it at window end.
 		if p.TickLower == 0 && p.TickUpper == 0 && p.SharesRaw != "" && p.SharesRaw != "0" {
 			delete(book.zeroLP, ammPositionKey{p.Address, p.PoolContractID, 0, 0})
-		}
-	}
-	if dirtyScoped {
-		// Visit only the fold's touched identities, in the exact order the
-		// full scan visits them (ascending positionKey), so markReward's
-		// append order — and with it the emitted reward row order — is
-		// byte-identical to the reference path. An untouched position cannot
-		// pass either delta test (before == p field for field), so scoping
-		// the visit to the touched superset changes nothing but cost. A
-		// touched key absent from next (an instance-level pool teardown)
-		// contributes no delta — its removal signals came from the raw
-		// change pass above. The zeroLP delete only fires for visited keys;
-		// a stale zeroLP entry whose holding is live again is filtered at
-		// window end by its kept components (shapeAMMWindowEnd), so the
-		// emitted rows stay identical there too.
-		for _, k := range dedupedSortedDirtyKeys(dirtyProvider.LastDirtyAMMPositions()) {
-			if p, ok := findAMMPosition(next.AMMPositions, k); ok {
-				deltaStep(p)
-			}
-		}
-	} else {
-		for _, p := range next.AMMPositions {
-			deltaStep(p)
 		}
 	}
 
@@ -358,24 +307,13 @@ func shapeAMMEmission(
 	// Reward rows come from state, not from the transform output: the
 	// transform projects the ACCRUED pending reward, while the gold row is
 	// the checkpointed to_claim the chain wrote.
-	var nextByPair map[rewardWrite][]bindings.AMMPositionState
-	if !dirtyScoped {
-		nextByPair = map[rewardWrite][]bindings.AMMPositionState{}
-		for _, p := range next.AMMPositions {
-			pair := rewardWrite{p.Address, p.PoolContractID}
-			nextByPair[pair] = append(nextByPair[pair], p)
-		}
+	nextByPair := map[rewardWrite][]bindings.AMMPositionState{}
+	for _, p := range next.AMMPositions {
+		pair := rewardWrite{p.Address, p.PoolContractID}
+		nextByPair[pair] = append(nextByPair[pair], p)
 	}
 	for _, w := range rewardWrites {
-		var candidates []bindings.AMMPositionState
-		if dirtyScoped {
-			// The key-sorted slice keeps one (pool, address) pair's positions
-			// contiguous; the range scan yields them in the same order the
-			// full nextByPair build would.
-			candidates = ammPairPositions(next.AMMPositions, w.address, w.pool)
-		} else {
-			candidates = nextByPair[w]
-		}
+		candidates := nextByPair[w]
 		var chosen *bindings.AMMPositionState
 		for i := range candidates {
 			c := candidates[i]
@@ -383,7 +321,7 @@ func shapeAMMEmission(
 				continue
 			}
 			k := ammPositionKey{c.Address, c.PoolContractID, c.TickLower, c.TickUpper}
-			before, existed := priorAt(k)
+			before, existed := priorPositions[k]
 			if !existed || rewardCheckpointChanged(before, c) {
 				chosen = &candidates[i]
 				break
@@ -469,78 +407,6 @@ func shapeAMMWindowEnd(reg *AdapterRegistration) (*ammEmission, int64, time.Time
 			synthesizeZeroComponents(k, "lp_principal", pools, reg.ProtocolID, book.lastActiveLedger, book.lastActiveClose)...)
 	}
 	return out, book.lastActiveLedger, book.lastActiveClose, nil
-}
-
-// ammSortKey renders a position identity in the exact form the adapters'
-// positionKey functions sort AMMPositions by on DecodeState exit —
-// "pool|address|lo|hi" with %d-formatted ticks. Binary searches over those
-// slices MUST compare with this same string form: tick ordering under it is
-// lexicographic ("10" sorts before "2"), not numeric, and matching the
-// producer's comparator is what makes the searches sound. Soroswap sorts by
-// "pool|address" without the tick suffix, which orders identically because
-// contract IDs and addresses are fixed-width strkeys (no prefix collisions)
-// and every soroswap position carries (0, 0) bounds.
-func ammSortKey(pool, address string, lo, hi int32) string {
-	return fmt.Sprintf("%s|%s|%d|%d", pool, address, lo, hi)
-}
-
-// findAMMPosition binary-searches a positionKey-sorted AMMPositions slice for
-// one identity. O(log n) per lookup, allocation-light — the dirty-scoped
-// replacement for building a full map over the slice every ledger.
-func findAMMPosition(list []bindings.AMMPositionState, k ammPositionKey) (bindings.AMMPositionState, bool) {
-	target := ammSortKey(k.pool, k.address, k.lo, k.hi)
-	i := sort.Search(len(list), func(i int) bool {
-		p := list[i]
-		return ammSortKey(p.PoolContractID, p.Address, p.TickLower, p.TickUpper) >= target
-	})
-	if i < len(list) {
-		p := list[i]
-		if p.PoolContractID == k.pool && p.Address == k.address && p.TickLower == k.lo && p.TickUpper == k.hi {
-			return p, true
-		}
-	}
-	return bindings.AMMPositionState{}, false
-}
-
-// ammPairPositions returns the contiguous run of positions one (address,
-// pool) pair holds in a positionKey-sorted slice — every tick range of a
-// concentrated owner, or the single classic holding. O(log n + hits).
-func ammPairPositions(list []bindings.AMMPositionState, address, pool string) []bindings.AMMPositionState {
-	prefix := pool + "|" + address + "|"
-	start := sort.Search(len(list), func(i int) bool {
-		p := list[i]
-		return ammSortKey(p.PoolContractID, p.Address, p.TickLower, p.TickUpper) >= prefix
-	})
-	end := start
-	for end < len(list) && list[end].PoolContractID == pool && list[end].Address == address {
-		end++
-	}
-	return list[start:end]
-}
-
-// dedupedSortedDirtyKeys collapses an adapter's per-fold dirty set (which may
-// carry duplicates — one identity touched by several writes in one ledger)
-// into unique ammPositionKeys ordered ascending by the slices' sort key, the
-// order the reference full scan visits positions in.
-func dedupedSortedDirtyKeys(dirty []bindings.DirtyAMMPosition) []ammPositionKey {
-	if len(dirty) == 0 {
-		return nil
-	}
-	seen := make(map[ammPositionKey]struct{}, len(dirty))
-	keys := make([]ammPositionKey, 0, len(dirty))
-	for _, d := range dirty {
-		k := ammPositionKey{d.Address, d.PoolContractID, d.TickLower, d.TickUpper}
-		if _, dup := seen[k]; dup {
-			continue
-		}
-		seen[k] = struct{}{}
-		keys = append(keys, k)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		return ammSortKey(keys[i].pool, keys[i].address, keys[i].lo, keys[i].hi) <
-			ammSortKey(keys[j].pool, keys[j].address, keys[j].lo, keys[j].hi)
-	})
-	return keys
 }
 
 // componentKey maps a decomposed component back to its position identity.

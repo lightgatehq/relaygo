@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
-	"github.com/orion/lightgate-relay/internal/lidapters/blend"
-	"github.com/orion/lightgate-relay/internal/lidapters/blend/contracts"
+	"github.com/daccred/lidapters/bindings"
+	"github.com/daccred/lidapters/blend"
+	"github.com/daccred/lidapters/blend/contracts"
 	"github.com/orion/lightgate-relay/internal/store/orion"
 )
 

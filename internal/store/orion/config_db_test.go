@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
-	"github.com/orion/lightgate-relay/internal/lidapters/blend"
+	"github.com/daccred/lidapters/bindings"
+	"github.com/daccred/lidapters/blend"
 )
 
 func truncateConfig(t *testing.T, s *Store) {

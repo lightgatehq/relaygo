@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/daccred/lidapters/bindings"
 
 	"github.com/orion/lightgate-relay/internal/store/orion"
 )
