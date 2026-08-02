@@ -710,7 +710,10 @@ func upsertAssets(ctx context.Context, tx pgx.Tx, protocol string, reserves []bi
 		reserveOracleContract(protocol, reserveMetadata, r.OracleContract)
 		symbol := firstNonEmpty(r.Metadata["asset_symbol"], r.AssetID)
 		name := firstNonEmpty(r.Metadata["asset_name"], symbol)
-		priceSource := firstNonEmpty(r.Metadata["price_source"], "pool_oracle")
+		// Provenance is producer-owned (V1-05 D-02): the writer cannot infer
+		// how an adapter obtained a price, so an omitted price_source stays
+		// empty here and persists as NULL — never defaulted to pool_oracle.
+		priceSource := r.Metadata["price_source"]
 		assetTags := parseTags(r.Metadata["asset_tags"])
 
 		_, err := tx.Exec(ctx, `
@@ -719,7 +722,10 @@ func upsertAssets(ctx context.Context, tx pgx.Tx, protocol string, reserves []bi
 				price_usd, price_source, price_updated_at, price_ledger, metadata
 			) VALUES (
 				$1, $2, $3, $4, 'soroban', NULL, $5,
-				NULLIF($6,'')::numeric, CASE WHEN NULLIF($6,'') IS NULL THEN NULL ELSE $7::price_source END,
+				NULLIF($6,'')::numeric,
+				-- Cast conditional on both values: a non-null price with empty
+				-- provenance must persist NULL provenance, not fail the write.
+				CASE WHEN NULLIF($6,'') IS NULL OR NULLIF($7,'') IS NULL THEN NULL ELSE $7::price_source END,
 				now(), $8, $9
 			)
 			ON CONFLICT (contract_id) DO UPDATE SET
@@ -752,6 +758,11 @@ func upsertAssets(ctx context.Context, tx pgx.Tx, protocol string, reserves []bi
 				-- (the fold rewrites reserves each ledger they appear in) would
 				-- make it a fold-activity timestamp and poison any staleness
 				-- signal built on it, so only advance when the price changes.
+				-- Oracle staleness (V1-05 D-03) derives from
+				-- metadata.oracle_timestamp — the source observation time —
+				-- never from this column: an unchanged but freshly confirmed
+				-- oracle round updates the metadata timestamp while leaving
+				-- price_updated_at untouched.
 				price_updated_at = CASE
 					WHEN EXCLUDED.price_usd IS DISTINCT FROM assets.price_usd
 					THEN EXCLUDED.price_updated_at
