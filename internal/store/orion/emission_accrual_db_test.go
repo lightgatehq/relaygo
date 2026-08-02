@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/daccred/lidapters/bindings"
 )
 
 // i128Max is the largest value the on-chain i128 accrual fields can carry —

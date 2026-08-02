@@ -40,7 +40,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/daccred/lidapters/bindings"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/orion/lightgate-relay/internal/relay"

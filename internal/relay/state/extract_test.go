@@ -8,7 +8,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/daccred/lidapters/bindings"
 	"github.com/stellar/go-stellar-sdk/network"
 	"github.com/stellar/go-stellar-sdk/xdr"
 )

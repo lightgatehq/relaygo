@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/orion/lightgate-relay/internal/lidapters/blend/contracts"
+	"github.com/daccred/lidapters/blend/contracts"
 )
 
 // TestLoadActivePositionsReturnsOnlyMatchingActiveKeys pins LoadActivePositions'

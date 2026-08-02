@@ -14,8 +14,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
-	"github.com/orion/lightgate-relay/internal/lidapters/blend/contracts"
+	"github.com/daccred/lidapters/bindings"
+	"github.com/daccred/lidapters/blend/contracts"
 	"github.com/orion/lightgate-relay/internal/store/orion"
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
