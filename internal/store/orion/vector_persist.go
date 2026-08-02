@@ -124,7 +124,7 @@ func (v *vectorRows) collectLedger(lp LedgerPersist) {
 			v.reserves = append(v.reserves, []any{
 				closeTime, protocol, r.ContractID, r.AssetID, r.TotalSupplied, r.TotalBorrowed,
 				r.Utilization, r.SupplyAPY, r.BorrowAPY, r.SupplyCap, r.BorrowCap,
-				r.CFactor, r.LFactor, r.Metadata["b_rate"], r.Metadata["d_rate"], r.OracleContract,
+				r.CFactor, r.LFactor, r.Metadata["b_rate"], r.Metadata["d_rate"], r.Metadata["accrual_last_time"], r.OracleContract,
 				mapJSON(reserveConfig), mapJSONAny(meta), r.LedgerSeq,
 			})
 		}
@@ -397,9 +397,9 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows, changeOnly
 			observed_at TIMESTAMPTZ, protocol TEXT, contract TEXT, asset_id TEXT,
 			total_supplied TEXT, total_borrowed TEXT, utilization TEXT, supply_apy TEXT, borrow_apy TEXT,
 			supply_cap TEXT, borrow_cap TEXT, c_factor TEXT, l_factor TEXT, b_rate TEXT, d_rate TEXT,
-			oracle_contract TEXT, reserve_config TEXT, metadata TEXT, ledger BIGINT, ord BIGINT
+			accrual_last_time TEXT, oracle_contract TEXT, reserve_config TEXT, metadata TEXT, ledger BIGINT, ord BIGINT
 		) ON COMMIT DROP`,
-		[]string{"observed_at", "protocol", "contract", "asset_id", "total_supplied", "total_borrowed", "utilization", "supply_apy", "borrow_apy", "supply_cap", "borrow_cap", "c_factor", "l_factor", "b_rate", "d_rate", "oracle_contract", "reserve_config", "metadata", "ledger", "ord"},
+		[]string{"observed_at", "protocol", "contract", "asset_id", "total_supplied", "total_borrowed", "utilization", "supply_apy", "borrow_apy", "supply_cap", "borrow_cap", "c_factor", "l_factor", "b_rate", "d_rate", "accrual_last_time", "oracle_contract", "reserve_config", "metadata", "ledger", "ord"},
 		withOrd(v.reserves), withChangeOnlyFloor(`
 		WITH deduped AS (
 			SELECT DISTINCT ON (protocol, contract, asset_id, ledger) *
@@ -418,6 +418,7 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows, changeOnly
 			       NULLIF(s.l_factor,'')::numeric AS l_factor,
 			       NULLIF(s.b_rate,'')::numeric AS b_rate,
 			       NULLIF(s.d_rate,'')::numeric AS d_rate,
+			       NULLIF(s.accrual_last_time,'')::bigint AS accrual_last_time,
 			       NULLIF(s.oracle_contract,'') AS oracle_contract,
 			       s.reserve_config::jsonb AS reserve_config,
 			       ROW_NUMBER() OVER w AS rn,
@@ -432,6 +433,7 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows, changeOnly
 			       LAG(NULLIF(s.l_factor,'')::numeric) OVER w AS l_lf,
 			       LAG(NULLIF(s.b_rate,'')::numeric) OVER w AS l_br,
 			       LAG(NULLIF(s.d_rate,'')::numeric) OVER w AS l_dr,
+			       LAG(NULLIF(s.accrual_last_time,'')::bigint) OVER w AS l_alt,
 			       LAG(NULLIF(s.oracle_contract,'')) OVER w AS l_oc,
 			       LAG(s.reserve_config::jsonb) OVER w AS l_rc
 			FROM deduped s
@@ -440,15 +442,15 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows, changeOnly
 		INSERT INTO blend_reserve_snapshots (
 			observed_at, protocol, contract, asset_id, total_supplied, total_borrowed,
 			utilization, supply_apy, borrow_apy, supply_cap, borrow_cap,
-			c_factor, l_factor, b_rate, d_rate, oracle_contract, reserve_config, metadata, ledger
+			c_factor, l_factor, b_rate, d_rate, accrual_last_time, oracle_contract, reserve_config, metadata, ledger
 		)
 		SELECT c.observed_at, c.protocol, c.contract, c.asset_id, c.total_supplied, c.total_borrowed,
 		       c.utilization, c.supply_apy, c.borrow_apy, c.supply_cap, c.borrow_cap,
-		       c.c_factor, c.l_factor, c.b_rate, c.d_rate, c.oracle_contract, c.reserve_config, c.metadata::jsonb, c.ledger
+		       c.c_factor, c.l_factor, c.b_rate, c.d_rate, c.accrual_last_time, c.oracle_contract, c.reserve_config, c.metadata::jsonb, c.ledger
 		FROM staged c
 		LEFT JOIN LATERAL (
 			SELECT t.total_supplied, t.total_borrowed, t.utilization, t.supply_apy, t.borrow_apy,
-			       t.supply_cap, t.borrow_cap, t.c_factor, t.l_factor, t.b_rate, t.d_rate,
+			       t.supply_cap, t.borrow_cap, t.c_factor, t.l_factor, t.b_rate, t.d_rate, t.accrual_last_time,
 			       t.oracle_contract, t.reserve_config, TRUE AS found
 			FROM blend_reserve_snapshots t
 			WHERE t.protocol = c.protocol AND t.contract = c.contract AND t.asset_id = c.asset_id
@@ -468,6 +470,7 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows, changeOnly
 			AND (CASE WHEN c.rn = 1 THEN prev.l_factor ELSE c.l_lf END) IS NOT DISTINCT FROM c.l_factor
 			AND (CASE WHEN c.rn = 1 THEN prev.b_rate ELSE c.l_br END) IS NOT DISTINCT FROM c.b_rate
 			AND (CASE WHEN c.rn = 1 THEN prev.d_rate ELSE c.l_dr END) IS NOT DISTINCT FROM c.d_rate
+			AND (CASE WHEN c.rn = 1 THEN prev.accrual_last_time ELSE c.l_alt END) IS NOT DISTINCT FROM c.accrual_last_time
 			AND (CASE WHEN c.rn = 1 THEN prev.oracle_contract ELSE c.l_oc END) IS NOT DISTINCT FROM c.oracle_contract
 			AND (CASE WHEN c.rn = 1 THEN prev.reserve_config ELSE c.l_rc END) IS NOT DISTINCT FROM c.reserve_config)
 		ON CONFLICT (protocol, contract, asset_id, ledger) DO UPDATE SET
@@ -483,6 +486,7 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows, changeOnly
 			l_factor = EXCLUDED.l_factor,
 			b_rate = EXCLUDED.b_rate,
 			d_rate = EXCLUDED.d_rate,
+			accrual_last_time = EXCLUDED.accrual_last_time,
 			oracle_contract = EXCLUDED.oracle_contract,
 			reserve_config = EXCLUDED.reserve_config,
 			metadata = EXCLUDED.metadata`, changeOnlyFloor)); err != nil {

@@ -101,7 +101,10 @@ func vectorFixtureBatches() ([][]LedgerPersist, int64) {
 				Reserves: []bindings.Reserve{{
 					Protocol: "blend", ContractID: "CPOOL", AssetID: "CASSET",
 					TotalSupplied: resSupplied, TotalBorrowed: "5", Utilization: "", SupplyAPY: "0.01",
-					LedgerSeq: l, Metadata: map[string]string{"b_rate": "1.01", "d_rate": "1.02", "asset_decimals": "7"},
+					// accrual_last_time tracks resSupplied so the accrual-checkpoint
+					// column moves exactly when the reserve's economic state does —
+					// both writers' comparison sets are exercised on it (V1-09 020).
+					LedgerSeq: l, Metadata: map[string]string{"b_rate": "1.01", "d_rate": "1.02", "accrual_last_time": resSupplied, "asset_decimals": "7"},
 				}},
 				ReserveEmissions: []bindings.ReserveEmission{{
 					Protocol: "blend", ContractID: "CPOOL", AssetID: "CASSET", Side: "supply",

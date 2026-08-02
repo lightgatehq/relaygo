@@ -197,6 +197,27 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 			}
 		}
 
+		// Register each configured Comet (BToken) LP contract into the adapter's
+		// DISTINCT Comet set, before the projector is built below. The fold can
+		// only learn a backstop's BToken address from the backstop instance's
+		// deploy write — far too late, since the projector filters contract_data
+		// through ownership before decode; a Comet learned mid-fold would fold
+		// from a partial history and silently mis-value every linked backstop.
+		// Static up-front registration for the same ordering reason as oracles.
+		// A duplicate ID across the pool/oracle/backstop sets and this set would
+		// route one contract's data onto two decode paths; reject it here, at
+		// startup, rather than mis-route at fold time.
+		for _, cometRef := range cfg.Blend.CometContracts {
+			id := strings.TrimSpace(cometRef.ID)
+			if id == "" {
+				continue
+			}
+			if adapter.OwnsContract(id) {
+				return nil, fmt.Errorf("comet contract %s is already registered as a pool, oracle, backstop, feed, or asset contract", id)
+			}
+			adapter.RegisterCometContracts(id)
+		}
+
 		// Build the relay-owned projector around the injected adapter. The
 		// projector is the pure state core; it replaces the cross-process
 		// blend-state DB round-trip reader entirely — state is now folded
