@@ -414,12 +414,10 @@ func TestMainnetGolden_ServiceReplay(t *testing.T) {
 		if err := restarted.seedPriorPositions(ctx, 63636720); err != nil {
 			t.Fatalf("seedPriorPositions: %v", err)
 		}
-		hydrated := false
-		for _, u := range restarted.Registry.All()[0].priorState.Users {
-			if u.Address == goldenExitWallet && u.PoolContractID == goldenFixedPool && u.AssetID == goldenUSDC {
-				hydrated = true
-			}
-		}
+		// Since #66 Tier 2 the seed fills the prior-keys cache, not
+		// priorState.Users: assert the exact 4-tuple landed there.
+		reg := restarted.Registry.All()[0]
+		_, hydrated := reg.priorKeysByPair[[2]string{goldenExitWallet, goldenFixedPool}][[4]string{goldenExitWallet, goldenFixedPool, goldenUSDC, string(contracts.PositionTypeCollateral)}]
 		if !hydrated {
 			t.Fatal("seedPriorPositions did not hydrate the pre-exit gold key")
 		}
