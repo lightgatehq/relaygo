@@ -202,15 +202,17 @@ func newGoldenTestPool(t *testing.T) *pgxpool.Pool {
 // goldenPrior seeds both pools' reserve LISTS (the shape the fold produced
 // long before the fixture window opens; assets and indices per the real
 // on-chain ResList entries). Every reserve VALUE asserted below comes from
-// folding the fixture XDR.
+// folding the fixture XDR. ReserveIndexKnown marks the seed as config-proven
+// (the reserves are simulated as folded from their real ResConfig entries) —
+// the index-validity rule (lidapters#33) resolves only known, unique indexes.
 func goldenPrior() *bindings.LedgerState {
 	fixed := make([]contracts.ReserveState, 0, 3)
 	for i, asset := range []string{goldenXLM, goldenUSDC, goldenEURC} {
-		fixed = append(fixed, contracts.ReserveState{AssetID: asset, ReserveIndex: int32(i)})
+		fixed = append(fixed, contracts.ReserveState{AssetID: asset, ReserveIndex: int32(i), ReserveIndexKnown: true})
 	}
 	ybx := make([]contracts.ReserveState, 0, len(goldenYBXReserves))
 	for i, asset := range goldenYBXReserves {
-		ybx = append(ybx, contracts.ReserveState{AssetID: asset, ReserveIndex: int32(i)})
+		ybx = append(ybx, contracts.ReserveState{AssetID: asset, ReserveIndex: int32(i), ReserveIndexKnown: true})
 	}
 	return &bindings.LedgerState{
 		Pools: []contracts.PoolState{

@@ -27,6 +27,12 @@ type RelayMetrics struct {
 	CDPPrepareRanges  prometheus.Counter
 	CDPFetchHistogram prometheus.Histogram
 	CDPStalledFetches prometheus.Counter
+	// PositionLegsUnmappedReserve counts the non-zero position legs the fold
+	// skipped because their reserve index was unmapped or ambiguous
+	// (lidapters DecodeDiagnostic). Labels are bounded — adapter_id and the
+	// reason code only; pool/address/index ride the structured WARN, never
+	// this metric.
+	PositionLegsUnmappedReserve *prometheus.CounterVec
 }
 
 func NewRelayMetrics(reg prometheus.Registerer) *RelayMetrics {
@@ -130,6 +136,10 @@ func NewRelayMetrics(reg prometheus.Registerer) *RelayMetrics {
 			Name: "lightgate_relay_cdp_stalled_fetches_total",
 			Help: "CDP GetLedger calls slower than the stall threshold (fold starved on the source)",
 		}),
+		PositionLegsUnmappedReserve: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "lightgate_relay_position_legs_unmapped_reserve_total",
+			Help: "Total position legs skipped by the fold because their reserve index was unmapped or ambiguous",
+		}, []string{"adapter_id", "reason"}),
 	}
 	reg.MustRegister(
 		m.LatestLedger,
@@ -155,6 +165,7 @@ func NewRelayMetrics(reg prometheus.Registerer) *RelayMetrics {
 		m.CDPPrepareRanges,
 		m.CDPFetchHistogram,
 		m.CDPStalledFetches,
+		m.PositionLegsUnmappedReserve,
 	)
 	return m
 }
