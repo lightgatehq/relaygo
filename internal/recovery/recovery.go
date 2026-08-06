@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/daccred/lidapters/bindings"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -48,13 +49,14 @@ type Activity struct {
 
 // Manifest is the immutable decoder output consumed by the operator tool.
 type Manifest struct {
-	Version      int        `json:"version"`
-	RunID        string     `json:"run_id"`
-	Source       string     `json:"source"`
-	CodeSHA      string     `json:"code_sha"`
-	FamilyPolicy []string   `json:"family_policy"`
-	Range        Range      `json:"range"`
-	Activities   []Activity `json:"activities"`
+	Version      int            `json:"version"`
+	RunID        string         `json:"run_id"`
+	Source       string         `json:"source"`
+	CodeSHA      string         `json:"code_sha"`
+	FamilyPolicy []string       `json:"family_policy"`
+	FamilyCounts map[string]int `json:"family_counts"`
+	Range        Range          `json:"range"`
+	Activities   []Activity     `json:"activities"`
 }
 
 // Identity is the canonical Timescale activity identity.
@@ -111,6 +113,10 @@ func (m *Manifest) Validate(cursorName string) error {
 		allowed[family] = struct{}{}
 	}
 	seen := make(map[string]struct{}, len(m.Activities))
+	counts := make(map[string]int, len(m.FamilyPolicy))
+	for family := range allowed {
+		counts[family] = 0
+	}
 	for i := range m.Activities {
 		a := &m.Activities[i]
 		a.Timestamp = a.Timestamp.UTC()
@@ -129,12 +135,110 @@ func (m *Manifest) Validate(cursorName string) error {
 			return fmt.Errorf("duplicate activity identity %s", key)
 		}
 		seen[key] = struct{}{}
+		counts[a.ActivityType]++
 	}
+	if len(m.FamilyCounts) > 0 {
+		for family, count := range counts {
+			if m.FamilyCounts[family] != count {
+				return fmt.Errorf("family_counts[%q]=%d, want %d", family, m.FamilyCounts[family], count)
+			}
+		}
+		for family, count := range m.FamilyCounts {
+			if counts[family] != count {
+				return fmt.Errorf("family_counts[%q]=%d has no matching candidates", family, count)
+			}
+		}
+	}
+	m.FamilyCounts = counts
 	sort.Slice(m.Activities, func(i, j int) bool {
 		return identityKey(m.Activities[i].Identity()) < identityKey(m.Activities[j].Identity())
 	})
 	sort.Strings(m.FamilyPolicy)
 	return nil
+}
+
+// Builder collects ordered fold output into one deterministic manifest.
+type Builder struct {
+	manifest Manifest
+	allowed  map[string]struct{}
+	seen     map[string]struct{}
+}
+
+// NewBuilder constructs a bounded manifest collector.
+func NewBuilder(runID, source, codeSHA string, ledgerRange Range, families []string) (*Builder, error) {
+	b := &Builder{
+		manifest: Manifest{
+			Version: manifestVersion, RunID: runID, Source: source, CodeSHA: codeSHA,
+			Range: ledgerRange, FamilyPolicy: append([]string(nil), families...),
+			FamilyCounts: map[string]int{},
+		},
+		allowed: map[string]struct{}{},
+		seen:    map[string]struct{}{},
+	}
+	for _, family := range families {
+		family = strings.TrimSpace(family)
+		if family == "" {
+			return nil, errors.New("manifest builder family policy contains an empty value")
+		}
+		b.allowed[family] = struct{}{}
+		b.manifest.FamilyCounts[family] = 0
+	}
+	if runID == "" || codeSHA == "" || ledgerRange.Start <= 0 || ledgerRange.End < ledgerRange.Start {
+		return nil, errors.New("manifest builder requires run_id, code_sha, and a positive exact range")
+	}
+	if source != "bronze" && source != "cdp" {
+		return nil, errors.New("manifest builder source must be bronze or cdp")
+	}
+	return b, nil
+}
+
+// AddBinding adds one canonical activity emitted by the existing transform.
+func (b *Builder) AddBinding(protocol string, activity bindings.Activity) error {
+	if _, ok := b.allowed[string(activity.ActivityType)]; !ok {
+		return fmt.Errorf("decoded activity family %q is outside family_policy", activity.ActivityType)
+	}
+	metadata := make(map[string]string, len(activity.Metadata)+1)
+	for key, value := range activity.Metadata {
+		metadata[key] = value
+	}
+	if activity.Direction != "" {
+		metadata["direction"] = activity.Direction
+	}
+	metadataJSON, err := json.Marshal(metadata)
+	if err != nil {
+		return fmt.Errorf("marshal activity metadata: %w", err)
+	}
+	candidate := Activity{
+		Address: activity.Address, Protocol: protocol, ActivityType: string(activity.ActivityType),
+		Contract: activity.ContractID, AssetID: activity.AssetID, AssetSymbol: activity.AssetSymbol,
+		Amount: activity.AmountRaw, USDValue: activity.USDValue, ShareAmount: activity.ShareAmount,
+		ShareType: activity.ShareType, Counterparty: activity.Counterparty, Metadata: metadataJSON,
+		TxHash: activity.TxHash, Ledger: activity.LedgerSeq, EventIndex: int32(activity.EventIndex),
+		Timestamp: activity.Timestamp.UTC(),
+	}
+	key := identityKey(candidate.Identity())
+	if _, exists := b.seen[key]; exists {
+		return fmt.Errorf("duplicate decoded activity identity %s", key)
+	}
+	b.seen[key] = struct{}{}
+	b.manifest.FamilyCounts[candidate.ActivityType]++
+	b.manifest.Activities = append(b.manifest.Activities, candidate)
+	return nil
+}
+
+// Manifest finalizes and returns a deterministic copy.
+func (b *Builder) Manifest(cursorName string) (Manifest, error) {
+	out := b.manifest
+	out.Activities = append([]Activity(nil), b.manifest.Activities...)
+	out.FamilyPolicy = append([]string(nil), b.manifest.FamilyPolicy...)
+	out.FamilyCounts = make(map[string]int, len(b.manifest.FamilyCounts))
+	for family, count := range b.manifest.FamilyCounts {
+		out.FamilyCounts[family] = count
+	}
+	if err := out.Validate(cursorName); err != nil {
+		return Manifest{}, err
+	}
+	return out, nil
 }
 
 // Identity returns the activity's immutable identity.

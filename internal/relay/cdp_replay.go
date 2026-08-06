@@ -261,6 +261,9 @@ func (s *Service) runReplayCDP(ctx context.Context) error {
 	}
 	// Commit the final (possibly short) persist batch so the run's end cursor
 	// is durable before replay reports done — same contract as runReplay.
+	if s.ActivityManifestMode {
+		return nil
+	}
 	return s.flushPersist(ctx)
 }
 

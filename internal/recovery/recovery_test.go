@@ -5,6 +5,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/daccred/lidapters/bindings"
+	"github.com/daccred/lidapters/blend/contracts"
 )
 
 func fixtureManifest() Manifest {
@@ -90,5 +93,39 @@ func TestManifestValidationSortsDeterministically(t *testing.T) {
 	}
 	if strings.Join(m.FamilyPolicy, ",") != "fill_auction,supply" {
 		t.Fatalf("family policy not sorted: %v", m.FamilyPolicy)
+	}
+}
+
+func TestBuilderCountsFamiliesAndRejectsDuplicatesAndUnknowns(t *testing.T) {
+	t.Parallel()
+	builder, err := NewBuilder(
+		"builder-test", "bronze", strings.Repeat("b", 40),
+		Range{Start: 100, End: 110}, []string{"supply", "fill_auction"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	activity := bindings.Activity{
+		Address: "GUSER", ActivityType: contracts.ActivityType("supply"),
+		ContractID: "CPOOL", TxHash: "tx", LedgerSeq: 105, EventIndex: 1,
+		Timestamp: time.Unix(1_700_000_000, 0).UTC(),
+	}
+	if err := builder.AddBinding("blend", activity); err != nil {
+		t.Fatal(err)
+	}
+	if err := builder.AddBinding("blend", activity); err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Fatalf("duplicate error=%v", err)
+	}
+	activity.TxHash = "other"
+	activity.ActivityType = contracts.ActivityType("deposit")
+	if err := builder.AddBinding("blend", activity); err == nil || !strings.Contains(err.Error(), "family") {
+		t.Fatalf("unknown-family error=%v", err)
+	}
+	manifest, err := builder.Manifest("activity_recovery_builder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manifest.FamilyCounts["supply"] != 1 || manifest.FamilyCounts["fill_auction"] != 0 {
+		t.Fatalf("family counts=%v", manifest.FamilyCounts)
 	}
 }

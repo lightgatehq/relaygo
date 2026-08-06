@@ -18,6 +18,7 @@ import (
 	"github.com/orion/lightgate-relay/internal/config"
 	"github.com/orion/lightgate-relay/internal/db"
 	"github.com/orion/lightgate-relay/internal/observability"
+	"github.com/orion/lightgate-relay/internal/store/orion"
 )
 
 // fakeCDPBackend serves canned close metas keyed by sequence and records every
@@ -324,6 +325,32 @@ func TestCDPReplayFoldsEveryLedgerOnceInOrder(t *testing.T) {
 	}
 	if !backend.closed {
 		t.Fatal("backend must be closed when the run exits")
+	}
+}
+
+func TestActivityManifestCDPUsesExactRangeWithoutPersistence(t *testing.T) {
+	const start, end = int64(40), int64(42)
+	svc := cdpReplayService(t, start, end, 2)
+	svc.ActivityManifestMode = true
+	backend := &fakeCDPBackend{metas: map[uint32]xdr.LedgerCloseMeta{}}
+	for seq := start; seq <= end; seq++ {
+		backend.metas[uint32(seq)] = cdpTestMeta(t, uint32(seq), 1_700_000_000+seq)
+	}
+	installFakeSource(svc, backend)
+	var folded, persisted int
+	svc.handleBundlePre = func(context.Context, *db.RawLedgerBundle, *predecodedLedger) error {
+		folded++
+		return nil
+	}
+	svc.persistBatchFn = func(context.Context, int64, []orion.LedgerPersist) error {
+		persisted++
+		return nil
+	}
+	if err := svc.runReplayCDP(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if folded != 3 || persisted != 0 {
+		t.Fatalf("folded=%d persisted=%d, want 3/0", folded, persisted)
 	}
 }
 

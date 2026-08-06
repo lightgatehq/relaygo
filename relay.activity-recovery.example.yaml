@@ -1,0 +1,48 @@
+# Bounded, read-only activity manifest generation for relay #99.
+# Copy the exact deployed registry/network block before use. This command folds
+# [start_ledger,end_ledger] through the normal ordered decoder and transform,
+# but ActivityManifestMode structurally bypasses every gold writer.
+mode: replay
+pipeline: activity-recovery-v1-06
+network_passphrase: "Public Global Stellar Network ; September 2015"
+
+replay:
+  source: bronze
+  event_source: raw_meta
+  start_ledger: 63000000
+  end_ledger: 63001000
+  batch_size: 100
+  wait_for_bronze: false
+  parallel_chunks: 0
+
+storage:
+  postgres:
+    # Bronze ledger log. Required only for source: bronze.
+    connection_string: ${LIGHTGATE_BRONZE_DSN}
+    # Gold is opened read-only by convention for checkpoint/config hydration.
+    # Manifest mode issues no mutation queries.
+    gold_dsn: ${LIGHTGATE_GOLD_DSN}
+    max_conns: 10
+    min_conns: 1
+
+cursor:
+  # Dedicated namespace; never use relay_blend or another live cursor.
+  name: activity_recovery_v1_06
+  kind: event_backfill
+
+registry:
+  blend:
+    enabled: true
+    adapter_id: blend
+    protocol_id: blend
+    state_source: db
+    # Copy contract_ids, oracle/backstop ownership, discovery, price feeds, and
+    # every other registry field byte-for-byte from the deployed run.
+
+observability:
+  metrics_port: 0
+  health_port: 0
+
+# CDP alternative: copy relay.cdp.example.yaml, keep its cdp block and explicit
+# fixed bounds, and change only cursor.name to activity_recovery_v1_06. The
+# generator opens no Bronze handle in CDP mode.
