@@ -74,9 +74,9 @@ sha256sum evidence/activity-recovery-candidates.json
 For a range beginning at ledger 1, omit `--seed-checkpoint`. For CDP, use the
 same command with a config derived from `relay.cdp.example.yaml`; CDP mode opens
 no Bronze handle. The manifest records source, exact bounds, code SHA,
-deterministically sorted identities, and exact per-family counts. Duplicate
-identities, unknown families, quarantined events, and incomplete coverage are
-fatal.
+fold-config fingerprint, exact seed checkpoint, deterministically sorted
+identities, and exact per-family counts. Duplicate identities, unknown
+families, quarantined events, and incomplete coverage are fatal.
 
 Migration `025_activity_recovery_runs.sql` provides dedicated run/rollback
 metadata. Apply rejects rows outside the range, duplicate identities, unknown

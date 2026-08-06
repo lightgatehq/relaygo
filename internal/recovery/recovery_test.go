@@ -12,11 +12,13 @@ import (
 
 func fixtureManifest() Manifest {
 	return Manifest{
-		Version: 1,
-		RunID:   "v1-06-test",
-		Source:  "bronze",
-		CodeSHA: strings.Repeat("a", 40),
-		Range:   Range{Start: 100, End: 110},
+		Version:           1,
+		RunID:             "v1-06-test",
+		Source:            "bronze",
+		CodeSHA:           strings.Repeat("a", 40),
+		ConfigFingerprint: strings.Repeat("c", 64),
+		SeedCheckpoint:    99,
+		Range:             Range{Start: 100, End: 110},
 		FamilyPolicy: []string{
 			"fill_auction", "supply",
 		},
@@ -99,8 +101,8 @@ func TestManifestValidationSortsDeterministically(t *testing.T) {
 func TestBuilderCountsFamiliesAndRejectsDuplicatesAndUnknowns(t *testing.T) {
 	t.Parallel()
 	builder, err := NewBuilder(
-		"builder-test", "bronze", strings.Repeat("b", 40),
-		Range{Start: 100, End: 110}, []string{"supply", "fill_auction"},
+		"builder-test", "bronze", strings.Repeat("b", 40), strings.Repeat("c", 64),
+		Range{Start: 100, End: 110}, 99, []string{"supply", "fill_auction"},
 	)
 	if err != nil {
 		t.Fatal(err)
