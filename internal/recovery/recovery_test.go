@@ -1,0 +1,94 @@
+package recovery
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+)
+
+func fixtureManifest() Manifest {
+	return Manifest{
+		Version: 1,
+		RunID:   "v1-06-test",
+		Source:  "bronze",
+		CodeSHA: strings.Repeat("a", 40),
+		Range:   Range{Start: 100, End: 110},
+		FamilyPolicy: []string{
+			"fill_auction", "supply",
+		},
+		Activities: []Activity{{
+			Address: "GUSER", Protocol: "blend", ActivityType: "fill_auction",
+			Contract: "CPOOL", AssetID: "CASSET", Amount: "10",
+			Metadata: json.RawMessage(`{"z":2,"a":1}`), TxHash: "abc",
+			Ledger: 105, EventIndex: 2, Timestamp: time.Unix(1_700_000_000, 0),
+		}},
+	}
+}
+
+func TestManifestValidateSafety(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		mutate func(*Manifest)
+		want   string
+	}{
+		{"live cursor", func(_ *Manifest) {}, "cursor name"},
+		{"missing lower bound", func(m *Manifest) { m.Range.Start = 0 }, "positive exact"},
+		{"outside range", func(m *Manifest) { m.Activities[0].Ledger = 111 }, "outside"},
+		{"unknown family", func(m *Manifest) { m.Activities[0].ActivityType = "deposit" }, "family_policy"},
+		{"duplicate identity", func(m *Manifest) { m.Activities = append(m.Activities, m.Activities[0]) }, "duplicate"},
+	}
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			m := fixtureManifest()
+			tt.mutate(&m)
+			cursor := "activity_recovery_v1_06"
+			if tt.name == "live cursor" {
+				cursor = "relay_blend"
+			}
+			if err := m.Validate(cursor); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Validate() error=%v, want substring %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestRowHashCanonicalizesMetadataAndTime(t *testing.T) {
+	t.Parallel()
+	a := fixtureManifest().Activities[0]
+	b := a
+	b.Metadata = json.RawMessage(`{"a":1, "z":2}`)
+	b.Timestamp = b.Timestamp.In(time.FixedZone("offset", 3600))
+	ha, err := rowHash(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hb, err := rowHash(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ha != hb {
+		t.Fatalf("canonical-equivalent rows hashed differently: %s != %s", ha, hb)
+	}
+}
+
+func TestManifestValidationSortsDeterministically(t *testing.T) {
+	t.Parallel()
+	m := fixtureManifest()
+	second := m.Activities[0]
+	second.TxHash = "000"
+	second.EventIndex = 1
+	second.ActivityType = "supply"
+	m.Activities = append(m.Activities, second)
+	if err := m.Validate("activity_recovery_v1_06"); err != nil {
+		t.Fatal(err)
+	}
+	if m.Activities[0].TxHash != "000" {
+		t.Fatalf("activities not sorted by full identity: %#v", m.Activities)
+	}
+	if strings.Join(m.FamilyPolicy, ",") != "fill_auction,supply" {
+		t.Fatalf("family policy not sorted: %v", m.FamilyPolicy)
+	}
+}

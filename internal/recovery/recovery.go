@@ -1,0 +1,416 @@
+// Package recovery applies and rolls back bounded activity-only recovery
+// manifests without exposing any non-activity gold writer.
+package recovery
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const manifestVersion = 1
+
+// Range is the exact inclusive source-ledger boundary.
+type Range struct {
+	Start int64 `json:"start"`
+	End   int64 `json:"end"`
+}
+
+// Activity is the complete persisted activity row.
+type Activity struct {
+	Address      string          `json:"address"`
+	Protocol     string          `json:"protocol"`
+	ActivityType string          `json:"activity_type"`
+	Contract     string          `json:"contract"`
+	AssetID      string          `json:"asset_id,omitempty"`
+	AssetSymbol  string          `json:"asset_symbol,omitempty"`
+	Amount       string          `json:"amount,omitempty"`
+	USDValue     string          `json:"usd_value,omitempty"`
+	ShareAmount  string          `json:"share_amount,omitempty"`
+	ShareType    string          `json:"share_type,omitempty"`
+	Counterparty string          `json:"counterparty,omitempty"`
+	Metadata     json.RawMessage `json:"metadata"`
+	TxHash       string          `json:"tx_hash"`
+	Ledger       int64           `json:"ledger"`
+	EventIndex   int32           `json:"event_index"`
+	Timestamp    time.Time       `json:"timestamp"`
+}
+
+// Manifest is the immutable decoder output consumed by the operator tool.
+type Manifest struct {
+	Version      int        `json:"version"`
+	RunID        string     `json:"run_id"`
+	Source       string     `json:"source"`
+	CodeSHA      string     `json:"code_sha"`
+	FamilyPolicy []string   `json:"family_policy"`
+	Range        Range      `json:"range"`
+	Activities   []Activity `json:"activities"`
+}
+
+// Identity is the canonical Timescale activity identity.
+type Identity struct {
+	TxHash     string    `json:"tx_hash"`
+	EventIndex int32     `json:"event_index"`
+	Timestamp  time.Time `json:"timestamp"`
+}
+
+// RowResult records whether a candidate was inserted or already present.
+type RowResult struct {
+	Identity      Identity `json:"identity"`
+	RowHash       string   `json:"row_hash"`
+	NewlyInserted bool     `json:"newly_inserted"`
+}
+
+// Report is deterministic machine-readable apply/dry-run evidence.
+type Report struct {
+	Version      int            `json:"version"`
+	RunID        string         `json:"run_id"`
+	DryRun       bool           `json:"dry_run"`
+	CursorName   string         `json:"cursor_name"`
+	Range        Range          `json:"range"`
+	Candidate    int            `json:"candidate"`
+	Inserted     int            `json:"inserted"`
+	Preexisting  int            `json:"preexisting"`
+	Conflicts    int            `json:"conflicts"`
+	FamilyCounts map[string]int `json:"family_counts"`
+	Rows         []RowResult    `json:"rows"`
+}
+
+// Validate rejects unbounded, ambiguous, or non-deterministic manifests.
+func (m *Manifest) Validate(cursorName string) error {
+	if m.Version != manifestVersion {
+		return fmt.Errorf("manifest version must be %d", manifestVersion)
+	}
+	if m.RunID == "" || m.CodeSHA == "" {
+		return errors.New("manifest run_id and code_sha are required")
+	}
+	if m.Source != "bronze" && m.Source != "cdp" {
+		return errors.New("manifest source must be bronze or cdp")
+	}
+	if m.Range.Start <= 0 || m.Range.End < m.Range.Start {
+		return errors.New("manifest requires a positive exact inclusive ledger range")
+	}
+	if !strings.HasPrefix(cursorName, "activity_recovery_") {
+		return errors.New("cursor name must begin with activity_recovery_; live fold cursors are forbidden")
+	}
+	allowed := make(map[string]struct{}, len(m.FamilyPolicy))
+	for _, family := range m.FamilyPolicy {
+		if family == "" {
+			return errors.New("family_policy contains an empty activity type")
+		}
+		allowed[family] = struct{}{}
+	}
+	seen := make(map[string]struct{}, len(m.Activities))
+	for i := range m.Activities {
+		a := &m.Activities[i]
+		a.Timestamp = a.Timestamp.UTC()
+		a.Metadata = normalizeMetadata(a.Metadata)
+		if a.TxHash == "" || a.Protocol == "" || a.Contract == "" || a.ActivityType == "" || a.Timestamp.IsZero() {
+			return fmt.Errorf("activity %d is missing an immutable identity or required field", i)
+		}
+		if a.Ledger < m.Range.Start || a.Ledger > m.Range.End {
+			return fmt.Errorf("activity %d ledger %d is outside [%d,%d]", i, a.Ledger, m.Range.Start, m.Range.End)
+		}
+		if _, ok := allowed[a.ActivityType]; !ok {
+			return fmt.Errorf("activity %d type %q is outside family_policy", i, a.ActivityType)
+		}
+		key := identityKey(a.Identity())
+		if _, ok := seen[key]; ok {
+			return fmt.Errorf("duplicate activity identity %s", key)
+		}
+		seen[key] = struct{}{}
+	}
+	sort.Slice(m.Activities, func(i, j int) bool {
+		return identityKey(m.Activities[i].Identity()) < identityKey(m.Activities[j].Identity())
+	})
+	sort.Strings(m.FamilyPolicy)
+	return nil
+}
+
+// Identity returns the activity's immutable identity.
+func (a Activity) Identity() Identity {
+	return Identity{TxHash: a.TxHash, EventIndex: a.EventIndex, Timestamp: a.Timestamp.UTC()}
+}
+
+// Apply preflights every identity, aborts on any content conflict, and then
+// atomically writes only blend_activities, dedicated recovery metadata, and
+// the dedicated recovery cursor. Dry-run performs no writes.
+func Apply(ctx context.Context, pool *pgxpool.Pool, cursorName string, manifest *Manifest, dryRun bool) (*Report, error) {
+	if pool == nil {
+		return nil, errors.New("recovery requires a gold database")
+	}
+	if err := manifest.Validate(cursorName); err != nil {
+		return nil, err
+	}
+	report := &Report{
+		Version: manifestVersion, RunID: manifest.RunID, DryRun: dryRun,
+		CursorName: cursorName, Range: manifest.Range, Candidate: len(manifest.Activities),
+		FamilyCounts: map[string]int{}, Rows: make([]RowResult, 0, len(manifest.Activities)),
+	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("begin recovery: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	var locked bool
+	if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))`, cursorName).Scan(&locked); err != nil {
+		return nil, fmt.Errorf("acquire recovery lock: %w", err)
+	}
+	if !locked {
+		return nil, fmt.Errorf("activity recovery cursor %q is already owned", cursorName)
+	}
+	manifestJSON, err := json.Marshal(manifest)
+	if err != nil {
+		return nil, fmt.Errorf("marshal recovery manifest: %w", err)
+	}
+	var recordedManifest []byte
+	err = tx.QueryRow(ctx, `SELECT manifest FROM activity_recovery_runs WHERE run_id=$1`, manifest.RunID).Scan(&recordedManifest)
+	switch {
+	case err == nil && !bytes.Equal(normalizeMetadata(recordedManifest), normalizeMetadata(manifestJSON)):
+		return nil, fmt.Errorf("run_id %q already records a different manifest", manifest.RunID)
+	case err != nil && !errors.Is(err, pgx.ErrNoRows):
+		return nil, fmt.Errorf("read existing recovery run: %w", err)
+	}
+
+	for _, activity := range manifest.Activities {
+		report.FamilyCounts[activity.ActivityType]++
+		expectedHash, err := rowHash(activity)
+		if err != nil {
+			return nil, err
+		}
+		existing, found, err := loadActivity(ctx, tx, activity.Identity())
+		if err != nil {
+			return nil, err
+		}
+		row := RowResult{Identity: activity.Identity(), RowHash: expectedHash}
+		if found {
+			actualHash, hashErr := rowHash(existing)
+			if hashErr != nil {
+				return nil, hashErr
+			}
+			if actualHash != expectedHash {
+				report.Conflicts++
+				return nil, fmt.Errorf("activity identity conflict %s: existing=%s candidate=%s", identityKey(activity.Identity()), actualHash, expectedHash)
+			}
+			report.Preexisting++
+		} else {
+			row.NewlyInserted = true
+			report.Inserted++
+		}
+		report.Rows = append(report.Rows, row)
+	}
+	if dryRun {
+		return report, nil
+	}
+
+	for i, activity := range manifest.Activities {
+		if report.Rows[i].NewlyInserted {
+			if err := insertActivity(ctx, tx, activity); err != nil {
+				return nil, err
+			}
+		}
+	}
+	reportJSON, err := json.Marshal(report)
+	if err != nil {
+		return nil, fmt.Errorf("marshal recovery report: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO activity_recovery_runs
+			(run_id, cursor_name, start_ledger, end_ledger, source, code_sha, manifest, report)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+		ON CONFLICT (run_id) DO NOTHING`,
+		manifest.RunID, cursorName, manifest.Range.Start, manifest.Range.End,
+		manifest.Source, manifest.CodeSHA, manifestJSON, reportJSON); err != nil {
+		return nil, fmt.Errorf("record recovery run: %w", err)
+	}
+	for _, row := range report.Rows {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO activity_recovery_rows
+				(run_id, tx_hash, event_index, activity_timestamp, row_hash, newly_inserted)
+			VALUES ($1,$2,$3,$4,$5,$6)
+			ON CONFLICT DO NOTHING`,
+			manifest.RunID, row.Identity.TxHash, row.Identity.EventIndex,
+			row.Identity.Timestamp, row.RowHash, row.NewlyInserted); err != nil {
+			return nil, fmt.Errorf("record recovery row: %w", err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO cursors (name, kind, ledger, event_index, updated_at)
+		VALUES ($1, 'event_backfill'::cursor_kind, $2, 0, now())
+		ON CONFLICT (name) DO UPDATE SET
+			ledger = GREATEST(cursors.ledger, EXCLUDED.ledger),
+			updated_at = now()`, cursorName, manifest.Range.End); err != nil {
+		return nil, fmt.Errorf("advance recovery cursor: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit recovery: %w", err)
+	}
+	return report, nil
+}
+
+// Rollback deletes only rows marked newly inserted whose current content still
+// matches the stored hash. Any drift aborts the entire transaction.
+func Rollback(ctx context.Context, pool *pgxpool.Pool, cursorName, runID string) error {
+	if pool == nil || runID == "" || !strings.HasPrefix(cursorName, "activity_recovery_") {
+		return errors.New("rollback requires gold, run_id, and a dedicated activity_recovery_ cursor")
+	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return fmt.Errorf("begin rollback: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	var locked bool
+	if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))`, cursorName).Scan(&locked); err != nil {
+		return fmt.Errorf("acquire rollback lock: %w", err)
+	}
+	if !locked {
+		return fmt.Errorf("activity recovery cursor %q is already owned", cursorName)
+	}
+	var recordedCursor string
+	if err := tx.QueryRow(ctx, `SELECT cursor_name FROM activity_recovery_runs WHERE run_id=$1`, runID).Scan(&recordedCursor); err != nil {
+		return fmt.Errorf("load recovery run: %w", err)
+	}
+	if recordedCursor != cursorName {
+		return fmt.Errorf("run %q belongs to cursor %q, not %q", runID, recordedCursor, cursorName)
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT tx_hash, event_index, activity_timestamp, row_hash
+		FROM activity_recovery_rows
+		WHERE run_id=$1 AND newly_inserted
+		ORDER BY tx_hash, event_index, activity_timestamp`, runID)
+	if err != nil {
+		return fmt.Errorf("load rollback manifest: %w", err)
+	}
+	defer rows.Close()
+	type rollbackRow struct {
+		identity Identity
+		hash     string
+	}
+	var candidates []rollbackRow
+	for rows.Next() {
+		var row rollbackRow
+		if err := rows.Scan(&row.identity.TxHash, &row.identity.EventIndex, &row.identity.Timestamp, &row.hash); err != nil {
+			return err
+		}
+		candidates = append(candidates, row)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, candidate := range candidates {
+		current, found, err := loadActivity(ctx, tx, candidate.identity)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fmt.Errorf("rollback identity missing: %s", identityKey(candidate.identity))
+		}
+		currentHash, err := rowHash(current)
+		if err != nil {
+			return err
+		}
+		if currentHash != candidate.hash {
+			return fmt.Errorf("rollback content drift for %s", identityKey(candidate.identity))
+		}
+	}
+	for _, candidate := range candidates {
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM blend_activities
+			WHERE tx_hash=$1 AND event_index=$2 AND timestamp=$3`,
+			candidate.identity.TxHash, candidate.identity.EventIndex, candidate.identity.Timestamp.UTC()); err != nil {
+			return fmt.Errorf("delete recovered activity: %w", err)
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+func loadActivity(ctx context.Context, tx pgx.Tx, identity Identity) (Activity, bool, error) {
+	var activity Activity
+	var metadata []byte
+	err := tx.QueryRow(ctx, `
+		SELECT address, protocol, activity_type::text, contract,
+		       COALESCE(asset_id,''), COALESCE(asset_symbol,''),
+		       COALESCE(amount::text,''), COALESCE(usd_value::text,''),
+		       COALESCE(share_amount::text,''), COALESCE(share_type,''),
+		       COALESCE(counterparty,''), metadata, tx_hash, ledger, event_index, timestamp
+		FROM blend_activities
+		WHERE tx_hash=$1 AND event_index=$2 AND timestamp=$3`,
+		identity.TxHash, identity.EventIndex, identity.Timestamp.UTC()).Scan(
+		&activity.Address, &activity.Protocol, &activity.ActivityType, &activity.Contract,
+		&activity.AssetID, &activity.AssetSymbol, &activity.Amount, &activity.USDValue,
+		&activity.ShareAmount, &activity.ShareType, &activity.Counterparty, &metadata,
+		&activity.TxHash, &activity.Ledger, &activity.EventIndex, &activity.Timestamp)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Activity{}, false, nil
+	}
+	if err != nil {
+		return Activity{}, false, fmt.Errorf("read existing activity %s: %w", identityKey(identity), err)
+	}
+	activity.Metadata = normalizeMetadata(metadata)
+	activity.Timestamp = activity.Timestamp.UTC()
+	return activity, true, nil
+}
+
+func insertActivity(ctx context.Context, tx pgx.Tx, a Activity) error {
+	tag, err := tx.Exec(ctx, `
+		INSERT INTO blend_activities (
+			address, protocol, activity_type, contract, asset_id, asset_symbol,
+			amount, usd_value, share_amount, share_type, counterparty,
+			metadata, tx_hash, ledger, event_index, timestamp)
+		VALUES (
+			$1,$2,$3::activity_type,$4,NULLIF($5,''),NULLIF($6,''),
+			NULLIF($7,'')::numeric,NULLIF($8,'')::numeric,NULLIF($9,'')::numeric,
+			NULLIF($10,''),NULLIF($11,''),$12,$13,$14,$15,$16)
+		ON CONFLICT (tx_hash, event_index, timestamp) DO NOTHING`,
+		a.Address, a.Protocol, a.ActivityType, a.Contract, a.AssetID, a.AssetSymbol,
+		a.Amount, a.USDValue, a.ShareAmount, a.ShareType, a.Counterparty,
+		a.Metadata, a.TxHash, a.Ledger, a.EventIndex, a.Timestamp.UTC())
+	if err != nil {
+		return fmt.Errorf("insert recovered activity %s: %w", identityKey(a.Identity()), err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("concurrent activity identity appeared after preflight: %s", identityKey(a.Identity()))
+	}
+	return nil
+}
+
+func rowHash(a Activity) (string, error) {
+	a.Timestamp = a.Timestamp.UTC()
+	a.Metadata = normalizeMetadata(a.Metadata)
+	payload, err := json.Marshal(a)
+	if err != nil {
+		return "", fmt.Errorf("marshal activity row: %w", err)
+	}
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func normalizeMetadata(raw []byte) json.RawMessage {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return json.RawMessage(`{}`)
+	}
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return append(json.RawMessage(nil), raw...)
+	}
+	normalized, err := json.Marshal(value)
+	if err != nil {
+		return append(json.RawMessage(nil), raw...)
+	}
+	return normalized
+}
+
+func identityKey(identity Identity) string {
+	return fmt.Sprintf("%s/%d/%s", identity.TxHash, identity.EventIndex, identity.Timestamp.UTC().Format(time.RFC3339Nano))
+}
