@@ -43,13 +43,44 @@ See [relay_control_flow.md](relay_control_flow.md) for the relay and adapter exe
 
 ## V1 bounded activity recovery (#99)
 
-`recover-activities` consumes an immutable decoder manifest for one exact
-inclusive Bronze or CDP range. The manifest must name the decoder source and
-code SHA, enumerate the admitted exact activity families, and contain complete
-`blend_activities` rows. The command rejects rows outside the range, duplicate
-identities, unknown families, live cursor names, and immutable-identity content
-conflicts. Migration `025_activity_recovery_runs.sql` provides the dedicated
-run/rollback metadata.
+`recover-activities` first generates, then consumes, an immutable decoder
+manifest for one exact inclusive Bronze or CDP range. Generation uses the
+relay's existing ordered source → raw-meta decoder → fold → transform path.
+Activity-manifest mode bypasses protocol/discovery/adapter-health/freshness,
+snapshot/config/quarantine, checkpoint, and cursor persistence; it emits only
+canonical activity candidates. Bronze gaps and CDP missing objects or sequence
+mismatches fail the run.
+
+Copy `relay.activity-recovery.example.yaml`, pin `[L_floor,L_end]`, the deployed
+network/registry, and a dedicated `activity_recovery_*` cursor. A range starting
+above ledger 1 requires an existing complete fold checkpoint at exactly
+`L_floor-1`; the generator refuses an absent or earlier seed rather than
+silently widening the range or folding with empty prior state.
+
+Generate the candidate manifest:
+
+```sh
+export RELAY_SHA="$(git rev-parse HEAD)"
+GOWORK=off go run ./cmd/recover-activities \
+  --generate-config relay.activity-recovery.yaml \
+  --seed-checkpoint $((L_floor - 1)) \
+  --run-id v1-06-mainnet-YYYYMMDD \
+  --code-sha "$RELAY_SHA" \
+  --families supply,supply_collateral,withdraw_collateral,claim,new_auction,fill_auction,delete_auction,set_status,set_reserve,queue_set_reserve,cancel_set_reserve,update_pool,set_admin,gulp,gulp_emissions,reserve_emission_update,defaulted_debt \
+  --output evidence/activity-recovery-candidates.json
+sha256sum evidence/activity-recovery-candidates.json
+```
+
+For a range beginning at ledger 1, omit `--seed-checkpoint`. For CDP, use the
+same command with a config derived from `relay.cdp.example.yaml`; CDP mode opens
+no Bronze handle. The manifest records source, exact bounds, code SHA,
+deterministically sorted identities, and exact per-family counts. Duplicate
+identities, unknown families, quarantined events, and incomplete coverage are
+fatal.
+
+Migration `025_activity_recovery_runs.sql` provides dedicated run/rollback
+metadata. Apply rejects rows outside the range, duplicate identities, unknown
+families, live cursor names, and immutable-identity content conflicts.
 
 Always dry-run first:
 
@@ -62,7 +93,8 @@ GOWORK=off go run ./cmd/recover-activities \
   --dry-run
 ```
 
-Apply uses the same command without `--dry-run`. It writes only
+Apply uses the same command without `--dry-run` and with the generated manifest.
+It writes only
 `blend_activities`, `activity_recovery_runs`, `activity_recovery_rows`, and the
 dedicated cursor. It never invokes the normal gold writer. The report records
 every full activity identity, content hash, pre-existing row, and newly inserted
