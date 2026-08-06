@@ -1,0 +1,143 @@
+package recovery
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"sort"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func recoveryTestPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	dsn := os.Getenv("RELAY_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("RELAY_TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	migrations, err := filepath.Glob(filepath.Join("..", "..", "migrations", "*.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(migrations)
+	for _, migration := range migrations {
+		sql, err := os.ReadFile(filepath.Clean(migration))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, string(sql)); err != nil {
+			t.Fatalf("apply %s: %v", migration, err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `
+		TRUNCATE activity_recovery_rows, activity_recovery_runs,
+			blend_activities, cursors, protocols CASCADE;
+		INSERT INTO protocols
+			(id, display_name, indexing_mode, has_activity_feed, adapter_id, status, supported_position_types)
+		VALUES ('sentinel','sentinel','event_driven',false,'sentinel','supported','{}')`); err != nil {
+		t.Fatal(err)
+	}
+	return pool
+}
+
+func TestApplyIdempotencyRollbackAndNonActivityInvariant(t *testing.T) {
+	pool := recoveryTestPool(t)
+	ctx := context.Background()
+	manifest := fixtureManifest()
+	cursor := "activity_recovery_v1_06_db"
+
+	before := tableDigest(t, pool, "protocols")
+	dry, err := Apply(ctx, pool, cursor, &manifest, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dry.Inserted != 1 || dry.DryRun != true {
+		t.Fatalf("unexpected dry-run report: %#v", dry)
+	}
+	if got := activityCount(t, pool); got != 0 {
+		t.Fatalf("dry-run wrote %d activities", got)
+	}
+	if after := tableDigest(t, pool, "protocols"); after != before {
+		t.Fatalf("dry-run changed non-activity surface: %q != %q", after, before)
+	}
+
+	applied, err := Apply(ctx, pool, cursor, &manifest, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied.Inserted != 1 || applied.Preexisting != 0 || activityCount(t, pool) != 1 {
+		t.Fatalf("unexpected apply report: %#v", applied)
+	}
+	second, err := Apply(ctx, pool, cursor, &manifest, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Inserted != 0 || second.Preexisting != 1 || activityCount(t, pool) != 1 {
+		t.Fatalf("rerun was not idempotent: %#v", second)
+	}
+	if after := tableDigest(t, pool, "protocols"); after != before {
+		t.Fatalf("apply changed non-activity surface: %q != %q", after, before)
+	}
+	if err := Rollback(ctx, pool, cursor, manifest.RunID); err != nil {
+		t.Fatal(err)
+	}
+	if got := activityCount(t, pool); got != 0 {
+		t.Fatalf("rollback left %d activities", got)
+	}
+}
+
+func TestApplyConflictAbortsWholeBatch(t *testing.T) {
+	pool := recoveryTestPool(t)
+	ctx := context.Background()
+	manifest := fixtureManifest()
+	a := manifest.Activities[0]
+	if err := insertFixtureActivity(ctx, pool, a, "999"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Apply(ctx, pool, "activity_recovery_conflict", &manifest, false); err == nil {
+		t.Fatal("expected immutable identity conflict")
+	}
+	var runs int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM activity_recovery_runs`).Scan(&runs); err != nil {
+		t.Fatal(err)
+	}
+	if runs != 0 {
+		t.Fatalf("conflicting batch recorded %d runs", runs)
+	}
+}
+
+func activityCount(t *testing.T, pool *pgxpool.Pool) int {
+	t.Helper()
+	var count int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM blend_activities`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	return count
+}
+
+func tableDigest(t *testing.T, pool *pgxpool.Pool, table string) string {
+	t.Helper()
+	var digest string
+	query := `SELECT md5(COALESCE(string_agg(row_to_json(t)::text, '' ORDER BY row_to_json(t)::text), '')) FROM ` + table + ` t`
+	if err := pool.QueryRow(context.Background(), query).Scan(&digest); err != nil {
+		t.Fatal(err)
+	}
+	return digest
+}
+
+func insertFixtureActivity(ctx context.Context, pool *pgxpool.Pool, a Activity, amount string) error {
+	_, err := pool.Exec(ctx, `
+		INSERT INTO blend_activities
+			(address,protocol,activity_type,contract,asset_id,amount,metadata,tx_hash,ledger,event_index,timestamp)
+		VALUES ($1,$2,$3::activity_type,$4,$5,$6::numeric,$7,$8,$9,$10,$11)`,
+		a.Address, a.Protocol, a.ActivityType, a.Contract, a.AssetID, amount,
+		a.Metadata, a.TxHash, a.Ledger, a.EventIndex, a.Timestamp)
+	return err
+}
