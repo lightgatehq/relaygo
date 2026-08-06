@@ -57,16 +57,16 @@ func aquariusSchemas(t *testing.T) []bindings.ConfigTableSchema {
 }
 
 // TestAquariusConfigDDLMatchesCommittedMigration is the same manifest->migration
-// drift guard for the aquarius config tables (022).
+// drift guard for the aquarius config tables (024).
 func TestAquariusConfigDDLMatchesCommittedMigration(t *testing.T) {
-	want := RenderConfigDDL("022", aquariusSchemas(t))
-	path := filepath.Join("..", "..", "..", "migrations", "022_aquarius_config.sql")
+	want := RenderConfigDDL("024", aquariusSchemas(t))
+	path := filepath.Join("..", "..", "..", "migrations", "024_aquarius_config.sql")
 	got, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		t.Fatalf("read committed migration: %v", err)
 	}
 	if string(got) != want {
-		t.Fatalf("committed 022_aquarius_config.sql has drifted from the adapter ConfigSchema manifest.\n"+
+		t.Fatalf("committed 024_aquarius_config.sql has drifted from the adapter ConfigSchema manifest.\n"+
 			"Regenerate it from orion.RenderConfigDDL(reg.ConfigSchemas()).\n--- want (manifest) ---\n%s\n--- got (committed) ---\n%s", want, string(got))
 	}
 }

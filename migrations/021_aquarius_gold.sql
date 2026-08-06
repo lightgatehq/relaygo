@@ -2,7 +2,7 @@
 --
 -- FROZEN under docs/gold-ddl/CONTRACT.md: this file is copied
 -- character-exactly into the streaming relay's migrations/ as
--- 019_aquarius_gold.sql. Never edit after the freeze — a missing column or
+-- 021_aquarius_gold.sql. Never edit after the freeze — a missing column or
 -- label is a numbered follow-up migration, not an edit here.
 --
 -- Grammar follows the blend gold precedent: append-only snapshot hypertables
