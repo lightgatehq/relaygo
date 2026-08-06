@@ -329,20 +329,23 @@ func batchCloseTime(batch []LedgerPersist) time.Time {
 	return batch[len(batch)-1].CloseTime
 }
 
-// AdvanceCursor commits a bare cursor upsert in its own (small) transaction —
-// the chunked replay's reconciliation step: once every chunk has committed its
-// full range under its own chunk cursor, the MAIN cursor advances to the range
-// end. Same upsert as PersistLedgers' cursor write (GREATEST semantics
-// included), so it can never move a cursor backwards.
-func (s *Store) AdvanceCursor(ctx context.Context, cursorName, cursorKind string, ledgerSeq int64) error {
+// AdvanceCursor reconciles a cursor and its committed chain close time in one
+// transaction. Chunked replay uses it only after every child has committed.
+func (s *Store) AdvanceCursor(ctx context.Context, cursorName, cursorKind string, ledgerSeq int64, closeTime time.Time) error {
 	if ledgerSeq <= 0 {
 		return fmt.Errorf("gold cursor ledger must be > 0")
+	}
+	if closeTime.IsZero() {
+		return fmt.Errorf("gold cursor ledger %d requires its committed close time", ledgerSeq)
 	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err := upsertFoldFreshnessIndexedAt(ctx, tx, cursorName, ledgerSeq, closeTime); err != nil {
+		return err
+	}
 	if err := upsertCursor(ctx, tx, cursorName, cursorKind, ledgerSeq); err != nil {
 		return err
 	}
@@ -1865,27 +1868,20 @@ func parseTags(csv string) []string {
 	return out
 }
 
-// UpsertFoldFreshness writes the fold's freshness snapshot (spec item 4): how
-// far the fold has indexed, where the chain tip currently is, and the ledger
-// gap between them. Written to gold on the same coverage-refresh cadence as
-// the health/metrics gauges (see service.go's refreshCoverage) so the API can
-// derive seconds_behind_network from ledger lag rather than a snapshot row's
-// updated_at, which tracks fold throughput, not the chain.
+// UpsertFoldFreshness refreshes only network coverage fields for an existing
+// atomically committed freshness row. Before the first gold commit it is a
+// no-op: coverage observation cannot manufacture an indexed ledger/time pair.
 //
-// It deliberately does NOT touch last_indexed_at: the committed ledger close
-// timestamp is owned by the gold commit path (upsertFoldFreshnessIndexedAt,
-// V1-09 D-05), which writes it atomically with the cursor advance. A
-// ticker-cadence write must never move a chain-derived anchor.
-func (s *Store) UpsertFoldFreshness(ctx context.Context, cursorName string, lastIndexedLedger, chainTipLedger, ledgerLag int64) error {
+// Both last_indexed_ledger and last_indexed_at are exclusively owned by
+// upsertFoldFreshnessIndexedAt.
+func (s *Store) UpsertFoldFreshness(ctx context.Context, cursorName string, chainTipLedger, ledgerLag int64) error {
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO relay_fold_freshness (cursor_name, last_indexed_ledger, chain_tip_ledger, ledger_lag, updated_at)
-		VALUES ($1, $2, NULLIF($3, 0), NULLIF($4, 0), now())
-		ON CONFLICT (cursor_name) DO UPDATE SET
-			last_indexed_ledger = EXCLUDED.last_indexed_ledger,
-			chain_tip_ledger = EXCLUDED.chain_tip_ledger,
-			ledger_lag = EXCLUDED.ledger_lag,
-			updated_at = now()
-	`, cursorName, lastIndexedLedger, chainTipLedger, ledgerLag)
+		UPDATE relay_fold_freshness
+		SET chain_tip_ledger = NULLIF($2, 0),
+		    ledger_lag = NULLIF($3, 0),
+		    updated_at = now()
+		WHERE cursor_name = $1
+	`, cursorName, chainTipLedger, ledgerLag)
 	return err
 }
 

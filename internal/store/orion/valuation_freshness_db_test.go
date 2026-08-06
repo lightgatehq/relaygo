@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -179,6 +180,123 @@ func TestFoldFreshness_AtomicAnchor(t *testing.T) {
 	ledger, at = readFreshness()
 	if ledger != 101 || at == nil || !at.Equal(ct(101)) {
 		t.Fatalf("backward rewrite moved the anchor: ledger=%d at=%v", ledger, at)
+	}
+}
+
+func TestFoldFreshness_CoverageCannotWriteCommittedAnchor(t *testing.T) {
+	pool := newTestPool(t)
+	store := New(pool)
+	ctx := context.Background()
+	const cursor = "v109_coverage_writer"
+	ct := func(l int64) time.Time { return time.Unix(1_700_100_000+l, 0).UTC() }
+	if _, err := pool.Exec(ctx, `DELETE FROM relay_fold_freshness WHERE cursor_name=$1`, cursor); err != nil {
+		t.Fatal(err)
+	}
+
+	// Coverage before the first atomic gold commit is update-only and creates
+	// no freshness row.
+	if err := store.UpsertFoldFreshness(ctx, cursor, 500, 500); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM relay_fold_freshness WHERE cursor_name=$1`, cursor).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("pre-commit coverage created %d freshness rows", count)
+	}
+
+	if err := store.PersistLedgersBoundedFresh(ctx, cursor, "event_backfill", 100,
+		[]LedgerPersist{{LedgerSeq: 100, CloseTime: ct(100)}}, 0, ct(100)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertFoldFreshness(ctx, cursor, 700, 600); err != nil {
+		t.Fatal(err)
+	}
+	var ledger int64
+	var indexedAt time.Time
+	var tip, lag *int64
+	if err := pool.QueryRow(ctx, `
+		SELECT last_indexed_ledger, last_indexed_at, chain_tip_ledger, ledger_lag
+		FROM relay_fold_freshness WHERE cursor_name=$1`, cursor).
+		Scan(&ledger, &indexedAt, &tip, &lag); err != nil {
+		t.Fatal(err)
+	}
+	if ledger != 100 || !indexedAt.Equal(ct(100)) {
+		t.Fatalf("coverage changed committed anchor: ledger=%d at=%s", ledger, indexedAt)
+	}
+	if tip == nil || *tip != 700 || lag == nil || *lag != 600 {
+		t.Fatalf("coverage did not update tip/lag: tip=%v lag=%v", tip, lag)
+	}
+
+	// Coverage and the next atomic commit may race, but coverage owns only
+	// tip/lag while the commit owns the ledger/time pair.
+	start := make(chan struct{})
+	errs := make(chan error, 17)
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		i := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			errs <- store.UpsertFoldFreshness(ctx, cursor, int64(800+i), int64(700+i))
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		errs <- store.PersistLedgersBoundedFresh(ctx, cursor, "event_backfill", 101,
+			[]LedgerPersist{{LedgerSeq: 101, CloseTime: ct(101)}}, 0, ct(101))
+	}()
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := pool.QueryRow(ctx, `
+		SELECT last_indexed_ledger, last_indexed_at
+		FROM relay_fold_freshness WHERE cursor_name=$1`, cursor).
+		Scan(&ledger, &indexedAt); err != nil {
+		t.Fatal(err)
+	}
+	if ledger != 101 || !indexedAt.Equal(ct(101)) {
+		t.Fatalf("concurrent coverage/commit split anchor: ledger=%d at=%s", ledger, indexedAt)
+	}
+}
+
+func TestAdvanceCursor_CommitsFreshnessAtomically(t *testing.T) {
+	pool := newTestPool(t)
+	store := New(pool)
+	ctx := context.Background()
+	const cursor = "v109_advance_cursor"
+	closeTime := time.Unix(1_700_200_123, 0).UTC()
+	if _, err := pool.Exec(ctx, `DELETE FROM relay_fold_freshness WHERE cursor_name=$1`, cursor); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM cursors WHERE name=$1`, cursor); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AdvanceCursor(ctx, cursor, "event_backfill", 123, time.Time{}); err == nil {
+		t.Fatal("AdvanceCursor accepted a missing close time")
+	}
+	if err := store.AdvanceCursor(ctx, cursor, "event_backfill", 123, closeTime); err != nil {
+		t.Fatal(err)
+	}
+	var cursorLedger, freshnessLedger int64
+	var indexedAt time.Time
+	if err := pool.QueryRow(ctx, `
+		SELECT c.ledger, f.last_indexed_ledger, f.last_indexed_at
+		FROM cursors c JOIN relay_fold_freshness f ON f.cursor_name=c.name
+		WHERE c.name=$1`, cursor).Scan(&cursorLedger, &freshnessLedger, &indexedAt); err != nil {
+		t.Fatal(err)
+	}
+	if cursorLedger != 123 || freshnessLedger != 123 || !indexedAt.Equal(closeTime) {
+		t.Fatalf("AdvanceCursor mismatch: cursor=%d freshness=%d at=%s", cursorLedger, freshnessLedger, indexedAt)
 	}
 }
 

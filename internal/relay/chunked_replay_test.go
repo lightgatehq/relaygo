@@ -134,7 +134,9 @@ func chunkedService(t *testing.T, ledgers int64, k int, checkpoints []int64) *ch
 	t.Helper()
 	repo := &fakeBronzeRepo{}
 	for seq := int64(1); seq <= ledgers; seq++ {
-		repo.bundles = append(repo.bundles, &db.RawLedgerBundle{LedgerSeq: seq})
+		repo.bundles = append(repo.bundles, &db.RawLedgerBundle{
+			LedgerSeq: seq, CloseTime: time.Unix(1_700_000_000+seq, 0).UTC(),
+		})
 	}
 	run := &chunkedRun{}
 	run.svc = &Service{
@@ -168,12 +170,16 @@ func chunkedService(t *testing.T, ledgers int64, k int, checkpoints []int64) *ch
 			run.seedsRestored = append(run.seedsRestored, seedLedger)
 			return seedLedger, true, nil
 		},
-		advanceCursor: func(ctx context.Context, cursorName, cursorKind string, ledgerSeq int64) error {
+		advanceCursor: func(ctx context.Context, cursorName, cursorKind string, ledgerSeq int64, closeTime time.Time) error {
 			if cursorName != "main" || cursorKind != "event_backfill" {
 				t.Errorf("reconciliation upserted cursor %q/%q, want main/event_backfill", cursorName, cursorKind)
 			}
 			if len(run.repaired) == 0 {
 				t.Error("main cursor reconciled before the boundary repair pass — repair must run on committed chunks BEFORE the cursor moves")
+			}
+			wantClose := time.Unix(1_700_000_000+ledgerSeq, 0).UTC()
+			if !closeTime.Equal(wantClose) {
+				t.Errorf("reconciliation close time=%s, want %s", closeTime, wantClose)
 			}
 			run.reconciled = append(run.reconciled, ledgerSeq)
 			return nil

@@ -88,7 +88,7 @@ type Service struct {
 	// failure semantics without a database.
 	listCheckpoints  func(ctx context.Context, cursorName string, start, end int64) ([]int64, error)
 	restoreChunkSeed func(ctx context.Context, child *Service, cursorName string, seedLedger int64) (int64, bool, error)
-	advanceCursor    func(ctx context.Context, cursorName, cursorKind string, ledgerSeq int64) error
+	advanceCursor    func(ctx context.Context, cursorName, cursorKind string, ledgerSeq int64, closeTime time.Time) error
 	// repairBoundaries is the chunked replay's post-completion boundary dedup
 	// (nil means Store.RepairChunkBoundaries); it runs after every chunk has
 	// committed and before the main cursor reconciles.
@@ -1594,7 +1594,7 @@ func (s *Service) refreshCoverage(ctx context.Context, startLedger int64) {
 	// refresh above, so the API can read ledger lag straight from gold instead
 	// of re-deriving it from a snapshot row's updated_at.
 	if s.Store != nil {
-		if err := s.Store.UpsertFoldFreshness(ctx, s.Config.Cursor.Name, currentLedger, coverage.MainnetLatestLedger, coverage.MainnetLagLedgers); err != nil {
+		if err := s.Store.UpsertFoldFreshness(ctx, s.Config.Cursor.Name, coverage.MainnetLatestLedger, coverage.MainnetLagLedgers); err != nil {
 			s.Logger.Debug("update relay fold freshness", "mode", s.Config.Mode, "error", err)
 		}
 	}
