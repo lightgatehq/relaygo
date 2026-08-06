@@ -2,7 +2,7 @@
 --
 -- FROZEN under docs/gold-ddl/CONTRACT.md: this file is copied
 -- character-exactly into the streaming relay's migrations/ as
--- 020_soroswap_gold.sql. Never edit after the freeze — a missing column or
+-- 022_soroswap_gold.sql. Never edit after the freeze — a missing column or
 -- label is a numbered follow-up migration, not an edit here.
 --
 -- Soroswap is a Uniswap-V2 clone: the pair contract IS its own LP token
