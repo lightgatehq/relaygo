@@ -2,10 +2,12 @@ package recovery
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -79,7 +81,7 @@ func TestApplyIdempotencyRollbackAndNonActivityInvariant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if second.Inserted != 0 || second.Preexisting != 1 || activityCount(t, pool) != 1 {
+	if second.Inserted != 1 || second.Preexisting != 0 || second.Status != "completed" || activityCount(t, pool) != 1 {
 		t.Fatalf("rerun was not idempotent: %#v", second)
 	}
 	if after := tableDigest(t, pool, "protocols"); after != before {
@@ -90,6 +92,111 @@ func TestApplyIdempotencyRollbackAndNonActivityInvariant(t *testing.T) {
 	}
 	if got := activityCount(t, pool); got != 0 {
 		t.Fatalf("rollback left %d activities", got)
+	}
+}
+
+func TestApplyDurableBatchPauseResumeAndRestart(t *testing.T) {
+	pool := recoveryTestPool(t)
+	ctx := context.Background()
+	manifest := fixtureManifest()
+	base := manifest.Activities[0]
+	for i := 1; i < 3; i++ {
+		a := base
+		a.TxHash = fmt.Sprintf("tx-%d", i)
+		a.EventIndex = int32(i)
+		a.Timestamp = base.Timestamp.Add(time.Duration(i) * time.Second)
+		manifest.Activities = append(manifest.Activities, a)
+	}
+	manifest.FamilyCounts = nil
+	cursor := "activity_recovery_resume"
+	options := ApplyOptions{BatchSize: 1, MaxBatches: 1}
+
+	first, err := ApplyWithOptions(ctx, pool, cursor, &manifest, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !first.Paused || first.NextIndex != 1 || first.Batches != 1 || activityCount(t, pool) != 1 {
+		t.Fatalf("first batch not durably paused: %#v", first)
+	}
+	second, err := ApplyWithOptions(ctx, pool, cursor, &manifest, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.NextIndex != 2 || second.Batches != 2 || activityCount(t, pool) != 2 {
+		t.Fatalf("second batch did not resume: %#v", second)
+	}
+	third, err := ApplyWithOptions(ctx, pool, cursor, &manifest, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third.Status != "completed" || third.NextIndex != 3 || third.Batches != 3 || activityCount(t, pool) != 3 {
+		t.Fatalf("final batch did not complete: %#v", third)
+	}
+	restarted, err := ApplyWithOptions(ctx, pool, cursor, &manifest, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restarted.Inserted != 3 || restarted.Batches != 3 || activityCount(t, pool) != 3 {
+		t.Fatalf("completed restart was not idempotent: %#v", restarted)
+	}
+}
+
+func TestManifestWideConflictPreflightWritesNothing(t *testing.T) {
+	pool := recoveryTestPool(t)
+	ctx := context.Background()
+	manifest := fixtureManifest()
+	first := manifest.Activities[0]
+	conflict := first
+	conflict.TxHash = "conflict-last"
+	conflict.EventIndex = 9
+	conflict.Timestamp = first.Timestamp.Add(time.Second)
+	manifest.Activities = append(manifest.Activities, conflict)
+	manifest.FamilyCounts = nil
+	if err := insertFixtureActivity(ctx, pool, conflict, "999"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplyWithOptions(ctx, pool, "activity_recovery_preflight", &manifest, ApplyOptions{BatchSize: 1}); err == nil {
+		t.Fatal("expected manifest-wide conflict")
+	}
+	if got := activityCount(t, pool); got != 1 {
+		t.Fatalf("preflight inserted earlier candidates before finding conflict: count=%d", got)
+	}
+	var runs int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM activity_recovery_runs`).Scan(&runs); err != nil {
+		t.Fatal(err)
+	}
+	if runs != 0 {
+		t.Fatalf("preflight conflict created %d run rows", runs)
+	}
+}
+
+func TestApplyInsertedThresholdPausesAtExactRow(t *testing.T) {
+	pool := recoveryTestPool(t)
+	ctx := context.Background()
+	manifest := fixtureManifest()
+	base := manifest.Activities[0]
+	for i := 1; i < 3; i++ {
+		a := base
+		a.TxHash = fmt.Sprintf("threshold-%d", i)
+		a.EventIndex = int32(i)
+		a.Timestamp = base.Timestamp.Add(time.Duration(i) * time.Second)
+		manifest.Activities = append(manifest.Activities, a)
+	}
+	manifest.FamilyCounts = nil
+	cursor := "activity_recovery_threshold"
+	paused, err := ApplyWithOptions(ctx, pool, cursor, &manifest, ApplyOptions{BatchSize: 3, MaxInserted: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !paused.Paused || paused.NextIndex != 1 || paused.Inserted != 1 || activityCount(t, pool) != 1 {
+		t.Fatalf("insert threshold did not stop exactly: %#v", paused)
+	}
+	completed, err := ApplyWithOptions(ctx, pool, cursor, &manifest, ApplyOptions{BatchSize: 3, MaxInserted: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if completed.Status != "completed" || completed.Inserted != 3 || activityCount(t, pool) != 3 {
+		t.Fatalf("raised threshold did not resume: %#v", completed)
 	}
 }
 

@@ -51,6 +51,9 @@ func TestActivityManifestRequiresExactRangeAndSeed(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			svc := manifestService(tt.start, tt.end)
 			svc.ActivityManifestSeedLedger = tt.seed
+			if tt.seed > 0 {
+				svc.ActivityManifestSeedCursor = "relay_blend_live"
+			}
 			if err := svc.prepareActivityManifest(context.Background()); err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("error=%v, want substring %q", err, tt.want)
 			}
@@ -59,11 +62,25 @@ func TestActivityManifestRequiresExactRangeAndSeed(t *testing.T) {
 
 	svc := manifestService(10, 20)
 	svc.ActivityManifestSeedLedger = 9
-	svc.restoreCheckpointFn = func(context.Context, int64) (int64, bool, error) {
+	svc.ActivityManifestSeedCursor = "activity_recovery_v1_06"
+	if err := svc.prepareActivityManifest(context.Background()); err == nil || !strings.Contains(err.Error(), "non-recovery") {
+		t.Fatalf("dedicated recovery cursor accepted as seed source: %v", err)
+	}
+}
+
+func TestActivityManifestRestoresLiveCursorCheckpointAtFloorMinusOne(t *testing.T) {
+	t.Parallel()
+	svc := manifestService(10, 20)
+	svc.ActivityManifestSeedLedger = 9
+	svc.ActivityManifestSeedCursor = "relay_blend_live"
+	svc.restoreCheckpointNamedFn = func(_ context.Context, cursor string, ledger int64) (int64, bool, error) {
+		if cursor != "relay_blend_live" || ledger != 9 {
+			t.Fatalf("restore source=%q ledger=%d, want live cursor/9", cursor, ledger)
+		}
 		return 9, true, nil
 	}
 	if err := svc.prepareActivityManifest(context.Background()); err != nil {
-		t.Fatalf("exact seed rejected: %v", err)
+		t.Fatalf("live-cursor floor-1 seed rejected: %v", err)
 	}
 }
 

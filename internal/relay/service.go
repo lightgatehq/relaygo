@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/daccred/lidapters/bindings"
@@ -103,9 +104,10 @@ type Service struct {
 	// pair a checkpoint-less resume needs). Tests inject stubs to pin the
 	// resume contract — checkpoint+1, never re-folding committed ledgers —
 	// without a database.
-	cursorStartFn       func(ctx context.Context) (int64, bool, error)
-	restoreCheckpointFn func(ctx context.Context, atOrBefore int64) (int64, bool, error)
-	seedResumeStateFn   func(ctx context.Context, cursor int64) error
+	cursorStartFn            func(ctx context.Context) (int64, bool, error)
+	restoreCheckpointFn      func(ctx context.Context, atOrBefore int64) (int64, bool, error)
+	restoreCheckpointNamedFn func(ctx context.Context, cursorName string, atOrBefore int64) (int64, bool, error)
+	seedResumeStateFn        func(ctx context.Context, cursor int64) error
 	// changeOnlyFloor bounds the change-only snapshot writers' baseline
 	// lookback for this Service's gold commits (see PersistLedgersBounded).
 	// 0 — every non-chunk pipeline — keeps the unbounded serial baseline;
@@ -135,6 +137,9 @@ type Service struct {
 	// seed a bounded manifest range. It must equal start_ledger-1. A range
 	// starting at ledger 1 needs no seed.
 	ActivityManifestSeedLedger int64
+	// ActivityManifestSeedCursor identifies the validated checkpoint source.
+	// It is deliberately distinct from the activity_recovery_* lock/cursor.
+	ActivityManifestSeedCursor string
 	// ActivityManifestSink receives canonical protocol/activity pairs in
 	// ordered fold order. It is required when ActivityManifestMode is enabled.
 	ActivityManifestSink func(protocol string, activity bindings.Activity) error
@@ -196,19 +201,22 @@ func (s *Service) prepareActivityManifest(ctx context.Context) error {
 		return fmt.Errorf("activity manifest generation requires an activity sink")
 	}
 	if start == 1 {
-		if s.ActivityManifestSeedLedger != 0 {
-			return fmt.Errorf("activity manifest range starting at ledger 1 rejects a checkpoint seed")
+		if s.ActivityManifestSeedLedger != 0 || s.ActivityManifestSeedCursor != "" {
+			return fmt.Errorf("activity manifest range starting at ledger 1 rejects a checkpoint seed source")
 		}
 		return nil
 	}
 	if s.ActivityManifestSeedLedger != start-1 {
 		return fmt.Errorf("activity manifest range [%d,%d] requires an exact checkpoint seed at %d", start, end, start-1)
 	}
-	restore := s.restoreCheckpointFn
-	if restore == nil {
-		restore = s.restoreFoldCheckpoint
+	if s.ActivityManifestSeedCursor == "" || strings.HasPrefix(s.ActivityManifestSeedCursor, "activity_recovery_") {
+		return fmt.Errorf("activity manifest seed cursor must name a validated non-recovery fold cursor")
 	}
-	restored, ok, err := restore(ctx, s.ActivityManifestSeedLedger)
+	restore := s.restoreCheckpointNamedFn
+	if restore == nil {
+		restore = s.restoreFoldCheckpointNamed
+	}
+	restored, ok, err := restore(ctx, s.ActivityManifestSeedCursor, s.ActivityManifestSeedLedger)
 	if err != nil {
 		return fmt.Errorf("restore activity manifest seed: %w", err)
 	}

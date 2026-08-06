@@ -26,7 +26,8 @@ storage:
     min_conns: 1
 
 cursor:
-  # Dedicated namespace; never use relay_blend or another live cursor.
+  # Dedicated generation/apply lock namespace. Never use this as the
+  # --seed-cursor; that flag names the validated live fold checkpoint source.
   name: activity_recovery_v1_06
   kind: event_backfill
 

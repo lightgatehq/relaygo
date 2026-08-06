@@ -155,8 +155,14 @@ func index(source string, input Input) (map[string]Leg, []Classification) {
 	duplicates := make(map[string]struct{})
 	var issues []Classification
 	for _, leg := range input.Rows {
-		leg.Boundary = input.Boundary
 		key := identityKey(leg.Identity)
+		if leg.Boundary <= 0 || leg.Boundary != input.Boundary {
+			issues = append(issues, Classification{
+				Class: "unresolved", Identity: leg.Identity,
+				Reason: fmt.Sprintf("%s: row boundary %d does not equal positive input boundary %d", source, leg.Boundary, input.Boundary),
+			})
+			continue
+		}
 		if leg.Address == "" || leg.Contract == "" || leg.Asset == "" || leg.PositionType == "" {
 			issues = append(issues, Classification{Class: "unresolved", Identity: leg.Identity, Reason: source + ": incomplete full-tuple identity"})
 			continue

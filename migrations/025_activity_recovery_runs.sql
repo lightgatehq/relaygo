@@ -11,10 +11,19 @@ CREATE TABLE IF NOT EXISTS activity_recovery_runs (
     code_sha TEXT NOT NULL,
     manifest JSONB NOT NULL,
     report JSONB NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    next_index INTEGER NOT NULL DEFAULT 0,
+    batch_size INTEGER NOT NULL DEFAULT 500,
+    batches INTEGER NOT NULL DEFAULT 0,
+    completed_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     CHECK (start_ledger > 0),
     CHECK (end_ledger >= start_ledger),
-    CHECK (cursor_name LIKE 'activity_recovery_%')
+    CHECK (cursor_name LIKE 'activity_recovery_%'),
+    CHECK (status IN ('pending', 'running', 'completed')),
+    CHECK (next_index >= 0),
+    CHECK (batch_size BETWEEN 1 AND 10000),
+    CHECK (batches >= 0)
 );
 
 CREATE TABLE IF NOT EXISTS activity_recovery_rows (

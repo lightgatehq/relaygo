@@ -55,6 +55,7 @@ type Manifest struct {
 	CodeSHA           string         `json:"code_sha"`
 	ConfigFingerprint string         `json:"config_fingerprint"`
 	SeedCheckpoint    int64          `json:"seed_checkpoint"`
+	SeedCursor        string         `json:"seed_cursor,omitempty"`
 	FamilyPolicy      []string       `json:"family_policy"`
 	FamilyCounts      map[string]int `json:"family_counts"`
 	Range             Range          `json:"range"`
@@ -80,14 +81,39 @@ type Report struct {
 	Version      int            `json:"version"`
 	RunID        string         `json:"run_id"`
 	DryRun       bool           `json:"dry_run"`
+	Status       string         `json:"status"`
+	Paused       bool           `json:"paused"`
 	CursorName   string         `json:"cursor_name"`
 	Range        Range          `json:"range"`
 	Candidate    int            `json:"candidate"`
+	NextIndex    int            `json:"next_index"`
+	Batches      int            `json:"batches"`
 	Inserted     int            `json:"inserted"`
 	Preexisting  int            `json:"preexisting"`
 	Conflicts    int            `json:"conflicts"`
 	FamilyCounts map[string]int `json:"family_counts"`
 	Rows         []RowResult    `json:"rows"`
+}
+
+// ApplyOptions bounds each durable invocation. Zero thresholds are unlimited.
+type ApplyOptions struct {
+	DryRun      bool
+	BatchSize   int
+	MaxBatches  int
+	MaxInserted int
+}
+
+func (o ApplyOptions) validate() (ApplyOptions, error) {
+	if o.BatchSize == 0 {
+		o.BatchSize = 500
+	}
+	if o.BatchSize < 1 || o.BatchSize > 10_000 {
+		return o, errors.New("apply batch size must be between 1 and 10000")
+	}
+	if o.MaxBatches < 0 || o.MaxInserted < 0 {
+		return o, errors.New("apply pause thresholds cannot be negative")
+	}
+	return o, nil
 }
 
 // Validate rejects unbounded, ambiguous, or non-deterministic manifests.
@@ -110,8 +136,14 @@ func (m *Manifest) Validate(cursorName string) error {
 	if m.Range.Start == 1 && m.SeedCheckpoint != 0 {
 		return errors.New("manifest starting at ledger 1 must not name a seed checkpoint")
 	}
+	if m.Range.Start == 1 && m.SeedCursor != "" {
+		return errors.New("manifest starting at ledger 1 must not name a seed cursor")
+	}
 	if m.Range.Start > 1 && m.SeedCheckpoint != m.Range.Start-1 {
 		return fmt.Errorf("manifest seed_checkpoint=%d, want exact L_floor-1=%d", m.SeedCheckpoint, m.Range.Start-1)
+	}
+	if m.Range.Start > 1 && (m.SeedCursor == "" || strings.HasPrefix(m.SeedCursor, "activity_recovery_")) {
+		return errors.New("manifest seed_cursor must name a non-recovery fold cursor")
 	}
 	if !strings.HasPrefix(cursorName, "activity_recovery_") {
 		return errors.New("cursor name must begin with activity_recovery_; live fold cursors are forbidden")
@@ -176,12 +208,13 @@ type Builder struct {
 }
 
 // NewBuilder constructs a bounded manifest collector.
-func NewBuilder(runID, source, codeSHA, configFingerprint string, ledgerRange Range, seedCheckpoint int64, families []string) (*Builder, error) {
+func NewBuilder(runID, source, codeSHA, configFingerprint string, ledgerRange Range, seedCheckpoint int64, seedCursor string, families []string) (*Builder, error) {
 	b := &Builder{
 		manifest: Manifest{
 			Version: manifestVersion, RunID: runID, Source: source, CodeSHA: codeSHA,
 			ConfigFingerprint: configFingerprint, SeedCheckpoint: seedCheckpoint,
-			Range: ledgerRange, FamilyPolicy: append([]string(nil), families...),
+			SeedCursor: seedCursor,
+			Range:      ledgerRange, FamilyPolicy: append([]string(nil), families...),
 			FamilyCounts: map[string]int{},
 		},
 		allowed: map[string]struct{}{},
@@ -200,6 +233,9 @@ func NewBuilder(runID, source, codeSHA, configFingerprint string, ledgerRange Ra
 	}
 	if (ledgerRange.Start == 1 && seedCheckpoint != 0) || (ledgerRange.Start > 1 && seedCheckpoint != ledgerRange.Start-1) {
 		return nil, errors.New("manifest builder seed must be exactly L_floor-1, or zero at ledger 1")
+	}
+	if (ledgerRange.Start == 1 && seedCursor != "") || (ledgerRange.Start > 1 && (seedCursor == "" || strings.HasPrefix(seedCursor, "activity_recovery_"))) {
+		return nil, errors.New("manifest builder seed cursor must be a non-recovery fold cursor, or empty at ledger 1")
 	}
 	if source != "bronze" && source != "cdp" {
 		return nil, errors.New("manifest builder source must be bronze or cdp")
@@ -261,37 +297,93 @@ func (a Activity) Identity() Identity {
 	return Identity{TxHash: a.TxHash, EventIndex: a.EventIndex, Timestamp: a.Timestamp.UTC()}
 }
 
-// Apply preflights every identity, aborts on any content conflict, and then
-// atomically writes only blend_activities, dedicated recovery metadata, and
-// the dedicated recovery cursor. Dry-run performs no writes.
+// Apply preserves the original all-batches API while using durable batches.
 func Apply(ctx context.Context, pool *pgxpool.Pool, cursorName string, manifest *Manifest, dryRun bool) (*Report, error) {
+	return ApplyWithOptions(ctx, pool, cursorName, manifest, ApplyOptions{DryRun: dryRun})
+}
+
+// ApplyWithOptions performs a manifest-wide conflict preflight before any
+// mutation, then commits bounded batches with durable next_index/report state.
+// Repeating the same run resumes at the first uncommitted candidate.
+func ApplyWithOptions(ctx context.Context, pool *pgxpool.Pool, cursorName string, manifest *Manifest, options ApplyOptions) (*Report, error) {
 	if pool == nil {
 		return nil, errors.New("recovery requires a gold database")
 	}
 	if err := manifest.Validate(cursorName); err != nil {
 		return nil, err
 	}
-	report := &Report{
-		Version: manifestVersion, RunID: manifest.RunID, DryRun: dryRun,
-		CursorName: cursorName, Range: manifest.Range, Candidate: len(manifest.Activities),
-		FamilyCounts: map[string]int{}, Rows: make([]RowResult, 0, len(manifest.Activities)),
-	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	options, err := options.validate()
 	if err != nil {
-		return nil, fmt.Errorf("begin recovery: %w", err)
-	}
-	defer tx.Rollback(ctx)
-
-	var locked bool
-	if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))`, cursorName).Scan(&locked); err != nil {
-		return nil, fmt.Errorf("acquire recovery lock: %w", err)
-	}
-	if !locked {
-		return nil, fmt.Errorf("activity recovery cursor %q is already owned", cursorName)
+		return nil, err
 	}
 	manifestJSON, err := json.Marshal(manifest)
 	if err != nil {
 		return nil, fmt.Errorf("marshal recovery manifest: %w", err)
+	}
+	preflight, err := preflightManifest(ctx, pool, cursorName, manifest, manifestJSON)
+	if err != nil {
+		return nil, err
+	}
+	if options.DryRun {
+		preflight.DryRun = true
+		preflight.Status = "dry_run"
+		return preflight, nil
+	}
+
+	invocationBatches := 0
+	for {
+		report, done, err := applyBatch(ctx, pool, cursorName, manifest, manifestJSON, options)
+		if err != nil {
+			return nil, err
+		}
+		invocationBatches++
+		if done {
+			return report, nil
+		}
+		if options.MaxBatches > 0 && invocationBatches >= options.MaxBatches {
+			report.Paused = true
+			report.Status = "paused"
+			return report, nil
+		}
+		if options.MaxInserted > 0 && report.Inserted >= options.MaxInserted {
+			report.Paused = true
+			report.Status = "paused"
+			return report, nil
+		}
+	}
+}
+
+func newReport(cursorName string, manifest *Manifest) *Report {
+	counts := make(map[string]int, len(manifest.FamilyCounts))
+	for family, count := range manifest.FamilyCounts {
+		counts[family] = count
+	}
+	return &Report{
+		Version: manifestVersion, RunID: manifest.RunID, Status: "pending",
+		CursorName: cursorName, Range: manifest.Range, Candidate: len(manifest.Activities),
+		FamilyCounts: counts, Rows: make([]RowResult, 0, len(manifest.Activities)),
+	}
+}
+
+func acquireRecoveryLock(ctx context.Context, tx pgx.Tx, cursorName string) error {
+	var locked bool
+	if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))`, cursorName).Scan(&locked); err != nil {
+		return fmt.Errorf("acquire recovery lock: %w", err)
+	}
+	if !locked {
+		return fmt.Errorf("activity recovery cursor %q is already owned", cursorName)
+	}
+	return nil
+}
+
+func preflightManifest(ctx context.Context, pool *pgxpool.Pool, cursorName string, manifest *Manifest, manifestJSON []byte) (*Report, error) {
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, fmt.Errorf("begin recovery preflight: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := acquireRecoveryLock(ctx, tx, cursorName); err != nil {
+		return nil, err
 	}
 	var recordedManifest []byte
 	err = tx.QueryRow(ctx, `SELECT manifest FROM activity_recovery_runs WHERE run_id=$1`, manifest.RunID).Scan(&recordedManifest)
@@ -302,8 +394,8 @@ func Apply(ctx context.Context, pool *pgxpool.Pool, cursorName string, manifest 
 		return nil, fmt.Errorf("read existing recovery run: %w", err)
 	}
 
+	report := newReport(cursorName, manifest)
 	for _, activity := range manifest.Activities {
-		report.FamilyCounts[activity.ActivityType]++
 		expectedHash, err := rowHash(activity)
 		if err != nil {
 			return nil, err
@@ -312,7 +404,7 @@ func Apply(ctx context.Context, pool *pgxpool.Pool, cursorName string, manifest 
 		if err != nil {
 			return nil, err
 		}
-		row := RowResult{Identity: activity.Identity(), RowHash: expectedHash}
+		row := RowResult{Identity: activity.Identity(), RowHash: expectedHash, NewlyInserted: !found}
 		if found {
 			actualHash, hashErr := rowHash(existing)
 			if hashErr != nil {
@@ -324,58 +416,151 @@ func Apply(ctx context.Context, pool *pgxpool.Pool, cursorName string, manifest 
 			}
 			report.Preexisting++
 		} else {
-			row.NewlyInserted = true
 			report.Inserted++
 		}
 		report.Rows = append(report.Rows, row)
 	}
-	if dryRun {
-		return report, nil
+	report.NextIndex = len(manifest.Activities)
+	report.Status = "preflight_complete"
+	return report, nil
+}
+
+func applyBatch(ctx context.Context, pool *pgxpool.Pool, cursorName string, manifest *Manifest, manifestJSON []byte, options ApplyOptions) (*Report, bool, error) {
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return nil, false, fmt.Errorf("begin recovery batch: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := acquireRecoveryLock(ctx, tx, cursorName); err != nil {
+		return nil, false, err
 	}
 
-	for i, activity := range manifest.Activities {
-		if report.Rows[i].NewlyInserted {
-			if err := insertActivity(ctx, tx, activity); err != nil {
-				return nil, err
-			}
+	report := newReport(cursorName, manifest)
+	nextIndex := 0
+	storedBatchSize := options.BatchSize
+	var storedManifest, reportJSON []byte
+	var status string
+	err = tx.QueryRow(ctx, `
+		SELECT manifest, report, next_index, status, batch_size
+		FROM activity_recovery_runs WHERE run_id=$1 FOR UPDATE`, manifest.RunID).
+		Scan(&storedManifest, &reportJSON, &nextIndex, &status, &storedBatchSize)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		initialJSON, marshalErr := json.Marshal(report)
+		if marshalErr != nil {
+			return nil, false, marshalErr
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO activity_recovery_runs
+				(run_id, cursor_name, start_ledger, end_ledger, source, code_sha, manifest, report, status, next_index, batch_size)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'running',0,$9)`,
+			manifest.RunID, cursorName, manifest.Range.Start, manifest.Range.End,
+			manifest.Source, manifest.CodeSHA, manifestJSON, initialJSON, options.BatchSize); err != nil {
+			return nil, false, fmt.Errorf("record recovery run: %w", err)
+		}
+	case err != nil:
+		return nil, false, fmt.Errorf("load recovery progress: %w", err)
+	default:
+		if !bytes.Equal(normalizeMetadata(storedManifest), normalizeMetadata(manifestJSON)) {
+			return nil, false, fmt.Errorf("run_id %q already records a different manifest", manifest.RunID)
+		}
+		if storedBatchSize != options.BatchSize {
+			return nil, false, fmt.Errorf("run %q batch_size=%d, cannot resume with %d", manifest.RunID, storedBatchSize, options.BatchSize)
+		}
+		if err := json.Unmarshal(reportJSON, report); err != nil {
+			return nil, false, fmt.Errorf("decode recovery progress report: %w", err)
+		}
+		if status == "completed" {
+			return report, true, nil
 		}
 	}
-	reportJSON, err := json.Marshal(report)
-	if err != nil {
-		return nil, fmt.Errorf("marshal recovery report: %w", err)
+
+	end := nextIndex + options.BatchSize
+	if end > len(manifest.Activities) {
+		end = len(manifest.Activities)
 	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO activity_recovery_runs
-			(run_id, cursor_name, start_ledger, end_ledger, source, code_sha, manifest, report)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-		ON CONFLICT (run_id) DO NOTHING`,
-		manifest.RunID, cursorName, manifest.Range.Start, manifest.Range.End,
-		manifest.Source, manifest.CodeSHA, manifestJSON, reportJSON); err != nil {
-		return nil, fmt.Errorf("record recovery run: %w", err)
-	}
-	for _, row := range report.Rows {
-		if _, err := tx.Exec(ctx, `
+	for nextIndex < end {
+		if options.MaxInserted > 0 && report.Inserted >= options.MaxInserted {
+			break
+		}
+		activity := manifest.Activities[nextIndex]
+		expectedHash, err := rowHash(activity)
+		if err != nil {
+			return nil, false, err
+		}
+		existing, found, err := loadActivity(ctx, tx, activity.Identity())
+		if err != nil {
+			return nil, false, err
+		}
+		row := RowResult{Identity: activity.Identity(), RowHash: expectedHash}
+		if found {
+			actualHash, err := rowHash(existing)
+			if err != nil {
+				return nil, false, err
+			}
+			if actualHash != expectedHash {
+				return nil, false, fmt.Errorf("activity identity conflict after preflight %s", identityKey(activity.Identity()))
+			}
+			report.Preexisting++
+		} else {
+			if err := insertActivity(ctx, tx, activity); err != nil {
+				return nil, false, err
+			}
+			row.NewlyInserted = true
+			report.Inserted++
+		}
+		tag, err := tx.Exec(ctx, `
 			INSERT INTO activity_recovery_rows
 				(run_id, tx_hash, event_index, activity_timestamp, row_hash, newly_inserted)
-			VALUES ($1,$2,$3,$4,$5,$6)
-			ON CONFLICT DO NOTHING`,
+			VALUES ($1,$2,$3,$4,$5,$6)`,
 			manifest.RunID, row.Identity.TxHash, row.Identity.EventIndex,
-			row.Identity.Timestamp, row.RowHash, row.NewlyInserted); err != nil {
-			return nil, fmt.Errorf("record recovery row: %w", err)
+			row.Identity.Timestamp, row.RowHash, row.NewlyInserted)
+		if err != nil {
+			return nil, false, fmt.Errorf("record recovery row %s: %w", identityKey(row.Identity), err)
 		}
+		if tag.RowsAffected() != 1 {
+			return nil, false, fmt.Errorf("record recovery row %s affected %d rows, want 1", identityKey(row.Identity), tag.RowsAffected())
+		}
+		report.Rows = append(report.Rows, row)
+		nextIndex++
+	}
+
+	done := nextIndex == len(manifest.Activities)
+	report.NextIndex = nextIndex
+	report.Batches++
+	report.Paused = !done
+	if done {
+		report.Status = "completed"
+	} else {
+		report.Status = "running"
+	}
+	reportJSON, err = json.Marshal(report)
+	if err != nil {
+		return nil, false, fmt.Errorf("marshal recovery report: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE activity_recovery_runs
+		SET report=$2, status=$3, next_index=$4, batches=$5,
+		    completed_at=CASE WHEN $3='completed' THEN now() ELSE NULL END
+		WHERE run_id=$1`,
+		manifest.RunID, reportJSON, report.Status, nextIndex, report.Batches); err != nil {
+		return nil, false, fmt.Errorf("checkpoint recovery batch: %w", err)
+	}
+	cursorLedger, cursorIndex := manifest.Range.Start-1, nextIndex
+	if done {
+		cursorLedger, cursorIndex = manifest.Range.End, 0
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO cursors (name, kind, ledger, event_index, updated_at)
-		VALUES ($1, 'event_backfill'::cursor_kind, $2, 0, now())
-		ON CONFLICT (name) DO UPDATE SET
-			ledger = GREATEST(cursors.ledger, EXCLUDED.ledger),
-			updated_at = now()`, cursorName, manifest.Range.End); err != nil {
-		return nil, fmt.Errorf("advance recovery cursor: %w", err)
+		VALUES ($1, 'event_backfill'::cursor_kind, $2, $3, now())
+		ON CONFLICT (name) DO UPDATE SET ledger=$2, event_index=$3, updated_at=now()`,
+		cursorName, cursorLedger, cursorIndex); err != nil {
+		return nil, false, fmt.Errorf("advance recovery cursor: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("commit recovery: %w", err)
+		return nil, false, fmt.Errorf("commit recovery batch: %w", err)
 	}
-	return report, nil
+	return report, done, nil
 }
 
 // Rollback deletes only rows marked newly inserted whose current content still
@@ -407,7 +592,8 @@ func Rollback(ctx context.Context, pool *pgxpool.Pool, cursorName, runID string)
 		SELECT tx_hash, event_index, activity_timestamp, row_hash
 		FROM activity_recovery_rows
 		WHERE run_id=$1 AND newly_inserted
-		ORDER BY tx_hash, event_index, activity_timestamp`, runID)
+		ORDER BY tx_hash, event_index, activity_timestamp
+		FOR UPDATE`, runID)
 	if err != nil {
 		return fmt.Errorf("load rollback manifest: %w", err)
 	}
@@ -428,7 +614,7 @@ func Rollback(ctx context.Context, pool *pgxpool.Pool, cursorName, runID string)
 		return err
 	}
 	for _, candidate := range candidates {
-		current, found, err := loadActivity(ctx, tx, candidate.identity)
+		current, found, err := loadActivityForUpdate(ctx, tx, candidate.identity)
 		if err != nil {
 			return err
 		}
@@ -444,27 +630,43 @@ func Rollback(ctx context.Context, pool *pgxpool.Pool, cursorName, runID string)
 		}
 	}
 	for _, candidate := range candidates {
-		if _, err := tx.Exec(ctx, `
+		tag, err := tx.Exec(ctx, `
 			DELETE FROM blend_activities
 			WHERE tx_hash=$1 AND event_index=$2 AND timestamp=$3`,
-			candidate.identity.TxHash, candidate.identity.EventIndex, candidate.identity.Timestamp.UTC()); err != nil {
+			candidate.identity.TxHash, candidate.identity.EventIndex, candidate.identity.Timestamp.UTC())
+		if err != nil {
 			return fmt.Errorf("delete recovered activity: %w", err)
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("delete recovered activity %s affected %d rows, want 1", identityKey(candidate.identity), tag.RowsAffected())
 		}
 	}
 	return tx.Commit(ctx)
 }
 
 func loadActivity(ctx context.Context, tx pgx.Tx, identity Identity) (Activity, bool, error) {
+	return loadActivityWithLock(ctx, tx, identity, false)
+}
+
+func loadActivityForUpdate(ctx context.Context, tx pgx.Tx, identity Identity) (Activity, bool, error) {
+	return loadActivityWithLock(ctx, tx, identity, true)
+}
+
+func loadActivityWithLock(ctx context.Context, tx pgx.Tx, identity Identity, forUpdate bool) (Activity, bool, error) {
 	var activity Activity
 	var metadata []byte
-	err := tx.QueryRow(ctx, `
+	query := `
 		SELECT address, protocol, activity_type::text, contract,
 		       COALESCE(asset_id,''), COALESCE(asset_symbol,''),
 		       COALESCE(amount::text,''), COALESCE(usd_value::text,''),
 		       COALESCE(share_amount::text,''), COALESCE(share_type,''),
 		       COALESCE(counterparty,''), metadata, tx_hash, ledger, event_index, timestamp
 		FROM blend_activities
-		WHERE tx_hash=$1 AND event_index=$2 AND timestamp=$3`,
+		WHERE tx_hash=$1 AND event_index=$2 AND timestamp=$3`
+	if forUpdate {
+		query += ` FOR UPDATE`
+	}
+	err := tx.QueryRow(ctx, query,
 		identity.TxHash, identity.EventIndex, identity.Timestamp.UTC()).Scan(
 		&activity.Address, &activity.Protocol, &activity.ActivityType, &activity.Contract,
 		&activity.AssetID, &activity.AssetSymbol, &activity.Amount, &activity.USDValue,

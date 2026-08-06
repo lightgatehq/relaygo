@@ -5,7 +5,22 @@ import "testing"
 func leg(address, contract, asset, kind, amount string, active bool) Leg {
 	return Leg{
 		Identity: Identity{Address: address, Contract: contract, Asset: asset, PositionType: kind},
-		Amount:   amount, Active: active,
+		Amount:   amount, Active: active, Boundary: 123,
+	}
+}
+
+func TestCensusRejectsMissingAndMismatchedRowBoundaries(t *testing.T) {
+	t.Parallel()
+	for _, boundary := range []int64{0, 122, 124} {
+		row := leg("A", "C", "X", "supply", "10", true)
+		row.Boundary = boundary
+		report, err := Census(input(row), input())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report.Summary.Unresolved != 1 || report.Summary.Missing != 0 {
+			t.Fatalf("boundary %d was admitted: %+v", boundary, report.Summary)
+		}
 	}
 }
 

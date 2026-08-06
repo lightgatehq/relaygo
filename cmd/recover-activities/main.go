@@ -37,8 +37,9 @@ func main() {
 func run(args []string) error {
 	fs := flag.NewFlagSet("recover-activities", flag.ContinueOnError)
 	var dsn, manifestPath, outputPath, cursorName, rollbackRun string
-	var generateConfig, runID, codeSHA, families string
+	var generateConfig, runID, codeSHA, families, seedCursor string
 	var seedCheckpoint int64
+	var batchSize, maxBatches, maxInserted int
 	var dryRun bool
 	fs.StringVar(&dsn, "gold-dsn", os.Getenv("LIGHTGATE_GOLD_DSN"), "gold Postgres DSN")
 	fs.StringVar(&manifestPath, "manifest", "", "bounded decoder manifest JSON")
@@ -50,7 +51,11 @@ func run(args []string) error {
 	fs.StringVar(&codeSHA, "code-sha", "", "decoder/fold source revision for generation")
 	fs.StringVar(&families, "families", "", "comma-separated exact admitted activity families")
 	fs.Int64Var(&seedCheckpoint, "seed-checkpoint", 0, "exact complete fold checkpoint at start_ledger-1")
+	fs.StringVar(&seedCursor, "seed-cursor", "", "validated live fold cursor containing the seed checkpoint")
 	fs.BoolVar(&dryRun, "dry-run", false, "preflight only; perform zero writes")
+	fs.IntVar(&batchSize, "batch-size", 500, "durable apply batch size (1-10000)")
+	fs.IntVar(&maxBatches, "max-batches", 0, "pause after this many batches in one invocation (0 unlimited)")
+	fs.IntVar(&maxInserted, "max-inserted", 0, "pause when cumulative inserted rows reaches this threshold (0 unlimited)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -58,7 +63,7 @@ func run(args []string) error {
 		if manifestPath != "" || rollbackRun != "" || dryRun {
 			return errors.New("--generate-config cannot be combined with --manifest, --rollback, or --dry-run")
 		}
-		return generateManifest(generateConfig, outputPath, runID, codeSHA, families, seedCheckpoint)
+		return generateManifest(generateConfig, outputPath, runID, codeSHA, families, seedCheckpoint, seedCursor)
 	}
 	if dsn == "" || cursorName == "" {
 		return errors.New("--gold-dsn and --cursor are required")
@@ -90,7 +95,9 @@ func run(args []string) error {
 	if err := decoder.Decode(&manifest); err != nil {
 		return fmt.Errorf("decode manifest: %w", err)
 	}
-	report, err := recovery.Apply(ctx, pool, cursorName, &manifest, dryRun)
+	report, err := recovery.ApplyWithOptions(ctx, pool, cursorName, &manifest, recovery.ApplyOptions{
+		DryRun: dryRun, BatchSize: batchSize, MaxBatches: maxBatches, MaxInserted: maxInserted,
+	})
 	if err != nil {
 		return err
 	}
@@ -105,7 +112,7 @@ func run(args []string) error {
 	return nil
 }
 
-func generateManifest(configPath, outputPath, runID, codeSHA, familyList string, seedCheckpoint int64) error {
+func generateManifest(configPath, outputPath, runID, codeSHA, familyList string, seedCheckpoint int64, seedCursor string) error {
 	if outputPath == "" || runID == "" || codeSHA == "" || familyList == "" {
 		return errors.New("generation requires --output, --run-id, --code-sha, and --families")
 	}
@@ -127,7 +134,7 @@ func generateManifest(configPath, outputPath, runID, codeSHA, familyList string,
 	builder, err := recovery.NewBuilder(runID, cfg.Replay.Source, codeSHA, fingerprint, recovery.Range{
 		Start: cfg.Replay.StartLedger,
 		End:   cfg.Replay.EndLedger,
-	}, seedCheckpoint, families)
+	}, seedCheckpoint, seedCursor, families)
 	if err != nil {
 		return err
 	}
@@ -174,6 +181,7 @@ func generateManifest(configPath, outputPath, runID, codeSHA, familyList string,
 		Store: orion.New(gold.Pool()), Metrics: metrics, Health: health, Logger: slog.Default(),
 		ActivityManifestMode:       true,
 		ActivityManifestSeedLedger: seedCheckpoint,
+		ActivityManifestSeedCursor: seedCursor,
 		ActivityManifestSink:       builder.AddBinding,
 	}
 	if err := service.Run(ctx); err != nil {

@@ -18,6 +18,7 @@ func fixtureManifest() Manifest {
 		CodeSHA:           strings.Repeat("a", 40),
 		ConfigFingerprint: strings.Repeat("c", 64),
 		SeedCheckpoint:    99,
+		SeedCursor:        "relay_blend_live",
 		Range:             Range{Start: 100, End: 110},
 		FamilyPolicy: []string{
 			"fill_auction", "supply",
@@ -43,6 +44,7 @@ func TestManifestValidateSafety(t *testing.T) {
 		{"outside range", func(m *Manifest) { m.Activities[0].Ledger = 111 }, "outside"},
 		{"unknown family", func(m *Manifest) { m.Activities[0].ActivityType = "deposit" }, "family_policy"},
 		{"duplicate identity", func(m *Manifest) { m.Activities = append(m.Activities, m.Activities[0]) }, "duplicate"},
+		{"recovery seed cursor", func(m *Manifest) { m.SeedCursor = "activity_recovery_v1_06" }, "seed_cursor"},
 	}
 	for _, tt := range tests {
 		tt := tt
@@ -57,6 +59,20 @@ func TestManifestValidateSafety(t *testing.T) {
 				t.Fatalf("Validate() error=%v, want substring %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestApplyOptionsBounds(t *testing.T) {
+	t.Parallel()
+	if got, err := (ApplyOptions{}).validate(); err != nil || got.BatchSize != 500 {
+		t.Fatalf("default options=%+v error=%v", got, err)
+	}
+	for _, options := range []ApplyOptions{
+		{BatchSize: -1}, {BatchSize: 10_001}, {BatchSize: 1, MaxBatches: -1}, {BatchSize: 1, MaxInserted: -1},
+	} {
+		if _, err := options.validate(); err == nil {
+			t.Fatalf("invalid options accepted: %+v", options)
+		}
 	}
 }
 
@@ -102,7 +118,7 @@ func TestBuilderCountsFamiliesAndRejectsDuplicatesAndUnknowns(t *testing.T) {
 	t.Parallel()
 	builder, err := NewBuilder(
 		"builder-test", "bronze", strings.Repeat("b", 40), strings.Repeat("c", 64),
-		Range{Start: 100, End: 110}, 99, []string{"supply", "fill_auction"},
+		Range{Start: 100, End: 110}, 99, "relay_blend_live", []string{"supply", "fill_auction"},
 	)
 	if err != nil {
 		t.Fatal(err)

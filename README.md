@@ -52,10 +52,11 @@ canonical activity candidates. Bronze gaps and CDP missing objects or sequence
 mismatches fail the run.
 
 Copy `relay.activity-recovery.example.yaml`, pin `[L_floor,L_end]`, the deployed
-network/registry, and a dedicated `activity_recovery_*` cursor. A range starting
-above ledger 1 requires an existing complete fold checkpoint at exactly
-`L_floor-1`; the generator refuses an absent or earlier seed rather than
-silently widening the range or folding with empty prior state.
+network/registry, and a dedicated `activity_recovery_*` lock/cursor. A range
+starting above ledger 1 requires an existing complete fold checkpoint at
+exactly `L_floor-1` under a separately named validated live fold cursor. The
+generator refuses the recovery cursor as a seed source, an absent/earlier
+checkpoint, silent range widening, or empty prior state.
 
 Generate the candidate manifest:
 
@@ -64,6 +65,7 @@ export RELAY_SHA="$(git rev-parse HEAD)"
 GOWORK=off go run ./cmd/recover-activities \
   --generate-config relay.activity-recovery.yaml \
   --seed-checkpoint $((L_floor - 1)) \
+  --seed-cursor relay_blend_mainnet \
   --run-id v1-06-mainnet-YYYYMMDD \
   --code-sha "$RELAY_SHA" \
   --families supply,supply_collateral,withdraw_collateral,claim,new_auction,fill_auction,delete_auction,set_status,set_reserve,queue_set_reserve,cancel_set_reserve,update_pool,set_admin,gulp,gulp_emissions,reserve_emission_update,defaulted_debt \
@@ -71,12 +73,12 @@ GOWORK=off go run ./cmd/recover-activities \
 sha256sum evidence/activity-recovery-candidates.json
 ```
 
-For a range beginning at ledger 1, omit `--seed-checkpoint`. For CDP, use the
-same command with a config derived from `relay.cdp.example.yaml`; CDP mode opens
-no Bronze handle. The manifest records source, exact bounds, code SHA,
-fold-config fingerprint, exact seed checkpoint, deterministically sorted
-identities, and exact per-family counts. Duplicate identities, unknown
-families, quarantined events, and incomplete coverage are fatal.
+For a range beginning at ledger 1, omit both seed flags. For CDP, use the same
+command with a config derived from `relay.cdp.example.yaml`; CDP mode opens no
+Bronze handle. The manifest records source, exact bounds, code SHA, fold-config
+fingerprint, exact seed cursor/checkpoint, deterministically sorted identities,
+and exact per-family counts. Duplicate identities, unknown families,
+quarantined events, and incomplete coverage are fatal.
 
 Migration `025_activity_recovery_runs.sql` provides dedicated run/rollback
 metadata. Apply rejects rows outside the range, duplicate identities, unknown
@@ -94,12 +96,18 @@ GOWORK=off go run ./cmd/recover-activities \
 ```
 
 Apply uses the same command without `--dry-run` and with the generated manifest.
-It writes only
+Before any mutation it preflights every manifest identity. Writes then commit in
+durable bounded batches; rerunning the identical command resumes at the recorded
+`next_index`. `--batch-size` is fixed per run, `--max-batches` pauses an
+invocation at a batch boundary, and `--max-inserted` stops exactly at the
+cumulative insertion threshold. Raise a threshold and rerun to continue. Apply
+writes only
 `blend_activities`, `activity_recovery_runs`, `activity_recovery_rows`, and the
 dedicated cursor. It never invokes the normal gold writer. The report records
 every full activity identity, content hash, pre-existing row, and newly inserted
-row. A rerun is idempotent. Rollback is content-gated and deletes only rows
-recorded as newly inserted:
+row. A completed rerun is idempotent. Rollback locks both recovery metadata and
+target activity rows, content-gates each deletion, and requires exactly one
+deleted row per recorded insertion:
 
 ```sh
 GOWORK=off go run ./cmd/recover-activities \
@@ -120,6 +128,8 @@ exports at one common positive ledger. Each leg identity is exactly
 active status, and the common boundary. Both inputs require immutable
 provenance. Output is identity-sorted JSON with `matched`,
 `missing_from_gold`, `stale_in_gold`, `amount_mismatch`, and `unresolved`.
+Rows with a missing, non-positive, or mismatched per-row boundary are rejected
+as `unresolved`; the tool never overwrites them with the input boundary.
 
 ```sh
 GOWORK=off go run ./cmd/reconcile-positions \
