@@ -120,10 +120,14 @@ func generateManifest(configPath, outputPath, runID, codeSHA, familyList string,
 		return errors.New("generation config cursor.name must begin with activity_recovery_")
 	}
 	families := splitFamilies(familyList)
-	builder, err := recovery.NewBuilder(runID, cfg.Replay.Source, codeSHA, recovery.Range{
+	fingerprint, err := relay.RelayStateConfigFingerprint(cfg)
+	if err != nil {
+		return fmt.Errorf("fingerprint generation config: %w", err)
+	}
+	builder, err := recovery.NewBuilder(runID, cfg.Replay.Source, codeSHA, fingerprint, recovery.Range{
 		Start: cfg.Replay.StartLedger,
 		End:   cfg.Replay.EndLedger,
-	}, families)
+	}, seedCheckpoint, families)
 	if err != nil {
 		return err
 	}

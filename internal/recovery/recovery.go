@@ -49,14 +49,16 @@ type Activity struct {
 
 // Manifest is the immutable decoder output consumed by the operator tool.
 type Manifest struct {
-	Version      int            `json:"version"`
-	RunID        string         `json:"run_id"`
-	Source       string         `json:"source"`
-	CodeSHA      string         `json:"code_sha"`
-	FamilyPolicy []string       `json:"family_policy"`
-	FamilyCounts map[string]int `json:"family_counts"`
-	Range        Range          `json:"range"`
-	Activities   []Activity     `json:"activities"`
+	Version           int            `json:"version"`
+	RunID             string         `json:"run_id"`
+	Source            string         `json:"source"`
+	CodeSHA           string         `json:"code_sha"`
+	ConfigFingerprint string         `json:"config_fingerprint"`
+	SeedCheckpoint    int64          `json:"seed_checkpoint"`
+	FamilyPolicy      []string       `json:"family_policy"`
+	FamilyCounts      map[string]int `json:"family_counts"`
+	Range             Range          `json:"range"`
+	Activities        []Activity     `json:"activities"`
 }
 
 // Identity is the canonical Timescale activity identity.
@@ -96,11 +98,20 @@ func (m *Manifest) Validate(cursorName string) error {
 	if m.RunID == "" || m.CodeSHA == "" {
 		return errors.New("manifest run_id and code_sha are required")
 	}
+	if m.ConfigFingerprint == "" {
+		return errors.New("manifest config_fingerprint is required")
+	}
 	if m.Source != "bronze" && m.Source != "cdp" {
 		return errors.New("manifest source must be bronze or cdp")
 	}
 	if m.Range.Start <= 0 || m.Range.End < m.Range.Start {
 		return errors.New("manifest requires a positive exact inclusive ledger range")
+	}
+	if m.Range.Start == 1 && m.SeedCheckpoint != 0 {
+		return errors.New("manifest starting at ledger 1 must not name a seed checkpoint")
+	}
+	if m.Range.Start > 1 && m.SeedCheckpoint != m.Range.Start-1 {
+		return fmt.Errorf("manifest seed_checkpoint=%d, want exact L_floor-1=%d", m.SeedCheckpoint, m.Range.Start-1)
 	}
 	if !strings.HasPrefix(cursorName, "activity_recovery_") {
 		return errors.New("cursor name must begin with activity_recovery_; live fold cursors are forbidden")
@@ -165,10 +176,11 @@ type Builder struct {
 }
 
 // NewBuilder constructs a bounded manifest collector.
-func NewBuilder(runID, source, codeSHA string, ledgerRange Range, families []string) (*Builder, error) {
+func NewBuilder(runID, source, codeSHA, configFingerprint string, ledgerRange Range, seedCheckpoint int64, families []string) (*Builder, error) {
 	b := &Builder{
 		manifest: Manifest{
 			Version: manifestVersion, RunID: runID, Source: source, CodeSHA: codeSHA,
+			ConfigFingerprint: configFingerprint, SeedCheckpoint: seedCheckpoint,
 			Range: ledgerRange, FamilyPolicy: append([]string(nil), families...),
 			FamilyCounts: map[string]int{},
 		},
@@ -183,8 +195,11 @@ func NewBuilder(runID, source, codeSHA string, ledgerRange Range, families []str
 		b.allowed[family] = struct{}{}
 		b.manifest.FamilyCounts[family] = 0
 	}
-	if runID == "" || codeSHA == "" || ledgerRange.Start <= 0 || ledgerRange.End < ledgerRange.Start {
-		return nil, errors.New("manifest builder requires run_id, code_sha, and a positive exact range")
+	if runID == "" || codeSHA == "" || configFingerprint == "" || ledgerRange.Start <= 0 || ledgerRange.End < ledgerRange.Start {
+		return nil, errors.New("manifest builder requires run_id, code_sha, config_fingerprint, and a positive exact range")
+	}
+	if (ledgerRange.Start == 1 && seedCheckpoint != 0) || (ledgerRange.Start > 1 && seedCheckpoint != ledgerRange.Start-1) {
+		return nil, errors.New("manifest builder seed must be exactly L_floor-1, or zero at ledger 1")
 	}
 	if source != "bronze" && source != "cdp" {
 		return nil, errors.New("manifest builder source must be bronze or cdp")
