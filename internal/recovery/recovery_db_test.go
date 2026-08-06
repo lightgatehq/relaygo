@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,6 +94,27 @@ func TestApplyIdempotencyRollbackAndNonActivityInvariant(t *testing.T) {
 	if got := activityCount(t, pool); got != 0 {
 		t.Fatalf("rollback left %d activities", got)
 	}
+	var status string
+	var rolledBackAt *time.Time
+	var auditRows int
+	if err := pool.QueryRow(ctx, `
+		SELECT r.status, r.rolled_back_at, count(rr.run_id)
+		FROM activity_recovery_runs r
+		LEFT JOIN activity_recovery_rows rr ON rr.run_id=r.run_id
+		WHERE r.run_id=$1
+		GROUP BY r.status, r.rolled_back_at`, manifest.RunID).
+		Scan(&status, &rolledBackAt, &auditRows); err != nil {
+		t.Fatal(err)
+	}
+	if status != "rolled_back" || rolledBackAt == nil || auditRows != 1 {
+		t.Fatalf("completed rollback audit status=%q at=%v rows=%d", status, rolledBackAt, auditRows)
+	}
+	if _, err := Apply(ctx, pool, cursor, &manifest, false); err == nil || !strings.Contains(err.Error(), "rolled_back") {
+		t.Fatalf("completed rolled-back run resumed: %v", err)
+	}
+	if err := Rollback(ctx, pool, cursor, manifest.RunID); err != nil {
+		t.Fatalf("repeated rollback should be idempotent: %v", err)
+	}
 }
 
 func TestApplyDurableBatchPauseResumeAndRestart(t *testing.T) {
@@ -138,6 +160,54 @@ func TestApplyDurableBatchPauseResumeAndRestart(t *testing.T) {
 	}
 	if restarted.Inserted != 3 || restarted.Batches != 3 || activityCount(t, pool) != 3 {
 		t.Fatalf("completed restart was not idempotent: %#v", restarted)
+	}
+}
+
+func TestPausedApplyRollbackIsTerminalAndAudited(t *testing.T) {
+	pool := recoveryTestPool(t)
+	ctx := context.Background()
+	manifest := fixtureManifest()
+	base := manifest.Activities[0]
+	for i := 1; i < 3; i++ {
+		a := base
+		a.TxHash = fmt.Sprintf("paused-rollback-%d", i)
+		a.EventIndex = int32(i)
+		a.Timestamp = base.Timestamp.Add(time.Duration(i) * time.Second)
+		manifest.Activities = append(manifest.Activities, a)
+	}
+	manifest.FamilyCounts = nil
+	cursor := "activity_recovery_paused_rollback"
+	options := ApplyOptions{BatchSize: 1, MaxBatches: 1}
+	paused, err := ApplyWithOptions(ctx, pool, cursor, &manifest, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !paused.Paused || paused.NextIndex != 1 || activityCount(t, pool) != 1 {
+		t.Fatalf("run did not pause after first durable batch: %#v", paused)
+	}
+	if err := Rollback(ctx, pool, cursor, manifest.RunID); err != nil {
+		t.Fatal(err)
+	}
+	if got := activityCount(t, pool); got != 0 {
+		t.Fatalf("paused rollback left %d activities", got)
+	}
+	var status string
+	var nextIndex, rows int
+	var rolledBackAt *time.Time
+	if err := pool.QueryRow(ctx, `
+		SELECT r.status, r.next_index, r.rolled_back_at, count(rr.run_id)
+		FROM activity_recovery_runs r
+		LEFT JOIN activity_recovery_rows rr ON rr.run_id=r.run_id
+		WHERE r.run_id=$1
+		GROUP BY r.status, r.next_index, r.rolled_back_at`, manifest.RunID).
+		Scan(&status, &nextIndex, &rolledBackAt, &rows); err != nil {
+		t.Fatal(err)
+	}
+	if status != "rolled_back" || nextIndex != 1 || rolledBackAt == nil || rows != 1 {
+		t.Fatalf("paused rollback lost audit: status=%q next=%d at=%v rows=%d", status, nextIndex, rolledBackAt, rows)
+	}
+	if _, err := ApplyWithOptions(ctx, pool, cursor, &manifest, options); err == nil || !strings.Contains(err.Error(), "rolled_back") {
+		t.Fatalf("paused rolled-back run resumed: %v", err)
 	}
 }
 

@@ -107,7 +107,9 @@ dedicated cursor. It never invokes the normal gold writer. The report records
 every full activity identity, content hash, pre-existing row, and newly inserted
 row. A completed rerun is idempotent. Rollback locks both recovery metadata and
 target activity rows, content-gates each deletion, and requires exactly one
-deleted row per recorded insertion:
+deleted row per recorded insertion. The same transaction marks the run
+`rolled_back`, timestamps it, and preserves its manifest/progress/row audit;
+that terminal run ID can never resume:
 
 ```sh
 GOWORK=off go run ./cmd/recover-activities \

@@ -386,10 +386,13 @@ func preflightManifest(ctx context.Context, pool *pgxpool.Pool, cursorName strin
 		return nil, err
 	}
 	var recordedManifest []byte
-	err = tx.QueryRow(ctx, `SELECT manifest FROM activity_recovery_runs WHERE run_id=$1`, manifest.RunID).Scan(&recordedManifest)
+	var recordedStatus string
+	err = tx.QueryRow(ctx, `SELECT manifest, status FROM activity_recovery_runs WHERE run_id=$1`, manifest.RunID).Scan(&recordedManifest, &recordedStatus)
 	switch {
 	case err == nil && !bytes.Equal(normalizeMetadata(recordedManifest), normalizeMetadata(manifestJSON)):
 		return nil, fmt.Errorf("run_id %q already records a different manifest", manifest.RunID)
+	case err == nil && recordedStatus == "rolled_back":
+		return nil, fmt.Errorf("run %q is rolled_back and cannot be resumed", manifest.RunID)
 	case err != nil && !errors.Is(err, pgx.ErrNoRows):
 		return nil, fmt.Errorf("read existing recovery run: %w", err)
 	}
@@ -466,6 +469,9 @@ func applyBatch(ctx context.Context, pool *pgxpool.Pool, cursorName string, mani
 		}
 		if storedBatchSize != options.BatchSize {
 			return nil, false, fmt.Errorf("run %q batch_size=%d, cannot resume with %d", manifest.RunID, storedBatchSize, options.BatchSize)
+		}
+		if status == "rolled_back" {
+			return nil, false, fmt.Errorf("run %q is rolled_back and cannot be resumed", manifest.RunID)
 		}
 		if err := json.Unmarshal(reportJSON, report); err != nil {
 			return nil, false, fmt.Errorf("decode recovery progress report: %w", err)
@@ -581,12 +587,20 @@ func Rollback(ctx context.Context, pool *pgxpool.Pool, cursorName, runID string)
 	if !locked {
 		return fmt.Errorf("activity recovery cursor %q is already owned", cursorName)
 	}
-	var recordedCursor string
-	if err := tx.QueryRow(ctx, `SELECT cursor_name FROM activity_recovery_runs WHERE run_id=$1`, runID).Scan(&recordedCursor); err != nil {
+	var recordedCursor, status string
+	var reportJSON []byte
+	if err := tx.QueryRow(ctx, `
+		SELECT cursor_name, status, report
+		FROM activity_recovery_runs
+		WHERE run_id=$1
+		FOR UPDATE`, runID).Scan(&recordedCursor, &status, &reportJSON); err != nil {
 		return fmt.Errorf("load recovery run: %w", err)
 	}
 	if recordedCursor != cursorName {
 		return fmt.Errorf("run %q belongs to cursor %q, not %q", runID, recordedCursor, cursorName)
+	}
+	if status == "rolled_back" {
+		return nil
 	}
 	rows, err := tx.Query(ctx, `
 		SELECT tx_hash, event_index, activity_timestamp, row_hash
@@ -641,7 +655,30 @@ func Rollback(ctx context.Context, pool *pgxpool.Pool, cursorName, runID string)
 			return fmt.Errorf("delete recovered activity %s affected %d rows, want 1", identityKey(candidate.identity), tag.RowsAffected())
 		}
 	}
-	return tx.Commit(ctx)
+	var report Report
+	if err := json.Unmarshal(reportJSON, &report); err != nil {
+		return fmt.Errorf("decode rollback audit report: %w", err)
+	}
+	report.Status = "rolled_back"
+	report.Paused = false
+	reportJSON, err = json.Marshal(report)
+	if err != nil {
+		return fmt.Errorf("encode rollback audit report: %w", err)
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE activity_recovery_runs
+		SET status='rolled_back', report=$2, rolled_back_at=now()
+		WHERE run_id=$1 AND status <> 'rolled_back'`, runID, reportJSON)
+	if err != nil {
+		return fmt.Errorf("mark recovery run rolled_back: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("mark recovery run %q rolled_back affected %d rows, want 1", runID, tag.RowsAffected())
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit recovery rollback: %w", err)
+	}
+	return nil
 }
 
 func loadActivity(ctx context.Context, tx pgx.Tx, identity Identity) (Activity, bool, error) {
