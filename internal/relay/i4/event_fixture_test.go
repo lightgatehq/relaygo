@@ -173,6 +173,13 @@ func requireNonemptyGold(t *testing.T, label string, snap *goldSnapshot) {
 	}
 }
 
+func validateD7ReplicaCount(replicas int) error {
+	if replicas < 2 {
+		return fmt.Errorf("D7 requires >= 2 shared-nothing replicas (got %d)", replicas)
+	}
+	return nil
+}
+
 // TestI4_EventRoutedNonemptyReplicas is the dedicated D7 assertion: the LIVE
 // event-routed svc.Run path folds the event-bearing fixture on at least two
 // shared-nothing replicas, every node captures NON-EMPTY valuation gold, and
@@ -210,8 +217,8 @@ func TestI4_EventRoutedNonemptyReplicas(t *testing.T) {
 			replicas = n
 		}
 	}
-	if replicas < 2 {
-		t.Fatalf("D7 requires >= 2 shared-nothing replicas (RELAY_I4_REPLICAS=%d) — refusing to grade a single-path run as multi-relay consistency", replicas)
+	if err := validateD7ReplicaCount(replicas); err != nil {
+		t.Fatalf("%v — refusing to grade a single-path run as multi-relay consistency", err)
 	}
 
 	start, end := bronzeRange(fx.Bronze)
@@ -264,6 +271,32 @@ func TestI4_EventRoutedNonemptyReplicas(t *testing.T) {
 
 	t.Logf("I4_D7_MARKER fixture=%s range=%d-%d replicas=%d gold_rows=%d summary_rows=%d digest=%s",
 		filepath.Base(fixturePath), start, end, replicas, goldRowTotal(ref), summaryRowTotal(ref), ref.digest)
+}
+
+func TestD7EventlessAndSingleReplicaControlsFail(t *testing.T) {
+	t.Parallel()
+	w := buildHandoverBronze(t)
+	raw := eventFixtureFromHandover(w)
+	for i := range raw.Ledgers {
+		raw.Ledgers[i].Events = nil
+	}
+	encoded, err := marshalEventFixture(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "eventless.json")
+	if err := os.WriteFile(path, encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadEventFixture(path); err == nil || !strings.Contains(err.Error(), "eventless") {
+		t.Fatalf("eventless control error=%v", err)
+	}
+	if err := validateD7ReplicaCount(1); err == nil {
+		t.Fatal("single-replica control did not fail")
+	}
+	if err := validateD7ReplicaCount(2); err != nil {
+		t.Fatalf("healthy replica count rejected: %v", err)
+	}
 }
 
 // TestEventFixtureMatchesBuilder pins the committed event fixture to the
