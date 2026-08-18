@@ -206,7 +206,96 @@ type RelayQueueConfig struct {
 }
 
 type RelayRegistryConfig struct {
-	Blend RelayBlendConfig `yaml:"blend"`
+	Blend    RelayBlendConfig    `yaml:"blend"`
+	Aquarius RelayAquariusConfig `yaml:"aquarius"`
+	Soroswap RelaySoroswapConfig `yaml:"soroswap"`
+	Fxdao    RelayFxdaoConfig    `yaml:"fxdao"`
+}
+
+// RelaySoroswapConfig registers the Soroswap adapter. Soroswap is a
+// Uniswap-V2 clone: the factory is the pair-discovery authority (its
+// `new_pair` events + PairAddressesNIndexed registry writes enumerate every
+// pair), each pair IS its own SEP-41 LP token (Balance writes on the pair
+// carry LP positions), and there is no reward machinery. The contract set is
+// hand-curated deployment data mirroring the frozen soroswap.pubnet.toml pin
+// file; a full-history fold discovers the complete pair set from the factory,
+// while ContractIDs pins the curated verification pairs up front.
+type RelaySoroswapConfig struct {
+	Enabled    bool   `yaml:"enabled"`
+	AdapterID  string `yaml:"adapter_id"`
+	ProtocolID string `yaml:"protocol_id"`
+	// Factories are the pair-discovery authorities: their `new_pair` contract
+	// events are the per-ledger discovery signal, and their
+	// PairAddressesNIndexed(u32) persistent writes are the adapter-side
+	// registry the fold also honors.
+	Factories []ContractRef `yaml:"factories"`
+	// Routers emit convenience-op events only (init/add/remove/swap). They
+	// are owned so their events decode as recognized non-activities instead
+	// of quarantining — the pair events carry the activity feed.
+	Routers []ContractRef `yaml:"routers"`
+	// PairWasmHashes is an optional allow-list (lowercase hex). When
+	// non-empty, a pair instance whose executable is not listed does not
+	// fold — refuse-don't-guess.
+	PairWasmHashes []string `yaml:"pair_wasm_hashes"`
+	// ContractIDs are curated pairs known ahead of the fold. Pairs deploying
+	// mid-window arrive through Discovery.
+	ContractIDs              []ContractRef        `yaml:"contract_ids"`
+	DiscoveryRefreshInterval time.Duration        `yaml:"discovery_refresh_interval"`
+	Discovery                RelayDiscoveryConfig `yaml:"discovery"`
+}
+
+// RelayFxdaoConfig registers the FxDAO vault adapter. FXDAO is a
+// SNAPSHOT-ONLY surface: the vaults contract emits zero contract events by
+// design, so the registration carries has_activity_feed = false and there is
+// no activity vocabulary anywhere — vault state folds from contract_data
+// deltas only. The protocol's on-chain history is finished; the fold serves
+// that closed book.
+type RelayFxdaoConfig struct {
+	Enabled    bool   `yaml:"enabled"`
+	AdapterID  string `yaml:"adapter_id"`
+	ProtocolID string `yaml:"protocol_id"`
+	// ContractIDs are the owned vaults contracts (the deployment pin).
+	ContractIDs              []ContractRef `yaml:"contract_ids"`
+	DiscoveryRefreshInterval time.Duration `yaml:"discovery_refresh_interval"`
+}
+
+// RelayAquariusConfig registers the Aquarius AMM adapter. The contract set is
+// hand-curated deployment data (router, pools, share tokens) mirroring the
+// deployments/aquarius.pubnet.toml pin file; pool wasm hashes classify each
+// pool's instance layout (constant_product | stable | concentrated) at decode
+// time. Unlike Blend there is no oracle machinery: reward accounting reads the
+// pools' own instance storage, and the AQUA reward asset is a single pinned
+// SAC used when a pool's instance has not yet named its RewardToken.
+type RelayAquariusConfig struct {
+	Enabled    bool   `yaml:"enabled"`
+	AdapterID  string `yaml:"adapter_id"`
+	ProtocolID string `yaml:"protocol_id"`
+	// Routers are the AMM router contracts. Router events carry the
+	// swap/deposit/withdraw/claim activity vocabulary, and the router's
+	// add_pool event is the discovery signal (see Discovery below).
+	Routers []ContractRef `yaml:"routers"`
+	// PoolWasmHashes maps a pool wasm hash (lowercase hex) to its pool type.
+	// A pool instance whose executable hash is not listed refuses to decode
+	// unless AllowUnknownWasm is set — refuse-don't-guess.
+	PoolWasmHashes   map[string]string `yaml:"pool_wasm_hashes"`
+	AllowUnknownWasm bool              `yaml:"allow_unknown_wasm"`
+	// RewardAsset is the AQUA Stellar Asset Contract — the fallback reward
+	// token id for reward snapshots when a pool's folded instance has not yet
+	// named its RewardToken inside the folded window.
+	RewardAsset string `yaml:"reward_asset"`
+	// ContractIDs are the curated pools AND their share tokens. Share tokens
+	// must be listed statically: LP position state rides Balance writes on the
+	// share token, and a share token discovered mid-fold (from the pool
+	// instance's TokenShare) would have its same-ledger Balance writes
+	// filtered out before decode.
+	ContractIDs []ContractRef `yaml:"contract_ids"`
+	// ShareTokens maps each pool's LP share-token contract to its pool
+	// (curated pin-file data). The relay needs the mapping independently of
+	// the adapter's instance-derived one to attribute a Balance tombstone
+	// (removal / write-to-zero of a pre-window holding) to its pool.
+	ShareTokens              map[string]string    `yaml:"share_tokens"`
+	DiscoveryRefreshInterval time.Duration        `yaml:"discovery_refresh_interval"`
+	Discovery                RelayDiscoveryConfig `yaml:"discovery"`
 }
 
 type RelayBlendConfig struct {
@@ -563,6 +652,39 @@ func applyRelayDefaults(cfg *RelayConfig) {
 	}
 	if cfg.Registry.Blend.DiscoveryRefreshInterval == 0 {
 		cfg.Registry.Blend.DiscoveryRefreshInterval = 30 * time.Second
+	}
+	if cfg.Registry.Aquarius.Enabled {
+		if cfg.Registry.Aquarius.AdapterID == "" {
+			cfg.Registry.Aquarius.AdapterID = "aquarius"
+		}
+		if cfg.Registry.Aquarius.ProtocolID == "" {
+			cfg.Registry.Aquarius.ProtocolID = "aquarius"
+		}
+		if cfg.Registry.Aquarius.DiscoveryRefreshInterval == 0 {
+			cfg.Registry.Aquarius.DiscoveryRefreshInterval = 30 * time.Second
+		}
+	}
+	if cfg.Registry.Soroswap.Enabled {
+		if cfg.Registry.Soroswap.AdapterID == "" {
+			cfg.Registry.Soroswap.AdapterID = "soroswap"
+		}
+		if cfg.Registry.Soroswap.ProtocolID == "" {
+			cfg.Registry.Soroswap.ProtocolID = "soroswap"
+		}
+		if cfg.Registry.Soroswap.DiscoveryRefreshInterval == 0 {
+			cfg.Registry.Soroswap.DiscoveryRefreshInterval = 30 * time.Second
+		}
+	}
+	if cfg.Registry.Fxdao.Enabled {
+		if cfg.Registry.Fxdao.AdapterID == "" {
+			cfg.Registry.Fxdao.AdapterID = "fxdao"
+		}
+		if cfg.Registry.Fxdao.ProtocolID == "" {
+			cfg.Registry.Fxdao.ProtocolID = "fxdao"
+		}
+		if cfg.Registry.Fxdao.DiscoveryRefreshInterval == 0 {
+			cfg.Registry.Fxdao.DiscoveryRefreshInterval = 30 * time.Second
+		}
 	}
 	if cfg.Observability.MetricsPort == 0 {
 		cfg.Observability.MetricsPort = 9092

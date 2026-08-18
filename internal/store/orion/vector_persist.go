@@ -39,7 +39,9 @@ package orion
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -70,6 +72,42 @@ type vectorRows struct {
 	backstops      [][]any
 	summaries      [][]any
 	quarantine     [][]any
+	// AMM rows land in per-protocol prefixed tables (aquarius_*, soroswap_*),
+	// routed by each write's registration-supplied table map (AMMTables).
+	// Unlike the blend snapshot tables there is NO LAG/LATERAL change-only
+	// filter for them: AMM emission is write-driven at the relay layer
+	// (shapeAMMEmission keys rows to this ledger's entry writes), so every
+	// staged row is already a row the chain wrote — the upserts only provide
+	// re-run idempotence. Collected by BOTH write modes (collectLedger and
+	// collectAMMLedger) and flushed by the shared persistAMM.
+	amm map[string]*ammStage
+	// Vault rows land in fxdao_vault_snapshots — the snapshot-only vault
+	// family. Change-only selection is relay-side (shapeVaultEmission keys
+	// rows to this ledger's vault entry writes); same write-driven contract
+	// as the AMM rows, so the flush is a plain idempotence upsert.
+	vaults [][]any
+}
+
+// ammStage is one AMM protocol's staged rows plus the table map they flush
+// through.
+type ammStage struct {
+	tables     AMMGoldTables
+	pools      [][]any
+	components [][]any
+	rewards    [][]any
+	activities [][]any
+}
+
+func (v *vectorRows) ammStageFor(write AdapterLedgerWrite) *ammStage {
+	if v.amm == nil {
+		v.amm = map[string]*ammStage{}
+	}
+	stage := v.amm[write.Protocol]
+	if stage == nil {
+		stage = &ammStage{tables: write.AMMTables}
+		v.amm[write.Protocol] = stage
+	}
+	return stage
 }
 
 func (v *vectorRows) collectLedger(lp LedgerPersist) {
@@ -79,7 +117,12 @@ func (v *vectorRows) collectLedger(lp LedgerPersist) {
 			continue
 		}
 		protocol := write.Protocol
+		v.collectAMMWrite(closeTime, write)
 		for _, a := range write.Output.Activities {
+			if write.AMMTables.Activities != "" {
+				// Routed to the protocol's exact-name feed by collectAMMWrite.
+				continue
+			}
 			meta := cloneMap(a.Metadata)
 			if a.Direction != "" {
 				meta["direction"] = a.Direction
@@ -223,6 +266,117 @@ func (v *vectorRows) collectLedger(lp LedgerPersist) {
 
 func quarantineRow(q bindings.QuarantineEvent) []any {
 	return []any{q.ID, q.AdapterID, q.LedgerSeq, q.TxHash, q.EventIndex, q.ContractID, q.Reason, q.RawEvent, mapJSON(q.Metadata)}
+}
+
+// collectAMMLedger collects ONLY the AMM-owned rows of one ledger — the
+// reproject (row-wise) write mode's hook: its per-ledger writers cover the
+// blend tables, while the per-protocol AMM tables are batch-collected here
+// and flushed once by persistAMM, identically to the constructive path.
+func (v *vectorRows) collectAMMLedger(lp LedgerPersist) {
+	closeTime := lp.CloseTime.UTC()
+	for _, write := range lp.Writes {
+		if write.Output == nil {
+			continue
+		}
+		v.collectAMMWrite(closeTime, write)
+	}
+}
+
+// collectAMMWrite flattens one adapter write's AMM slices (and, when the
+// write's table map names a feed table, its exact-name activity feed) into
+// the protocol's staging rows, plus any vault snapshot rows. The collectors
+// are protocol-parameterized: the write's registration-supplied AMMTables
+// decides WHERE the rows flush, never a copied collector.
+func (v *vectorRows) collectAMMWrite(closeTime time.Time, write AdapterLedgerWrite) {
+	protocol := write.Protocol
+	for _, vault := range write.Output.Vaults {
+		v.vaults = append(v.vaults, []any{
+			closeTime, vault.Address, protocol, vault.ContractID, vault.Denomination,
+			vault.VaultIndexRaw, vault.CollateralRaw, vault.DebtRaw, vault.RatioRaw,
+			vault.CollateralUSD, vault.DebtUSD, vault.Status, vault.LedgerSeq,
+			mapJSON(vault.Metadata),
+		})
+	}
+	if write.AMMTables == (AMMGoldTables{}) {
+		return
+	}
+	stage := v.ammStageFor(write)
+	if stage.tables.Activities != "" {
+		for _, a := range write.Output.Activities {
+			meta := cloneMap(a.Metadata)
+			if a.Direction != "" {
+				meta["direction"] = a.Direction
+			}
+			// The per-protocol feeds store the EXACT on-chain event name (the
+			// adapter's era table keeps the vocabulary inside the table's
+			// CHECK constraint) — no normalization.
+			stage.activities = append(stage.activities, []any{
+				a.Address, protocol, string(a.ActivityType), a.ContractID, a.AssetID,
+				a.AmountRaw, a.ShareAmount, a.USDValue,
+				mapJSON(meta), a.TxHash, a.LedgerSeq, a.EventIndex, a.Timestamp.UTC(),
+			})
+		}
+	}
+	for _, p := range write.Output.AMMPools {
+		stage.pools = append(stage.pools, ammPoolRow(closeTime, protocol, p))
+	}
+	for _, c := range write.Output.AMMComponents {
+		var lower, upper any
+		if c.TickLower != nil {
+			lower = *c.TickLower
+		}
+		if c.TickUpper != nil {
+			upper = *c.TickUpper
+		}
+		stage.components = append(stage.components, []any{
+			closeTime, c.Address, protocol, c.PoolContractID, c.ComponentKind, c.AssetID,
+			c.AmountRaw, c.ShareAmountRaw, lower, upper, c.USDValue, c.APR,
+			c.LedgerSeq, mapJSON(c.Metadata),
+		})
+	}
+	for _, r := range write.Output.AMMRewards {
+		stage.rewards = append(stage.rewards, []any{
+			closeTime, r.Address, protocol, r.PoolContractID, r.RewardContract, r.RewardTokenID,
+			r.RewardKind, r.AmountRaw, r.USDValue, r.LedgerSeq, mapJSON(r.Metadata),
+		})
+	}
+}
+
+// ammPoolRow flattens one AMMPool into the aquarius_pool_snapshots stage row.
+// The reward machinery and concentrated fee-growth accumulators ride the
+// output's Metadata (the relay's AMM emission lifts them off the folded pool
+// state; the neutral AMMPool shape does not carry them as fields); they are
+// read back out here into their dedicated columns. The tokens column mirrors
+// the frozen DDL's ordered-array shape:
+// [{"asset_id": ..., "reserve_raw": ...}, ...] in on-chain token order.
+func ammPoolRow(closeTime time.Time, protocol string, p bindings.AMMPool) []any {
+	tokens := make([]map[string]string, 0, len(p.Tokens))
+	for _, t := range p.Tokens {
+		tokens = append(tokens, map[string]string{"asset_id": t.AssetID, "reserve_raw": t.ReserveRaw})
+	}
+	tokensJSON, _ := json.Marshal(tokens)
+
+	meta := p.Metadata
+	get := func(key string) string { return meta[key] }
+
+	// Concentrated frame columns hold values only for concentrated pools —
+	// the zero int is a real tick there, but for share-based types the whole
+	// frame is absent (SQL NULL).
+	var tickSpacing, currentTick any
+	if p.PoolType == "concentrated" {
+		tickSpacing = p.TickSpacing
+		currentTick = p.CurrentTick
+	}
+
+	return []any{
+		closeTime, protocol, p.ContractID, p.RouterContract, p.PoolHash, p.WasmHash, p.PoolType,
+		string(tokensJSON), p.TotalSharesRaw, p.FeeFractionRaw, p.ProtocolFeeFractionRaw,
+		p.AmplificationRaw, tickSpacing, p.SqrtPriceX96, currentTick, p.ActiveLiquidityRaw,
+		get("fee_growth_global_0_x128"), get("fee_growth_global_1_x128"), get("reward_tps"),
+		get("reward_expired_at"), get("reward_accumulated"), get("reward_last_time"),
+		get("working_supply"), get("reward_token"),
+		p.LedgerSeq, mapJSON(meta),
+	}
 }
 
 // stageAndInsert copies rows into a TEMP staging table (created ON COMMIT DROP
@@ -898,4 +1052,294 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows, changeOnly
 	}
 
 	return nil
+}
+
+// persistAMM flushes every protocol's staged AMM rows (and the vault family)
+// — the shared write half for BOTH gold write modes (the constructive path
+// calls it from persistVectorized's caller, the reproject path directly after
+// its per-ledger loop). Each protocol's rows flush into the tables its
+// registration's table map names; the SQL frame is shared, so a new AMM
+// protocol never copies a collector or a flush. Plain upserts on each table's
+// dedupe key: row selection is write-driven upstream, so the conflict
+// handling only makes re-runs idempotent. NOTE: the reproject orphan-sweep
+// does not cover the AMM/vault tables yet — a corrected reprojection over a
+// previously folded range should start from a fresh gold DB until it does.
+func persistAMM(ctx context.Context, tx pgx.Tx, v *vectorRows) error {
+	protocols := make([]string, 0, len(v.amm))
+	for protocol := range v.amm {
+		protocols = append(protocols, protocol)
+	}
+	sort.Strings(protocols)
+	for i, protocol := range protocols {
+		if err := persistAMMProtocol(ctx, tx, v.amm[protocol], i); err != nil {
+			return fmt.Errorf("persist amm %s: %w", protocol, err)
+		}
+	}
+	return persistVaults(ctx, tx, v.vaults)
+}
+
+// persistAMMProtocol flushes one protocol's staged rows through its table
+// map. stageOrd keeps the per-transaction TEMP staging table names unique
+// when several AMM protocols flush in one batch.
+func persistAMMProtocol(ctx context.Context, tx pgx.Tx, stage *ammStage, stageOrd int) error {
+	withOrd := func(rows [][]any) [][]any {
+		out := make([][]any, len(rows))
+		for i, r := range rows {
+			out[i] = append(append(make([]any, 0, len(r)+1), r...), int64(i))
+		}
+		return out
+	}
+	tables := stage.tables
+	stageName := func(kind string) string { return fmt.Sprintf("_stage_amm_%s_%d", kind, stageOrd) }
+
+	// Pool snapshots: one row per pool-instance write ledger. The staging
+	// frame is the wide (concentrated) column set for every protocol; the
+	// INSERT selects the frozen DDL's columns — the wide reward/tick frame
+	// for concentrated-capable protocols, the narrow constant-product frame
+	// otherwise.
+	poolStage := stageName("pools")
+	poolInsert := fmt.Sprintf(`
+		INSERT INTO %[1]s (
+			time, protocol, contract, router_contract, pool_hash, wasm_hash, pool_type, tokens,
+			total_shares, fee_fraction, protocol_fee_fraction, amplification, tick_spacing,
+			sqrt_price_x96, current_tick, active_liquidity, fee_growth_global_0_x128,
+			fee_growth_global_1_x128, reward_tps, reward_expired_at, reward_accumulated,
+			reward_last_time, working_supply, reward_token, ledger, metadata
+		)
+		SELECT DISTINCT ON (ts, ledger, contract)
+			ts, protocol, contract, NULLIF(router_contract,''), NULLIF(pool_hash,''), NULLIF(wasm_hash,''), pool_type,
+			tokens::jsonb, NULLIF(total_shares,'')::numeric, NULLIF(fee_fraction,'')::numeric,
+			NULLIF(protocol_fee_fraction,'')::numeric, NULLIF(amplification,'')::numeric, tick_spacing,
+			NULLIF(sqrt_price_x96,'')::numeric, current_tick, NULLIF(active_liquidity,'')::numeric,
+			NULLIF(fee_growth_0,'')::numeric, NULLIF(fee_growth_1,'')::numeric,
+			NULLIF(reward_tps,'')::numeric, NULLIF(reward_expired_at,'')::numeric,
+			NULLIF(reward_accumulated,'')::numeric, NULLIF(reward_last_time,'')::numeric,
+			NULLIF(working_supply,'')::numeric, NULLIF(reward_token,''), ledger, metadata::jsonb
+		FROM %[2]s
+		ORDER BY ts, ledger, contract, ord DESC
+		ON CONFLICT (time, ledger, contract) DO UPDATE SET
+			router_contract = EXCLUDED.router_contract,
+			pool_hash = EXCLUDED.pool_hash,
+			wasm_hash = EXCLUDED.wasm_hash,
+			pool_type = EXCLUDED.pool_type,
+			tokens = EXCLUDED.tokens,
+			total_shares = EXCLUDED.total_shares,
+			fee_fraction = EXCLUDED.fee_fraction,
+			protocol_fee_fraction = EXCLUDED.protocol_fee_fraction,
+			amplification = EXCLUDED.amplification,
+			tick_spacing = EXCLUDED.tick_spacing,
+			sqrt_price_x96 = EXCLUDED.sqrt_price_x96,
+			current_tick = EXCLUDED.current_tick,
+			active_liquidity = EXCLUDED.active_liquidity,
+			fee_growth_global_0_x128 = EXCLUDED.fee_growth_global_0_x128,
+			fee_growth_global_1_x128 = EXCLUDED.fee_growth_global_1_x128,
+			reward_tps = EXCLUDED.reward_tps,
+			reward_expired_at = EXCLUDED.reward_expired_at,
+			reward_accumulated = EXCLUDED.reward_accumulated,
+			reward_last_time = EXCLUDED.reward_last_time,
+			working_supply = EXCLUDED.working_supply,
+			reward_token = EXCLUDED.reward_token,
+			metadata = EXCLUDED.metadata`, tables.PoolSnapshots, poolStage)
+	if !tables.ConcentratedFrame {
+		poolInsert = fmt.Sprintf(`
+		INSERT INTO %[1]s (
+			time, protocol, contract, router_contract, pool_hash, wasm_hash, pool_type, tokens,
+			total_shares, fee_fraction, protocol_fee_fraction, ledger, metadata
+		)
+		SELECT DISTINCT ON (ts, ledger, contract)
+			ts, protocol, contract, NULLIF(router_contract,''), NULLIF(pool_hash,''), NULLIF(wasm_hash,''), pool_type,
+			tokens::jsonb, NULLIF(total_shares,'')::numeric, NULLIF(fee_fraction,'')::numeric,
+			NULLIF(protocol_fee_fraction,'')::numeric, ledger, metadata::jsonb
+		FROM %[2]s
+		ORDER BY ts, ledger, contract, ord DESC
+		ON CONFLICT (time, ledger, contract) DO UPDATE SET
+			router_contract = EXCLUDED.router_contract,
+			pool_hash = EXCLUDED.pool_hash,
+			wasm_hash = EXCLUDED.wasm_hash,
+			pool_type = EXCLUDED.pool_type,
+			tokens = EXCLUDED.tokens,
+			total_shares = EXCLUDED.total_shares,
+			fee_fraction = EXCLUDED.fee_fraction,
+			protocol_fee_fraction = EXCLUDED.protocol_fee_fraction,
+			metadata = EXCLUDED.metadata`, tables.PoolSnapshots, poolStage)
+	}
+	if err := stageAndInsert(ctx, tx, poolStage, fmt.Sprintf(`
+		CREATE TEMP TABLE %s (
+			ts TIMESTAMPTZ, protocol TEXT, contract TEXT, router_contract TEXT, pool_hash TEXT,
+			wasm_hash TEXT, pool_type TEXT, tokens TEXT, total_shares TEXT, fee_fraction TEXT,
+			protocol_fee_fraction TEXT, amplification TEXT, tick_spacing INT, sqrt_price_x96 TEXT,
+			current_tick INT, active_liquidity TEXT, fee_growth_0 TEXT, fee_growth_1 TEXT,
+			reward_tps TEXT, reward_expired_at TEXT, reward_accumulated TEXT, reward_last_time TEXT,
+			working_supply TEXT, reward_token TEXT, ledger BIGINT, metadata TEXT, ord BIGINT
+		) ON COMMIT DROP`, poolStage),
+		[]string{"ts", "protocol", "contract", "router_contract", "pool_hash", "wasm_hash", "pool_type", "tokens", "total_shares", "fee_fraction", "protocol_fee_fraction", "amplification", "tick_spacing", "sqrt_price_x96", "current_tick", "active_liquidity", "fee_growth_0", "fee_growth_1", "reward_tps", "reward_expired_at", "reward_accumulated", "reward_last_time", "working_supply", "reward_token", "ledger", "metadata", "ord"},
+		withOrd(stage.pools), poolInsert); err != nil {
+		return err
+	}
+
+	// Position snapshots: one row per dirty position COMPONENT. In the
+	// concentrated frame the dedupe identity carries COALESCEd tick bounds so
+	// distinct range positions of one owner in one pool stay distinct rows;
+	// share-only protocols have no tick columns at all.
+	componentStage := stageName("components")
+	componentInsert := fmt.Sprintf(`
+		INSERT INTO %[1]s (
+			time, address, protocol, contract, component_kind, asset_id, amount, share_amount,
+			tick_lower, tick_upper, usd_value, apr, ledger, metadata
+		)
+		SELECT DISTINCT ON (ts, ledger, address, contract, component_kind, asset_id, COALESCE(tick_lower, 0), COALESCE(tick_upper, 0))
+			ts, address, protocol, contract, component_kind, asset_id,
+			NULLIF(amount,'')::numeric, NULLIF(share_amount,'')::numeric,
+			tick_lower, tick_upper, NULLIF(usd_value,'')::numeric, NULLIF(apr,'')::numeric,
+			ledger, metadata::jsonb
+		FROM %[2]s
+		ORDER BY ts, ledger, address, contract, component_kind, asset_id, COALESCE(tick_lower, 0), COALESCE(tick_upper, 0), ord DESC
+		ON CONFLICT (time, ledger, address, contract, component_kind, asset_id, COALESCE(tick_lower, 0), COALESCE(tick_upper, 0)) DO UPDATE SET
+			amount = EXCLUDED.amount,
+			share_amount = EXCLUDED.share_amount,
+			usd_value = EXCLUDED.usd_value,
+			apr = EXCLUDED.apr,
+			metadata = EXCLUDED.metadata`, tables.PositionSnapshots, componentStage)
+	if !tables.ConcentratedFrame {
+		componentInsert = fmt.Sprintf(`
+		INSERT INTO %[1]s (
+			time, address, protocol, contract, component_kind, asset_id, amount, share_amount,
+			usd_value, apr, ledger, metadata
+		)
+		SELECT DISTINCT ON (ts, ledger, address, contract, component_kind, asset_id)
+			ts, address, protocol, contract, component_kind, asset_id,
+			NULLIF(amount,'')::numeric, NULLIF(share_amount,'')::numeric,
+			NULLIF(usd_value,'')::numeric, NULLIF(apr,'')::numeric,
+			ledger, metadata::jsonb
+		FROM %[2]s
+		ORDER BY ts, ledger, address, contract, component_kind, asset_id, ord DESC
+		ON CONFLICT (time, ledger, address, contract, component_kind, asset_id) DO UPDATE SET
+			amount = EXCLUDED.amount,
+			share_amount = EXCLUDED.share_amount,
+			usd_value = EXCLUDED.usd_value,
+			apr = EXCLUDED.apr,
+			metadata = EXCLUDED.metadata`, tables.PositionSnapshots, componentStage)
+	}
+	if err := stageAndInsert(ctx, tx, componentStage, fmt.Sprintf(`
+		CREATE TEMP TABLE %s (
+			ts TIMESTAMPTZ, address TEXT, protocol TEXT, contract TEXT, component_kind TEXT,
+			asset_id TEXT, amount TEXT, share_amount TEXT, tick_lower INT, tick_upper INT,
+			usd_value TEXT, apr TEXT, ledger BIGINT, metadata TEXT, ord BIGINT
+		) ON COMMIT DROP`, componentStage),
+		[]string{"ts", "address", "protocol", "contract", "component_kind", "asset_id", "amount", "share_amount", "tick_lower", "tick_upper", "usd_value", "apr", "ledger", "metadata", "ord"},
+		withOrd(stage.components), componentInsert); err != nil {
+		return err
+	}
+
+	// Reward snapshots: one row per reward checkpoint write. Only protocols
+	// with reward machinery declare the table.
+	if tables.RewardSnapshots != "" {
+		rewardStage := stageName("rewards")
+		if err := stageAndInsert(ctx, tx, rewardStage, fmt.Sprintf(`
+		CREATE TEMP TABLE %s (
+			ts TIMESTAMPTZ, address TEXT, protocol TEXT, contract TEXT, reward_contract TEXT,
+			reward_token TEXT, reward_kind TEXT, amount TEXT, usd_value TEXT, ledger BIGINT,
+			metadata TEXT, ord BIGINT
+		) ON COMMIT DROP`, rewardStage),
+			[]string{"ts", "address", "protocol", "contract", "reward_contract", "reward_token", "reward_kind", "amount", "usd_value", "ledger", "metadata", "ord"},
+			withOrd(stage.rewards), fmt.Sprintf(`
+		INSERT INTO %[1]s (
+			time, address, protocol, contract, reward_contract, reward_token, reward_kind,
+			amount, usd_value, ledger, metadata
+		)
+		SELECT DISTINCT ON (ts, ledger, address, contract, reward_token, reward_kind)
+			ts, address, protocol, contract, NULLIF(reward_contract,''), reward_token, reward_kind,
+			NULLIF(amount,'')::numeric, NULLIF(usd_value,'')::numeric, ledger, metadata::jsonb
+		FROM %[2]s
+		ORDER BY ts, ledger, address, contract, reward_token, reward_kind, ord DESC
+		ON CONFLICT (time, ledger, address, contract, reward_token, reward_kind) DO UPDATE SET
+			reward_contract = EXCLUDED.reward_contract,
+			amount = EXCLUDED.amount,
+			usd_value = EXCLUDED.usd_value,
+			metadata = EXCLUDED.metadata`, tables.RewardSnapshots, rewardStage)); err != nil {
+			return err
+		}
+	}
+
+	// Activities: the exact-name activity feed, upsert per
+	// (tx_hash, event_index, timestamp) like the blend feed.
+	if tables.Activities != "" {
+		activityStage := stageName("activities")
+		if err := stageAndInsert(ctx, tx, activityStage, fmt.Sprintf(`
+		CREATE TEMP TABLE %s (
+			address TEXT, protocol TEXT, activity_type TEXT, contract TEXT, asset_id TEXT,
+			amount TEXT, share_amount TEXT, usd_value TEXT, metadata TEXT, tx_hash TEXT,
+			ledger BIGINT, event_index INT, ts TIMESTAMPTZ, ord BIGINT
+		) ON COMMIT DROP`, activityStage),
+			[]string{"address", "protocol", "activity_type", "contract", "asset_id", "amount", "share_amount", "usd_value", "metadata", "tx_hash", "ledger", "event_index", "ts", "ord"},
+			withOrd(stage.activities), fmt.Sprintf(`
+		INSERT INTO %[1]s (
+			address, protocol, activity_type, contract, asset_id, amount, share_amount,
+			usd_value, metadata, tx_hash, ledger, event_index, timestamp
+		)
+		SELECT DISTINCT ON (tx_hash, event_index, ts)
+			address, protocol, activity_type, contract, NULLIF(asset_id,''),
+			NULLIF(amount,'')::numeric, NULLIF(share_amount,'')::numeric, NULLIF(usd_value,'')::numeric,
+			metadata::jsonb, tx_hash, ledger, event_index, ts
+		FROM %[2]s
+		ORDER BY tx_hash, event_index, ts, ord DESC
+		ON CONFLICT (tx_hash, event_index, timestamp) DO UPDATE SET
+			address = EXCLUDED.address,
+			protocol = EXCLUDED.protocol,
+			activity_type = EXCLUDED.activity_type,
+			contract = EXCLUDED.contract,
+			asset_id = EXCLUDED.asset_id,
+			amount = EXCLUDED.amount,
+			share_amount = EXCLUDED.share_amount,
+			usd_value = EXCLUDED.usd_value,
+			metadata = EXCLUDED.metadata,
+			ledger = EXCLUDED.ledger`, tables.Activities, activityStage)); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// persistVaults flushes the vault snapshot family (fxdao_vault_snapshots) —
+// change-only rows shaped relay-side (shapeVaultEmission), upserted on the
+// frozen dedupe key for re-run idempotence. A closed vault's terminal row
+// carries absent amounts (NULL, never zero); fxdao_vaults_current is a
+// DISTINCT-ON view over this history, never a second write path.
+func persistVaults(ctx context.Context, tx pgx.Tx, rows [][]any) error {
+	withOrd := func(in [][]any) [][]any {
+		out := make([][]any, len(in))
+		for i, r := range in {
+			out[i] = append(append(make([]any, 0, len(r)+1), r...), int64(i))
+		}
+		return out
+	}
+	return stageAndInsert(ctx, tx, "_stage_vaults", `
+		CREATE TEMP TABLE _stage_vaults (
+			ts TIMESTAMPTZ, address TEXT, protocol TEXT, contract TEXT, denomination TEXT,
+			vault_index TEXT, collateral TEXT, debt TEXT, ratio TEXT, collateral_usd TEXT,
+			debt_usd TEXT, status TEXT, ledger BIGINT, metadata TEXT, ord BIGINT
+		) ON COMMIT DROP`,
+		[]string{"ts", "address", "protocol", "contract", "denomination", "vault_index", "collateral", "debt", "ratio", "collateral_usd", "debt_usd", "status", "ledger", "metadata", "ord"},
+		withOrd(rows), `
+		INSERT INTO fxdao_vault_snapshots (
+			time, address, protocol, contract, denomination, vault_index, collateral, debt,
+			ratio, collateral_usd, debt_usd, status, ledger, metadata
+		)
+		SELECT DISTINCT ON (ts, ledger, address, contract, denomination)
+			ts, address, protocol, contract, denomination,
+			NULLIF(vault_index,'')::numeric, NULLIF(collateral,'')::numeric, NULLIF(debt,'')::numeric,
+			NULLIF(ratio,'')::numeric, NULLIF(collateral_usd,'')::numeric, NULLIF(debt_usd,'')::numeric,
+			status, ledger, metadata::jsonb
+		FROM _stage_vaults
+		ORDER BY ts, ledger, address, contract, denomination, ord DESC
+		ON CONFLICT (time, ledger, address, contract, denomination) DO UPDATE SET
+			vault_index = EXCLUDED.vault_index,
+			collateral = EXCLUDED.collateral,
+			debt = EXCLUDED.debt,
+			ratio = EXCLUDED.ratio,
+			collateral_usd = EXCLUDED.collateral_usd,
+			debt_usd = EXCLUDED.debt_usd,
+			status = EXCLUDED.status,
+			metadata = EXCLUDED.metadata`)
 }

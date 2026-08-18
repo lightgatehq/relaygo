@@ -6,6 +6,7 @@ import (
 	"github.com/daccred/lidapters/bindings"
 	"github.com/daccred/lidapters/blend/contracts"
 	"github.com/orion/lightgate-relay/internal/config"
+	"github.com/orion/lightgate-relay/internal/store/orion"
 )
 
 // TestOracleContractsRegisteredAsOwned proves the relay-side wire that lets a
@@ -385,5 +386,198 @@ func TestCometContractDuplicateRejected(t *testing.T) {
 	cfg.Blend.CometContracts = config.ContractRefs(sharedID, sharedID)
 	if _, err := NewRegistry(cfg, nil, "Test SDF Network ; September 2015"); err == nil {
 		t.Fatal("a duplicate comet contract must fail registry construction")
+	}
+}
+
+// TestRegistryRegistersTwoProtocols proves the registry is no longer
+// single-protocol: with Blend and Aquarius both enabled it carries two
+// registrations with independent metadata, adapters, and contract sets.
+func TestRegistryRegistersTwoProtocols(t *testing.T) {
+	t.Parallel()
+
+	const (
+		blendPool    = "CANNO5MLDIANFGZBIFUAYLY2GZLMJOVQKIGBEGWYWQRCRR3QYKEKJAXU"
+		aquaRouter   = "CBQDHNBFBZYE4MKPWBSJOPIYLW4SFSXAXUTSXJN76GNKYVYPCKWC6QUK"
+		aquaPool     = "CBBMQBNHB2FYVZYV7VNHOJHUMTFJLR4PUMRVQYNW6RHIKZO2NQMIBUCV"
+		aquaShareTok = "CBOHAVUYKQD4C7FIVXEDJCVLUZYUO6RN3VIKEDOTIJGDDV3QN33Y4T4D"
+	)
+
+	cfg := config.RelayRegistryConfig{
+		Blend: config.RelayBlendConfig{
+			Enabled:     true,
+			AdapterID:   "blend",
+			ProtocolID:  "blend",
+			ContractIDs: config.ContractRefs(blendPool),
+		},
+		Aquarius: config.RelayAquariusConfig{
+			Enabled:     true,
+			AdapterID:   "aquarius",
+			ProtocolID:  "aquarius",
+			Routers:     config.ContractRefs(aquaRouter),
+			ContractIDs: config.ContractRefs(aquaPool, aquaShareTok),
+			PoolWasmHashes: map[string]string{
+				"12fca5a7b8e0d5439f634cbe04b0d1d8ed0deaa7dcc31eddbcc9de429fdcccf9": "concentrated",
+			},
+		},
+	}
+
+	registry, err := NewRegistry(cfg, nil, "Public Global Stellar Network ; September 2015")
+	if err != nil {
+		t.Fatalf("new registry: %v", err)
+	}
+	if got := len(registry.All()); got != 2 {
+		t.Fatalf("expected 2 registrations, got %d", got)
+	}
+
+	blendReg, ok := registry.Get("blend")
+	if !ok {
+		t.Fatal("expected a blend registration")
+	}
+	aqReg, ok := registry.Get("aquarius")
+	if !ok {
+		t.Fatal("expected an aquarius registration")
+	}
+
+	if aqReg.ProtocolID != "aquarius" || aqReg.ProtocolDisplayName != "Aquarius" {
+		t.Fatalf("aquarius metadata wrong: %q / %q", aqReg.ProtocolID, aqReg.ProtocolDisplayName)
+	}
+	if !aqReg.ProtocolHasActivityFeed {
+		t.Fatal("aquarius must register HasActivityFeed=true")
+	}
+	if aqReg.ProtocolIndexingMode != "event_driven" || aqReg.ProtocolStatus != "supported" {
+		t.Fatalf("aquarius indexing metadata wrong: %q / %q", aqReg.ProtocolIndexingMode, aqReg.ProtocolStatus)
+	}
+	if aqReg.Projector == nil {
+		t.Fatal("aquarius registration must carry a projector")
+	}
+	if aqReg.DiscoverContracts == nil {
+		t.Fatal("aquarius discovery closure must be wired when a router is configured")
+	}
+
+	// Both the router and the statically pinned contracts (pool + share
+	// token) must be owned so the projector folds their contract_data.
+	owner, ok := aqReg.Adapter.(interface{ OwnsContract(string) bool })
+	if !ok {
+		t.Fatal("aquarius adapter does not expose OwnsContract")
+	}
+	for _, id := range []string{aquaRouter, aquaPool, aquaShareTok} {
+		if !owner.OwnsContract(id) {
+			t.Fatalf("expected aquarius adapter to own %s", id)
+		}
+	}
+	if !aqReg.MatchesContract(aquaPool) {
+		t.Fatal("aquarius registration must match its pinned pool for event routing")
+	}
+	if blendReg.MatchesContract(aquaPool) {
+		t.Fatal("blend registration must not match aquarius contracts")
+	}
+
+	// The resolver seam is an interface now — both protocols use the shared
+	// DB-backed resolver without the registration naming a concrete type.
+	var _ ContractResolver = aqReg.ContractResolver
+	var _ ContractResolver = blendReg.ContractResolver
+}
+
+// TestRegistryRegistersSoroswapAndFxdao pins the two v2 registrations built
+// on the genericized seams: Soroswap (an AMM whose pairs are their own LP
+// tokens, activity feed under exact on-chain names) and FXDAO (snapshot-only:
+// has_activity_feed=false is the registration-level contract that no fxdao
+// activity row can ever exist — there is no feed table and no vocabulary).
+func TestRegistryRegistersSoroswapAndFxdao(t *testing.T) {
+	t.Parallel()
+
+	const (
+		ssFactory = "CA4HEQTL2WPEUYKYKCDOHCDNIV4QHNJ7EL4J4NQ6VADP7SYHVRYZ7AW2"
+		ssRouter  = "CAG5LRYQ5JVEUI5TEID72EYOVX44TTUJT5BQR2J6J77FH65PCCFAJDDH"
+		ssPair    = "CDLMAKG5TSJA6FGP7LLC2FKJRQW6DQYMEPP6FURFVULDEQMP3PRZ4ISI"
+		fxVaults  = "CCUN4RXU5VNDHSF4S4RKV4ZJYMX2YWKOH6L4AKEKVNVDQ7HY5QIAO4UB"
+	)
+
+	cfg := config.RelayRegistryConfig{
+		Blend: config.RelayBlendConfig{Enabled: true, AdapterID: "blend", ProtocolID: "blend"},
+		Soroswap: config.RelaySoroswapConfig{
+			Enabled:     true,
+			AdapterID:   "soroswap",
+			ProtocolID:  "soroswap",
+			Factories:   config.ContractRefs(ssFactory),
+			Routers:     config.ContractRefs(ssRouter),
+			ContractIDs: config.ContractRefs(ssPair),
+		},
+		Fxdao: config.RelayFxdaoConfig{
+			Enabled:     true,
+			AdapterID:   "fxdao",
+			ProtocolID:  "fxdao",
+			ContractIDs: config.ContractRefs(fxVaults),
+		},
+	}
+
+	registry, err := NewRegistry(cfg, nil, "Public Global Stellar Network ; September 2015")
+	if err != nil {
+		t.Fatalf("new registry: %v", err)
+	}
+	if got := len(registry.All()); got != 3 {
+		t.Fatalf("expected 3 registrations, got %d", got)
+	}
+
+	ss, ok := registry.Get("soroswap")
+	if !ok {
+		t.Fatal("expected a soroswap registration")
+	}
+	if !ss.ProtocolHasActivityFeed {
+		t.Fatal("soroswap must register HasActivityFeed=true")
+	}
+	if ss.ProtocolDisplayName != "Soroswap" || ss.ProtocolIndexingMode != "event_driven" {
+		t.Fatalf("soroswap metadata wrong: %q / %q", ss.ProtocolDisplayName, ss.ProtocolIndexingMode)
+	}
+	if ss.DiscoverContracts == nil {
+		t.Fatal("soroswap discovery closure must be wired when a factory is configured")
+	}
+	if ss.AMMGoldTables.PoolSnapshots != "soroswap_pair_snapshots" ||
+		ss.AMMGoldTables.PositionSnapshots != "soroswap_position_snapshots" ||
+		ss.AMMGoldTables.Activities != "soroswap_activities" {
+		t.Fatalf("soroswap gold table map wrong: %+v", ss.AMMGoldTables)
+	}
+	if ss.AMMGoldTables.RewardSnapshots != "" || ss.AMMGoldTables.ConcentratedFrame {
+		t.Fatalf("soroswap has no reward machinery and no tick frame: %+v", ss.AMMGoldTables)
+	}
+	// The pair is its own LP share token, and a discovered pair must join
+	// the identity map the moment it is owned.
+	if ss.AMMShareTokens[ssPair] != ssPair {
+		t.Fatalf("curated pair must map to itself as share token, got %q", ss.AMMShareTokens[ssPair])
+	}
+	const discovered = "CAM7DY53G63XA4AJRS24Z6VFYAFSSF76C3RZ45BE5YU3FQS5255OOABP"
+	ss.RegisterOwned(discovered)
+	if ss.AMMShareTokens[discovered] != discovered {
+		t.Fatal("RegisterOwned must extend the pair share-token identity map")
+	}
+	ssOwner, ok := ss.Adapter.(interface{ OwnsContract(string) bool })
+	if !ok {
+		t.Fatal("soroswap adapter does not expose OwnsContract")
+	}
+	for _, id := range []string{ssFactory, ssRouter, ssPair, discovered} {
+		if !ssOwner.OwnsContract(id) {
+			t.Fatalf("expected soroswap adapter to own %s", id)
+		}
+	}
+
+	fx, ok := registry.Get("fxdao")
+	if !ok {
+		t.Fatal("expected an fxdao registration")
+	}
+	if fx.ProtocolHasActivityFeed {
+		t.Fatal("fxdao must register HasActivityFeed=false — snapshot-only surface, zero events by design")
+	}
+	if fx.ProtocolDisplayName != "FxDAO" || fx.ProtocolIndexingMode != "storage_poll" {
+		t.Fatalf("fxdao metadata wrong: %q / %q", fx.ProtocolDisplayName, fx.ProtocolIndexingMode)
+	}
+	if fx.AMMGoldTables != (orion.AMMGoldTables{}) {
+		t.Fatalf("fxdao has no AMM gold surface, got %+v", fx.AMMGoldTables)
+	}
+	fxOwner, ok := fx.Adapter.(interface{ OwnsContract(string) bool })
+	if !ok {
+		t.Fatal("fxdao adapter does not expose OwnsContract")
+	}
+	if !fxOwner.OwnsContract(fxVaults) {
+		t.Fatalf("expected fxdao adapter to own %s", fxVaults)
 	}
 }

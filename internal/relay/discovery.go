@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"sort"
 	"strings"
@@ -98,4 +99,111 @@ func poolsFromInstanceStorage(storage xdr.ScMap) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// discoverAquariusPools scans one ledger's close-meta for Aquarius router
+// `add_pool` contract events and returns the deployed pools. Aquarius pools
+// deploy permissionlessly through the router — the router's add_pool event is
+// the one on-chain enumeration signal, so per-ledger discovery scans for it
+// exactly the way Blend discovery scans the PoolFactory's deploy event. The
+// event shape: topic[0] is the symbol "add_pool"; the event data is a vec
+// whose first element is the deployed pool's contract address.
+func discoverAquariusPools(meta xdr.LedgerCloseMeta, routers map[string]struct{}) ([]DiscoveredContract, error) {
+	if len(routers) == 0 {
+		return nil, nil
+	}
+	ledgerSeq := int64(meta.LedgerSequence())
+	var out []DiscoveredContract
+	for i := 0; i < meta.CountTransactions(); i++ {
+		txHash := meta.TransactionHash(i)
+		for _, event := range contractEventsFromTransactionMeta(meta.TxApplyProcessing(i)) {
+			router := contractID(event)
+			if _, ok := routers[router]; !ok {
+				continue
+			}
+			v0, ok := event.Body.GetV0()
+			if !ok || len(v0.Topics) == 0 {
+				continue
+			}
+			sym, ok := v0.Topics[0].GetSym()
+			if !ok || string(sym) != "add_pool" {
+				continue
+			}
+			items, ok := scValVec(v0.Data)
+			if !ok || len(items) == 0 {
+				continue
+			}
+			pool, ok := scValAddress(items[0])
+			if !ok || !strings.HasPrefix(pool, "C") {
+				continue
+			}
+			out = append(out, DiscoveredContract{
+				ContractID: pool,
+				Kind:       "pool",
+				FactoryID:  router,
+				LedgerSeq:  ledgerSeq,
+				TxHash:     hex.EncodeToString(txHash[:]),
+			})
+		}
+	}
+	return out, nil
+}
+
+// discoverSoroswapPairs scans one ledger's close-meta for Soroswap factory
+// `new_pair` contract events and returns the deployed pairs. Pairs deploy
+// permissionlessly through the factory — its new_pair event is the on-chain
+// enumeration signal (the factory's PairAddressesNIndexed registry writes are
+// the adapter-side twin the fold also honors). Topic shape, from the pinned
+// protocol sources: the FIRST topic is an ScString contract label
+// ("SoroswapFactory"), the event NAME is the SECOND topic, a Symbol; the data
+// is a symbol-keyed map whose "pair" entry carries the deployed pair's
+// contract address.
+func discoverSoroswapPairs(meta xdr.LedgerCloseMeta, factories map[string]struct{}) ([]DiscoveredContract, error) {
+	if len(factories) == 0 {
+		return nil, nil
+	}
+	ledgerSeq := int64(meta.LedgerSequence())
+	var out []DiscoveredContract
+	for i := 0; i < meta.CountTransactions(); i++ {
+		txHash := meta.TransactionHash(i)
+		for _, event := range contractEventsFromTransactionMeta(meta.TxApplyProcessing(i)) {
+			factory := contractID(event)
+			if _, ok := factories[factory]; !ok {
+				continue
+			}
+			v0, ok := event.Body.GetV0()
+			if !ok || len(v0.Topics) < 2 {
+				continue
+			}
+			sym, ok := v0.Topics[1].GetSym()
+			if !ok || string(sym) != "new_pair" {
+				continue
+			}
+			entries, ok := v0.Data.GetMap()
+			if !ok || entries == nil {
+				continue
+			}
+			pair := ""
+			for _, entry := range *entries {
+				key, ok := entry.Key.GetSym()
+				if !ok || string(key) != "pair" {
+					continue
+				}
+				if addr, ok := scValAddress(entry.Val); ok {
+					pair = addr
+				}
+			}
+			if !strings.HasPrefix(pair, "C") {
+				continue
+			}
+			out = append(out, DiscoveredContract{
+				ContractID: pair,
+				Kind:       "pair",
+				FactoryID:  factory,
+				LedgerSeq:  ledgerSeq,
+				TxHash:     hex.EncodeToString(txHash[:]),
+			})
+		}
+	}
+	return out, nil
 }

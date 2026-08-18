@@ -277,10 +277,42 @@ func dockerAvailable() bool {
 }
 
 type bronzeFixtureEntry struct {
-	LedgerSeq     int64  `json:"ledger_seq"`
-	LedgerHash    string `json:"ledger_hash"`
-	CloseTimeUnix int64  `json:"close_time_unix"`
-	RawMetaB64    string `json:"raw_meta_b64"`
+	LedgerSeq     int64                `json:"ledger_seq"`
+	LedgerHash    string               `json:"ledger_hash"`
+	CloseTimeUnix int64                `json:"close_time_unix"`
+	RawMetaB64    string               `json:"raw_meta_b64"`
+	Events        []bronzeFixtureEvent `json:"events,omitempty"`
+}
+
+// bronzeFixtureEvent is one routed contract event in a fixture ledger: the raw
+// event bytes travel base64-encoded (encoding/json's []byte form).
+type bronzeFixtureEvent struct {
+	TxHash     string `json:"tx_hash"`
+	EventIndex int    `json:"event_index"`
+	ContractID string `json:"contract_id"`
+	Topic      string `json:"topic"`
+	Raw        []byte `json:"raw_b64"`
+}
+
+func (e bronzeFixtureEntry) toBronzeLedger() BronzeLedger {
+	led := BronzeLedger{
+		LedgerSeq:  e.LedgerSeq,
+		LedgerHash: e.LedgerHash,
+		RawMetaB64: e.RawMetaB64,
+	}
+	if e.CloseTimeUnix > 0 {
+		led.CloseTime = time.Unix(e.CloseTimeUnix, 0).UTC()
+	}
+	for _, evt := range e.Events {
+		led.Events = append(led.Events, BronzeEvent{
+			TxHash:     evt.TxHash,
+			EventIndex: evt.EventIndex,
+			ContractID: evt.ContractID,
+			Topic:      evt.Topic,
+			Raw:        evt.Raw,
+		})
+	}
+	return led
 }
 
 func loadBronzeFixture(t *testing.T, path string) ([]BronzeLedger, bool) {
@@ -295,15 +327,7 @@ func loadBronzeFixture(t *testing.T, path string) ([]BronzeLedger, bool) {
 	}
 	out := make([]BronzeLedger, 0, len(entries))
 	for _, e := range entries {
-		led := BronzeLedger{
-			LedgerSeq:  e.LedgerSeq,
-			LedgerHash: e.LedgerHash,
-			RawMetaB64: e.RawMetaB64,
-		}
-		if e.CloseTimeUnix > 0 {
-			led.CloseTime = time.Unix(e.CloseTimeUnix, 0).UTC()
-		}
-		out = append(out, led)
+		out = append(out, e.toBronzeLedger())
 	}
 	return out, true
 }

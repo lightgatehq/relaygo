@@ -7,6 +7,13 @@ reviewed in its PR, executed exactly once by the operator against the mainnet
 gold database, and kept as the audit record together with its per-row CSV and
 generation transcript. Never run these against testnet.
 
+The V1 activity recovery and position census are executable commands, not
+handwritten data-fix SQL. Use the exact `recover-activities` and
+`reconcile-positions` invocations in the repository `README.md`. Activity
+rollback is generated from the recorded recovery manifest; position census is
+strictly read-only. Do not add the historical 320/316 cohort here as a write
+list.
+
 ## SUPERSEDED — 2026-07 eviction-window retraction (issues #77, #101)
 
 The July retraction (`2026-07-retract-evicted-window-rows.sql`, its audit CSV
