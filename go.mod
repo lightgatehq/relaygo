@@ -11,7 +11,10 @@ require (
 	gopkg.in/yaml.v3 v3.0.1
 )
 
-require github.com/nats-io/nats.go v1.52.0
+require (
+	github.com/lightgatehq/lidapters v0.15.0
+	github.com/nats-io/nats.go v1.52.0
+)
 
 require github.com/kylelemons/godebug v1.1.0 // indirect
 
@@ -48,7 +51,6 @@ require (
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/creachadair/jrpc2 v1.2.0 // indirect
 	github.com/creachadair/mds v0.13.4 // indirect
-	github.com/daccred/lidapters v0.14.0
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
 	github.com/djherbis/fscache v0.10.1 // indirect
 	github.com/felixge/httpsnoop v1.0.4 // indirect

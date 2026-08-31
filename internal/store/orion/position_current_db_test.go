@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/daccred/lidapters/blend/contracts"
+	"github.com/lightgatehq/lidapters/blend/contracts"
 )
 
 // TestLoadActivePositionsReturnsOnlyMatchingActiveKeys pins LoadActivePositions'

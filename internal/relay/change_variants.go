@@ -3,9 +3,9 @@ package relay
 import (
 	"strings"
 
-	"github.com/daccred/lidapters/bindings"
-	"github.com/daccred/lidapters/fxdao"
-	"github.com/daccred/lidapters/soroswap"
+	"github.com/lightgatehq/lidapters/bindings"
+	"github.com/lightgatehq/lidapters/fxdao"
+	"github.com/lightgatehq/lidapters/soroswap"
 )
 
 // The extract threads each contract_data change's variant as the xdr enum's

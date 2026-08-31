@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/daccred/lidapters/bindings"
-	"github.com/daccred/lidapters/blend/contracts"
+	"github.com/lightgatehq/lidapters/bindings"
+	"github.com/lightgatehq/lidapters/blend/contracts"
 )
 
 // priorKeysOf builds a fresh prior-keys cache equivalent to "the diff basis
