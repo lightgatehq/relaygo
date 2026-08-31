@@ -3,7 +3,7 @@ package i4
 import (
 	"testing"
 
-	"github.com/daccred/lidapters/bindings"
+	"github.com/lightgatehq/lidapters/bindings"
 	"github.com/shopspring/decimal"
 
 	"github.com/orion/lightgate-relay/internal/config"

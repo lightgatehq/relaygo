@@ -23,7 +23,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/daccred/lidapters/bindings"
+	"github.com/lightgatehq/lidapters/bindings"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 

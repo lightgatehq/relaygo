@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/daccred/lidapters/bindings"
-	"github.com/daccred/lidapters/fxdao"
+	"github.com/lightgatehq/lidapters/bindings"
+	"github.com/lightgatehq/lidapters/fxdao"
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
 

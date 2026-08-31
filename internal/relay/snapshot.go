@@ -9,7 +9,7 @@ import (
 	"runtime/debug"
 	"sort"
 
-	"github.com/daccred/lidapters/bindings"
+	"github.com/lightgatehq/lidapters/bindings"
 )
 
 // silverSnapshotSchema names what the dump's states payload is, so a consumer
@@ -126,7 +126,7 @@ func lidaptersModuleVersion() string {
 		return "unknown"
 	}
 	for _, dep := range info.Deps {
-		if dep.Path == "github.com/daccred/lidapters" {
+		if dep.Path == "github.com/lightgatehq/lidapters" {
 			if dep.Replace != nil {
 				return dep.Replace.Version + " (replace: " + dep.Replace.Path + ")"
 			}

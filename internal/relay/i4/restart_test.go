@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/daccred/lidapters/bindings"
-	"github.com/daccred/lidapters/blend"
+	"github.com/lightgatehq/lidapters/bindings"
+	"github.com/lightgatehq/lidapters/blend"
 	"github.com/shopspring/decimal"
 	"github.com/stellar/go-stellar-sdk/xdr"
 

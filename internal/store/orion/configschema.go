@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/daccred/lidapters/bindings"
+	"github.com/lightgatehq/lidapters/bindings"
 )
 
 // The relay is a generic config-storage host: it renders and writes config tables
