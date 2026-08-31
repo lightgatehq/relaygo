@@ -62,14 +62,16 @@ func withChangeOnlyFloor(sql string, floor int64) string {
 // ascending, output order within a ledger), which the window functions and
 // last-wins dedupe below rely on.
 type vectorRows struct {
-	activities    [][]any
-	positions     [][]any
-	reserves      [][]any
-	emissions     [][]any
-	userEmissions [][]any
-	backstops     [][]any
-	summaries     [][]any
-	quarantine    [][]any
+	activities     [][]any
+	positions      [][]any
+	reserves       [][]any
+	emissions      [][]any
+	userEmissions  [][]any
+	auctions       [][]any
+	queuedReserves [][]any
+	backstops      [][]any
+	summaries      [][]any
+	quarantine     [][]any
 	// AMM rows land in per-protocol prefixed tables (aquarius_*, soroswap_*),
 	// routed by each write's registration-supplied table map (AMMTables).
 	// Unlike the blend snapshot tables there is NO LAG/LATERAL change-only
@@ -165,7 +167,7 @@ func (v *vectorRows) collectLedger(lp LedgerPersist) {
 			v.reserves = append(v.reserves, []any{
 				closeTime, protocol, r.ContractID, r.AssetID, r.TotalSupplied, r.TotalBorrowed,
 				r.Utilization, r.SupplyAPY, r.BorrowAPY, r.SupplyCap, r.BorrowCap,
-				r.CFactor, r.LFactor, r.Metadata["b_rate"], r.Metadata["d_rate"], r.OracleContract,
+				r.CFactor, r.LFactor, r.Metadata["b_rate"], r.Metadata["d_rate"], r.Metadata["accrual_last_time"], r.OracleContract,
 				mapJSON(reserveConfig), mapJSONAny(meta), r.LedgerSeq,
 			})
 		}
@@ -192,6 +194,47 @@ func (v *vectorRows) collectLedger(lp LedgerPersist) {
 			v.userEmissions = append(v.userEmissions, []any{
 				closeTime, u.Address, protocol, u.ContractID, u.ReserveTokenID, u.AssetID, u.Side,
 				u.IndexRaw, u.AccruedRaw, mapJSONAny(meta), u.LedgerSeq,
+			})
+		}
+		for _, a := range write.Output.AuctionLifecycle {
+			meta := map[string]any{}
+			for k, val := range a.Metadata {
+				meta[k] = val
+			}
+			// Inactive rows carry NULL payloads (identity only); active rows
+			// carry the start block and the canonical, adapter-sorted lot/bid.
+			var block *int64
+			var lot, bid []byte
+			if a.Active {
+				startBlock := a.Block
+				block = &startBlock
+				lot = auctionAmountsJSON(a.Lot)
+				bid = auctionAmountsJSON(a.Bid)
+			}
+			v.auctions = append(v.auctions, []any{
+				closeTime, protocol, a.ContractID, a.UserAddress, a.AuctionType,
+				a.Active, block, lot, bid, mapJSONAny(meta), a.LedgerSeq,
+			})
+		}
+		for _, q := range write.Output.QueuedReserveLifecycle {
+			meta := map[string]any{}
+			for k, val := range q.Metadata {
+				meta[k] = val
+			}
+			unlockRaw := ""
+			var unlockTime *time.Time
+			var newConfig []byte
+			if q.Active {
+				unlockRaw = q.UnlockTimeRaw
+				if !q.UnlockTime.IsZero() {
+					t := q.UnlockTime.UTC()
+					unlockTime = &t
+				}
+				newConfig = mapJSON(q.NewConfig)
+			}
+			v.queuedReserves = append(v.queuedReserves, []any{
+				closeTime, protocol, q.ContractID, q.AssetID,
+				q.Active, unlockRaw, unlockTime, newConfig, mapJSONAny(meta), q.LedgerSeq,
 			})
 		}
 		for _, b := range write.Output.Backstops {
@@ -339,6 +382,10 @@ func ammPoolRow(closeTime time.Time, protocol string, p bindings.AMMPool) []any 
 // stageAndInsert copies rows into a TEMP staging table (created ON COMMIT DROP
 // inside the batch transaction) and runs the table's single set-based insert.
 func stageAndInsert(ctx context.Context, tx pgx.Tx, stage string, ddl string, cols []string, rows [][]any, insertSQL string) error {
+	return stageAndInsertWithCleanup(ctx, tx, stage, ddl, cols, rows, "", insertSQL)
+}
+
+func stageAndInsertWithCleanup(ctx context.Context, tx pgx.Tx, stage string, ddl string, cols []string, rows [][]any, cleanupSQL, insertSQL string) error {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -347,6 +394,11 @@ func stageAndInsert(ctx context.Context, tx pgx.Tx, stage string, ddl string, co
 	}
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{stage}, cols, pgx.CopyFromRows(rows)); err != nil {
 		return fmt.Errorf("copy %s: %w", stage, err)
+	}
+	if cleanupSQL != "" {
+		if _, err := tx.Exec(ctx, cleanupSQL); err != nil {
+			return fmt.Errorf("clean %s conflicts: %w", stage, err)
+		}
 	}
 	if _, err := tx.Exec(ctx, insertSQL); err != nil {
 		return fmt.Errorf("flush %s: %w", stage, err)
@@ -499,9 +551,9 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows, changeOnly
 			observed_at TIMESTAMPTZ, protocol TEXT, contract TEXT, asset_id TEXT,
 			total_supplied TEXT, total_borrowed TEXT, utilization TEXT, supply_apy TEXT, borrow_apy TEXT,
 			supply_cap TEXT, borrow_cap TEXT, c_factor TEXT, l_factor TEXT, b_rate TEXT, d_rate TEXT,
-			oracle_contract TEXT, reserve_config TEXT, metadata TEXT, ledger BIGINT, ord BIGINT
+			accrual_last_time TEXT, oracle_contract TEXT, reserve_config TEXT, metadata TEXT, ledger BIGINT, ord BIGINT
 		) ON COMMIT DROP`,
-		[]string{"observed_at", "protocol", "contract", "asset_id", "total_supplied", "total_borrowed", "utilization", "supply_apy", "borrow_apy", "supply_cap", "borrow_cap", "c_factor", "l_factor", "b_rate", "d_rate", "oracle_contract", "reserve_config", "metadata", "ledger", "ord"},
+		[]string{"observed_at", "protocol", "contract", "asset_id", "total_supplied", "total_borrowed", "utilization", "supply_apy", "borrow_apy", "supply_cap", "borrow_cap", "c_factor", "l_factor", "b_rate", "d_rate", "accrual_last_time", "oracle_contract", "reserve_config", "metadata", "ledger", "ord"},
 		withOrd(v.reserves), withChangeOnlyFloor(`
 		WITH deduped AS (
 			SELECT DISTINCT ON (protocol, contract, asset_id, ledger) *
@@ -520,6 +572,7 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows, changeOnly
 			       NULLIF(s.l_factor,'')::numeric AS l_factor,
 			       NULLIF(s.b_rate,'')::numeric AS b_rate,
 			       NULLIF(s.d_rate,'')::numeric AS d_rate,
+			       NULLIF(s.accrual_last_time,'')::bigint AS accrual_last_time,
 			       NULLIF(s.oracle_contract,'') AS oracle_contract,
 			       s.reserve_config::jsonb AS reserve_config,
 			       ROW_NUMBER() OVER w AS rn,
@@ -534,6 +587,7 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows, changeOnly
 			       LAG(NULLIF(s.l_factor,'')::numeric) OVER w AS l_lf,
 			       LAG(NULLIF(s.b_rate,'')::numeric) OVER w AS l_br,
 			       LAG(NULLIF(s.d_rate,'')::numeric) OVER w AS l_dr,
+			       LAG(NULLIF(s.accrual_last_time,'')::bigint) OVER w AS l_alt,
 			       LAG(NULLIF(s.oracle_contract,'')) OVER w AS l_oc,
 			       LAG(s.reserve_config::jsonb) OVER w AS l_rc
 			FROM deduped s
@@ -542,15 +596,15 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows, changeOnly
 		INSERT INTO blend_reserve_snapshots (
 			observed_at, protocol, contract, asset_id, total_supplied, total_borrowed,
 			utilization, supply_apy, borrow_apy, supply_cap, borrow_cap,
-			c_factor, l_factor, b_rate, d_rate, oracle_contract, reserve_config, metadata, ledger
+			c_factor, l_factor, b_rate, d_rate, accrual_last_time, oracle_contract, reserve_config, metadata, ledger
 		)
 		SELECT c.observed_at, c.protocol, c.contract, c.asset_id, c.total_supplied, c.total_borrowed,
 		       c.utilization, c.supply_apy, c.borrow_apy, c.supply_cap, c.borrow_cap,
-		       c.c_factor, c.l_factor, c.b_rate, c.d_rate, c.oracle_contract, c.reserve_config, c.metadata::jsonb, c.ledger
+		       c.c_factor, c.l_factor, c.b_rate, c.d_rate, c.accrual_last_time, c.oracle_contract, c.reserve_config, c.metadata::jsonb, c.ledger
 		FROM staged c
 		LEFT JOIN LATERAL (
 			SELECT t.total_supplied, t.total_borrowed, t.utilization, t.supply_apy, t.borrow_apy,
-			       t.supply_cap, t.borrow_cap, t.c_factor, t.l_factor, t.b_rate, t.d_rate,
+			       t.supply_cap, t.borrow_cap, t.c_factor, t.l_factor, t.b_rate, t.d_rate, t.accrual_last_time,
 			       t.oracle_contract, t.reserve_config, TRUE AS found
 			FROM blend_reserve_snapshots t
 			WHERE t.protocol = c.protocol AND t.contract = c.contract AND t.asset_id = c.asset_id
@@ -570,6 +624,7 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows, changeOnly
 			AND (CASE WHEN c.rn = 1 THEN prev.l_factor ELSE c.l_lf END) IS NOT DISTINCT FROM c.l_factor
 			AND (CASE WHEN c.rn = 1 THEN prev.b_rate ELSE c.l_br END) IS NOT DISTINCT FROM c.b_rate
 			AND (CASE WHEN c.rn = 1 THEN prev.d_rate ELSE c.l_dr END) IS NOT DISTINCT FROM c.d_rate
+			AND (CASE WHEN c.rn = 1 THEN prev.accrual_last_time ELSE c.l_alt END) IS NOT DISTINCT FROM c.accrual_last_time
 			AND (CASE WHEN c.rn = 1 THEN prev.oracle_contract ELSE c.l_oc END) IS NOT DISTINCT FROM c.oracle_contract
 			AND (CASE WHEN c.rn = 1 THEN prev.reserve_config ELSE c.l_rc END) IS NOT DISTINCT FROM c.reserve_config)
 		ON CONFLICT (protocol, contract, asset_id, ledger) DO UPDATE SET
@@ -585,6 +640,7 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows, changeOnly
 			l_factor = EXCLUDED.l_factor,
 			b_rate = EXCLUDED.b_rate,
 			d_rate = EXCLUDED.d_rate,
+			accrual_last_time = EXCLUDED.accrual_last_time,
 			oracle_contract = EXCLUDED.oracle_contract,
 			reserve_config = EXCLUDED.reserve_config,
 			metadata = EXCLUDED.metadata`, changeOnlyFloor)); err != nil {
@@ -704,6 +760,134 @@ func persistVectorized(ctx context.Context, tx pgx.Tx, v *vectorRows, changeOnly
 			emission_index = EXCLUDED.emission_index,
 			accrued        = EXCLUDED.accrued,
 			metadata       = EXCLUDED.metadata`, changeOnlyFloor)); err != nil {
+		return err
+	}
+
+	// blend_auction_snapshots: change-only over (active, block, lot, bid) —
+	// an unchanged live auction adds no rows, a removal after a removal adds
+	// none, and a restore after a removal IS a change (the active flag is part
+	// of the comparison) and lands a new active row. Inactive rows carry NULL
+	// payloads and are preserved as rows.
+	if err := stageAndInsertWithCleanup(ctx, tx, "_stage_auctions", `
+		CREATE TEMP TABLE _stage_auctions (
+			observed_at TIMESTAMPTZ, protocol TEXT, contract TEXT, user_address TEXT, auction_type TEXT,
+			active BOOLEAN, block BIGINT, lot TEXT, bid TEXT, metadata TEXT, ledger BIGINT, ord BIGINT
+		) ON COMMIT DROP`,
+		[]string{"observed_at", "protocol", "contract", "user_address", "auction_type", "active", "block", "lot", "bid", "metadata", "ledger", "ord"},
+		withOrd(v.auctions), `
+		DELETE FROM blend_auction_snapshots t
+		USING _stage_auctions s
+		WHERE t.protocol = s.protocol AND t.contract = s.contract
+		  AND t.user_address = s.user_address AND t.auction_type = s.auction_type
+		  AND t.ledger = s.ledger`, withChangeOnlyFloor(`
+		WITH deduped AS (
+			SELECT DISTINCT ON (protocol, contract, user_address, auction_type, ledger) *
+			FROM _stage_auctions
+			ORDER BY protocol, contract, user_address, auction_type, ledger, ord DESC
+		), staged AS (
+			SELECT s.observed_at, s.protocol, s.contract, s.user_address, s.auction_type, s.ledger, s.metadata,
+			       s.active, s.block,
+			       s.lot::jsonb AS lot,
+			       s.bid::jsonb AS bid,
+			       ROW_NUMBER() OVER w AS rn,
+			       LAG(s.active) OVER w AS l_active,
+			       LAG(s.block) OVER w AS l_block,
+			       LAG(s.lot::jsonb) OVER w AS l_lot,
+			       LAG(s.bid::jsonb) OVER w AS l_bid
+			FROM deduped s
+			WINDOW w AS (PARTITION BY s.protocol, s.contract, s.user_address, s.auction_type ORDER BY s.ledger)
+		)
+		INSERT INTO blend_auction_snapshots (
+			observed_at, protocol, contract, user_address, auction_type,
+			active, block, lot, bid, metadata, ledger
+		)
+		SELECT c.observed_at, c.protocol, c.contract, c.user_address, c.auction_type,
+		       c.active, c.block, c.lot, c.bid, c.metadata::jsonb, c.ledger
+		FROM staged c
+		LEFT JOIN LATERAL (
+			SELECT t.active, t.block, t.lot, t.bid, TRUE AS found
+			FROM blend_auction_snapshots t
+			WHERE t.protocol = c.protocol AND t.contract = c.contract AND t.user_address = c.user_address
+			  AND t.auction_type = c.auction_type
+			  AND t.ledger < c.ledger AND t.ledger >= __CHANGE_ONLY_FLOOR__
+			ORDER BY t.ledger DESC
+			LIMIT 1
+		) prev ON c.rn = 1
+		WHERE NOT ((CASE WHEN c.rn = 1 THEN COALESCE(prev.found, FALSE) ELSE TRUE END)
+			AND (CASE WHEN c.rn = 1 THEN prev.active ELSE c.l_active END) IS NOT DISTINCT FROM c.active
+			AND (CASE WHEN c.rn = 1 THEN prev.block  ELSE c.l_block  END) IS NOT DISTINCT FROM c.block
+			AND (CASE WHEN c.rn = 1 THEN prev.lot    ELSE c.l_lot    END) IS NOT DISTINCT FROM c.lot
+			AND (CASE WHEN c.rn = 1 THEN prev.bid    ELSE c.l_bid    END) IS NOT DISTINCT FROM c.bid)
+		ON CONFLICT (protocol, contract, user_address, auction_type, ledger) DO UPDATE SET
+			observed_at = EXCLUDED.observed_at,
+			active      = EXCLUDED.active,
+			block       = EXCLUDED.block,
+			lot         = EXCLUDED.lot,
+			bid         = EXCLUDED.bid,
+			metadata    = EXCLUDED.metadata`, changeOnlyFloor)); err != nil {
+		return err
+	}
+
+	// blend_queued_reserve_snapshots: same lifecycle contract as auctions over
+	// (active, unlock_time_raw, unlock_time, new_config). The queued config
+	// carries only fields present on-chain; inactive payloads are NULL.
+	if err := stageAndInsertWithCleanup(ctx, tx, "_stage_queued_reserves", `
+		CREATE TEMP TABLE _stage_queued_reserves (
+			observed_at TIMESTAMPTZ, protocol TEXT, contract TEXT, asset_id TEXT,
+			active BOOLEAN, unlock_time_raw TEXT, unlock_time TIMESTAMPTZ, new_config TEXT,
+			metadata TEXT, ledger BIGINT, ord BIGINT
+		) ON COMMIT DROP`,
+		[]string{"observed_at", "protocol", "contract", "asset_id", "active", "unlock_time_raw", "unlock_time", "new_config", "metadata", "ledger", "ord"},
+		withOrd(v.queuedReserves), `
+		DELETE FROM blend_queued_reserve_snapshots t
+		USING _stage_queued_reserves s
+		WHERE t.protocol = s.protocol AND t.contract = s.contract
+		  AND t.asset_id = s.asset_id AND t.ledger = s.ledger`, withChangeOnlyFloor(`
+		WITH deduped AS (
+			SELECT DISTINCT ON (protocol, contract, asset_id, ledger) *
+			FROM _stage_queued_reserves
+			ORDER BY protocol, contract, asset_id, ledger, ord DESC
+		), staged AS (
+			SELECT s.observed_at, s.protocol, s.contract, s.asset_id, s.ledger, s.metadata,
+			       s.active,
+			       NULLIF(s.unlock_time_raw,'')::numeric AS unlock_time_raw,
+			       s.unlock_time,
+			       s.new_config::jsonb AS new_config,
+			       ROW_NUMBER() OVER w AS rn,
+			       LAG(s.active) OVER w AS l_active,
+			       LAG(NULLIF(s.unlock_time_raw,'')::numeric) OVER w AS l_utr,
+			       LAG(s.unlock_time) OVER w AS l_ut,
+			       LAG(s.new_config::jsonb) OVER w AS l_nc
+			FROM deduped s
+			WINDOW w AS (PARTITION BY s.protocol, s.contract, s.asset_id ORDER BY s.ledger)
+		)
+		INSERT INTO blend_queued_reserve_snapshots (
+			observed_at, protocol, contract, asset_id,
+			active, unlock_time_raw, unlock_time, new_config, metadata, ledger
+		)
+		SELECT c.observed_at, c.protocol, c.contract, c.asset_id,
+		       c.active, c.unlock_time_raw, c.unlock_time, c.new_config, c.metadata::jsonb, c.ledger
+		FROM staged c
+		LEFT JOIN LATERAL (
+			SELECT t.active, t.unlock_time_raw, t.unlock_time, t.new_config, TRUE AS found
+			FROM blend_queued_reserve_snapshots t
+			WHERE t.protocol = c.protocol AND t.contract = c.contract AND t.asset_id = c.asset_id
+			  AND t.ledger < c.ledger AND t.ledger >= __CHANGE_ONLY_FLOOR__
+			ORDER BY t.ledger DESC
+			LIMIT 1
+		) prev ON c.rn = 1
+		WHERE NOT ((CASE WHEN c.rn = 1 THEN COALESCE(prev.found, FALSE) ELSE TRUE END)
+			AND (CASE WHEN c.rn = 1 THEN prev.active          ELSE c.l_active END) IS NOT DISTINCT FROM c.active
+			AND (CASE WHEN c.rn = 1 THEN prev.unlock_time_raw ELSE c.l_utr    END) IS NOT DISTINCT FROM c.unlock_time_raw
+			AND (CASE WHEN c.rn = 1 THEN prev.unlock_time     ELSE c.l_ut     END) IS NOT DISTINCT FROM c.unlock_time
+			AND (CASE WHEN c.rn = 1 THEN prev.new_config      ELSE c.l_nc     END) IS NOT DISTINCT FROM c.new_config)
+		ON CONFLICT (protocol, contract, asset_id, ledger) DO UPDATE SET
+			observed_at     = EXCLUDED.observed_at,
+			active          = EXCLUDED.active,
+			unlock_time_raw = EXCLUDED.unlock_time_raw,
+			unlock_time     = EXCLUDED.unlock_time,
+			new_config      = EXCLUDED.new_config,
+			metadata        = EXCLUDED.metadata`, changeOnlyFloor)); err != nil {
 		return err
 	}
 

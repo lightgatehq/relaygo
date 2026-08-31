@@ -24,6 +24,18 @@ type RelayMetrics struct {
 	AdapterFailures     *prometheus.CounterVec
 	QuarantineEvents    *prometheus.CounterVec
 	QueueConsumeError   prometheus.Counter
+	// CDP replay source counters (replay.source=cdp only; see NewRelayMetrics).
+	CDPEndLedger      prometheus.Gauge
+	CDPLedgersFetched prometheus.Counter
+	CDPPrepareRanges  prometheus.Counter
+	CDPFetchHistogram prometheus.Histogram
+	CDPStalledFetches prometheus.Counter
+	// PositionLegsUnmappedReserve counts the non-zero position legs the fold
+	// skipped because their reserve index was unmapped or ambiguous
+	// (lidapters DecodeDiagnostic). Labels are bounded — adapter_id and the
+	// reason code only; pool/address/index ride the structured WARN, never
+	// this metric.
+	PositionLegsUnmappedReserve *prometheus.CounterVec
 }
 
 // NewRelayMetrics constructs and registers every relay metric on reg.
@@ -104,6 +116,34 @@ func NewRelayMetrics(reg prometheus.Registerer) *RelayMetrics {
 			Name: "lightgate_relay_queue_consume_errors_total",
 			Help: "Total queue consume errors in relay live mode",
 		}),
+		// CDP replay source counters (replay.source=cdp). Bronze-source runs
+		// leave these at zero; CDP runs never touch the bronze coverage gauges
+		// above, so a CDP run is identifiable by exactly this group moving.
+		CDPEndLedger: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "lightgate_relay_cdp_end_ledger",
+			Help: "Pinned end ledger of the bounded CDP replay range",
+		}),
+		CDPLedgersFetched: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "lightgate_relay_cdp_ledgers_fetched_total",
+			Help: "Ledgers the CDP buffered backend returned (sequence-verified)",
+		}),
+		CDPPrepareRanges: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "lightgate_relay_cdp_prepare_ranges_total",
+			Help: "PrepareRange calls issued to the CDP backend",
+		}),
+		CDPFetchHistogram: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:    "lightgate_relay_cdp_fetch_duration_seconds",
+			Help:    "Per-ledger CDP GetLedger wall time (backend fetch + decompress wait)",
+			Buckets: prometheus.DefBuckets,
+		}),
+		CDPStalledFetches: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "lightgate_relay_cdp_stalled_fetches_total",
+			Help: "CDP GetLedger calls slower than the stall threshold (fold starved on the source)",
+		}),
+		PositionLegsUnmappedReserve: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "lightgate_relay_position_legs_unmapped_reserve_total",
+			Help: "Total position legs skipped by the fold because their reserve index was unmapped or ambiguous",
+		}, []string{"adapter_id", "reason"}),
 	}
 	reg.MustRegister(
 		m.LatestLedger,
@@ -124,6 +164,12 @@ func NewRelayMetrics(reg prometheus.Registerer) *RelayMetrics {
 		m.AdapterFailures,
 		m.QuarantineEvents,
 		m.QueueConsumeError,
+		m.CDPEndLedger,
+		m.CDPLedgersFetched,
+		m.CDPPrepareRanges,
+		m.CDPFetchHistogram,
+		m.CDPStalledFetches,
+		m.PositionLegsUnmappedReserve,
 	)
 	return m
 }

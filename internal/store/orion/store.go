@@ -218,6 +218,43 @@ func (s *Store) PersistLedgersBounded(
 	batch []LedgerPersist,
 	changeOnlyFloor int64,
 ) error {
+	// The freshness anchor derives from the batch itself; an empty batch (an
+	// event-empty ledger run committing only its cursor advance) carries no
+	// close time and skips the anchor write — the committed pair simply stays
+	// at the last non-empty batch, still atomically consistent. The production
+	// service path uses PersistLedgersBoundedFresh, which always supplies the
+	// chain close time and rejects a missing one.
+	return s.persistLedgersBoundedFresh(ctx, cursorName, cursorKind, cursorLedger, batch, changeOnlyFloor, batchCloseTime(batch), false)
+}
+
+// PersistLedgersBoundedFresh is PersistLedgersBounded with the committed
+// freshness anchor supplied by the caller: the close time of the highest
+// folded ledger in the batch, tracked across event-empty ledgers that
+// contribute no per-ledger rows. A zero anchor is REJECTED (V1-09 D-05: a
+// committed cursor without its chain close time is a deploy-halting defect,
+// not a skippable condition).
+func (s *Store) PersistLedgersBoundedFresh(
+	ctx context.Context,
+	cursorName string,
+	cursorKind string,
+	cursorLedger int64,
+	batch []LedgerPersist,
+	changeOnlyFloor int64,
+	freshnessAt time.Time,
+) error {
+	return s.persistLedgersBoundedFresh(ctx, cursorName, cursorKind, cursorLedger, batch, changeOnlyFloor, freshnessAt, true)
+}
+
+func (s *Store) persistLedgersBoundedFresh(
+	ctx context.Context,
+	cursorName string,
+	cursorKind string,
+	cursorLedger int64,
+	batch []LedgerPersist,
+	changeOnlyFloor int64,
+	freshnessAt time.Time,
+	requireFreshness bool,
+) error {
 	if cursorLedger <= 0 {
 		return fmt.Errorf("gold cursor ledger must be > 0")
 	}
@@ -281,26 +318,51 @@ func (s *Store) PersistLedgersBounded(
 			return err
 		}
 	}
+	if batchTime := batchCloseTime(batch); batchTime.After(freshnessAt) {
+		freshnessAt = batchTime
+	}
+	if freshnessAt.IsZero() {
+		if requireFreshness {
+			return fmt.Errorf("gold commit at cursor %d has no committed ledger close time", cursorLedger)
+		}
+	} else if err := upsertFoldFreshnessIndexedAt(ctx, tx, cursorName, cursorLedger, freshnessAt); err != nil {
+		return err
+	}
 	if err := upsertCursor(ctx, tx, cursorName, cursorKind, cursorLedger); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
 }
 
-// AdvanceCursor commits a bare cursor upsert in its own (small) transaction —
-// the chunked replay's reconciliation step: once every chunk has committed its
-// full range under its own chunk cursor, the MAIN cursor advances to the range
-// end. Same upsert as PersistLedgers' cursor write (GREATEST semantics
-// included), so it can never move a cursor backwards.
-func (s *Store) AdvanceCursor(ctx context.Context, cursorName, cursorKind string, ledgerSeq int64) error {
+// batchCloseTime is the close time of the batch's highest ledger — the
+// committed chain timestamp the freshness anchor pins (D-05). Ledgers are
+// validated strictly ordered above, so the last element is the maximum; its
+// zero value (a commit with no chain close time) is rejected by
+// upsertFoldFreshnessIndexedAt.
+func batchCloseTime(batch []LedgerPersist) time.Time {
+	if len(batch) == 0 {
+		return time.Time{}
+	}
+	return batch[len(batch)-1].CloseTime
+}
+
+// AdvanceCursor reconciles a cursor and its committed chain close time in one
+// transaction. Chunked replay uses it only after every child has committed.
+func (s *Store) AdvanceCursor(ctx context.Context, cursorName, cursorKind string, ledgerSeq int64, closeTime time.Time) error {
 	if ledgerSeq <= 0 {
 		return fmt.Errorf("gold cursor ledger must be > 0")
+	}
+	if closeTime.IsZero() {
+		return fmt.Errorf("gold cursor ledger %d requires its committed close time", ledgerSeq)
 	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err := upsertFoldFreshnessIndexedAt(ctx, tx, cursorName, ledgerSeq, closeTime); err != nil {
+		return err
+	}
 	if err := upsertCursor(ctx, tx, cursorName, cursorKind, ledgerSeq); err != nil {
 		return err
 	}
@@ -399,6 +461,16 @@ func (s *Store) persistLedgerInTx(ctx context.Context, tx pgx.Tx, cursorName str
 		if err := insertUserEmissionSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.UserEmissions, changeOnlyFloor); err != nil {
 			return err
 		}
+		// blend_auction_snapshots / blend_queued_reserve_snapshots are the
+		// temporary-state lifecycle tables (auction and queued-reserve
+		// transitions); current state is the matching latest-then-active
+		// _current views.
+		if err := insertAuctionSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.AuctionLifecycle, changeOnlyFloor); err != nil {
+			return err
+		}
+		if err := insertQueuedReserveSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.QueuedReserveLifecycle, changeOnlyFloor); err != nil {
+			return err
+		}
 		// blend_backstop_snapshots is the pool-level twin of blend_reserve_snapshots:
 		// the sole gold write for a pool's aggregate backstop total.
 		if err := insertBackstopSnapshots(ctx, tx, closeTime, write.Protocol, write.Output.Backstops, changeOnlyFloor); err != nil {
@@ -473,10 +545,10 @@ type entitySweep struct {
 	keys         func(w AdapterLedgerWrite) []string
 }
 
-// snapshotSweeps is the set of per-ledger snapshot tables swept on a reprojection:
-// positions, reserves, and (since this sprint) per-account summaries. Each entry's
-// identityCols must match its keyFn column order/separator exactly so the SQL-side
-// row key and the Go-side produced key compare byte-for-byte.
+// snapshotSweeps is the set of per-ledger snapshot tables swept on a corrective
+// reprojection. Constructive replay never calls this sweep. Each entry's
+// identityCols must match its keyFn column order/separator exactly so the
+// SQL-side row key and the Go-side produced key compare byte-for-byte.
 var snapshotSweeps = []entitySweep{
 	{
 		table:        "blend_position_snapshots",
@@ -518,6 +590,28 @@ var snapshotSweeps = []entitySweep{
 			out := make([]string, 0, len(w.Output.UserEmissions))
 			for _, u := range w.Output.UserEmissions {
 				out = append(out, userEmissionSnapshotKey(w.Protocol, u))
+			}
+			return out
+		},
+	},
+	{
+		table:        "blend_auction_snapshots",
+		identityCols: "protocol, contract, user_address, auction_type",
+		keys: func(w AdapterLedgerWrite) []string {
+			out := make([]string, 0, len(w.Output.AuctionLifecycle))
+			for _, a := range w.Output.AuctionLifecycle {
+				out = append(out, auctionSnapshotKey(w.Protocol, a))
+			}
+			return out
+		},
+	},
+	{
+		table:        "blend_queued_reserve_snapshots",
+		identityCols: "protocol, contract, asset_id",
+		keys: func(w AdapterLedgerWrite) []string {
+			out := make([]string, 0, len(w.Output.QueuedReserveLifecycle))
+			for _, q := range w.Output.QueuedReserveLifecycle {
+				out = append(out, queuedReserveSnapshotKey(w.Protocol, q))
 			}
 			return out
 		},
@@ -599,6 +693,14 @@ func reserveEmissionSnapshotKey(protocol string, e bindings.ReserveEmission) str
 
 func userEmissionSnapshotKey(protocol string, u bindings.UserEmission) string {
 	return strings.Join([]string{u.Address, protocol, u.ContractID, strconv.Itoa(int(u.ReserveTokenID))}, "\x1f")
+}
+
+func auctionSnapshotKey(protocol string, a bindings.AuctionLifecycle) string {
+	return strings.Join([]string{protocol, a.ContractID, a.UserAddress, a.AuctionType}, "\x1f")
+}
+
+func queuedReserveSnapshotKey(protocol string, q bindings.QueuedReserveLifecycle) string {
+	return strings.Join([]string{protocol, q.ContractID, q.AssetID}, "\x1f")
 }
 
 func positionSummarySnapshotKey(protocol string, s bindings.PositionSummary) string {
@@ -769,7 +871,10 @@ func upsertAssets(ctx context.Context, tx pgx.Tx, protocol string, reserves []bi
 		reserveOracleContract(protocol, reserveMetadata, r.OracleContract)
 		symbol := firstNonEmpty(r.Metadata["asset_symbol"], r.AssetID)
 		name := firstNonEmpty(r.Metadata["asset_name"], symbol)
-		priceSource := firstNonEmpty(r.Metadata["price_source"], "pool_oracle")
+		// Provenance is producer-owned (V1-05 D-02): the writer cannot infer
+		// how an adapter obtained a price, so an omitted price_source stays
+		// empty here and persists as NULL — never defaulted to pool_oracle.
+		priceSource := r.Metadata["price_source"]
 		assetTags := parseTags(r.Metadata["asset_tags"])
 
 		_, err := tx.Exec(ctx, `
@@ -778,7 +883,10 @@ func upsertAssets(ctx context.Context, tx pgx.Tx, protocol string, reserves []bi
 				price_usd, price_source, price_updated_at, price_ledger, metadata
 			) VALUES (
 				$1, $2, $3, $4, 'soroban', NULL, $5,
-				NULLIF($6,'')::numeric, CASE WHEN NULLIF($6,'') IS NULL THEN NULL ELSE $7::price_source END,
+				NULLIF($6,'')::numeric,
+				-- Cast conditional on both values: a non-null price with empty
+				-- provenance must persist NULL provenance, not fail the write.
+				CASE WHEN NULLIF($6,'') IS NULL OR NULLIF($7,'') IS NULL THEN NULL ELSE $7::price_source END,
 				now(), $8, $9
 			)
 			ON CONFLICT (contract_id) DO UPDATE SET
@@ -811,6 +919,11 @@ func upsertAssets(ctx context.Context, tx pgx.Tx, protocol string, reserves []bi
 				-- (the fold rewrites reserves each ledger they appear in) would
 				-- make it a fold-activity timestamp and poison any staleness
 				-- signal built on it, so only advance when the price changes.
+				-- Oracle staleness (V1-05 D-03) derives from
+				-- metadata.oracle_timestamp — the source observation time —
+				-- never from this column: an unchanged but freshly confirmed
+				-- oracle round updates the metadata timestamp while leaving
+				-- price_updated_at untouched.
 				price_updated_at = CASE
 					WHEN EXCLUDED.price_usd IS DISTINCT FROM assets.price_usd
 					THEN EXCLUDED.price_updated_at
@@ -952,8 +1065,9 @@ func insertPositionSnapshots(ctx context.Context, tx pgx.Tx, closeTime time.Time
 // The writer is change-only: a reserve gets a new row at this ledger only when its
 // economic state differs from the reserve's latest snapshot at an EARLIER ledger.
 // The comparison covers the economic columns (supplied/borrowed, utilization, the
-// APYs/caps, the factors, the b_rate/d_rate accumulators, oracle contract and rate
-// config) and excludes observed_at and metadata (close time / audit, not state), so
+// APYs/caps, the factors, the b_rate/d_rate accumulators, the accrual_last_time
+// checkpoint, oracle contract and rate config) and excludes observed_at and
+// metadata (close time / audit, not state), so
 // a reserve whose state has not moved stops accumulating a redundant row every
 // ledger — keeping the DISTINCT ON current view fast and bounding growth now that
 // retention is relaxed. A same-ledger reprojection overwrites in place via ON
@@ -976,14 +1090,14 @@ func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time
 			INSERT INTO blend_reserve_snapshots (
 				observed_at, protocol, contract, asset_id, total_supplied, total_borrowed,
 				utilization, supply_apy, borrow_apy, supply_cap, borrow_cap,
-				c_factor, l_factor, b_rate, d_rate, oracle_contract, reserve_config, metadata, ledger
+				c_factor, l_factor, b_rate, d_rate, accrual_last_time, oracle_contract, reserve_config, metadata, ledger
 			)
 			SELECT
 				$1, $2, $3, $4, NULLIF($5,'')::numeric, NULLIF($6,'')::numeric,
 				NULLIF($7,'')::numeric, NULLIF($8,'')::numeric, NULLIF($9,'')::numeric,
 				NULLIF($10,'')::numeric, NULLIF($11,'')::numeric,
 				NULLIF($12,'')::numeric, NULLIF($13,'')::numeric,
-				NULLIF($14,'')::numeric, NULLIF($15,'')::numeric, NULLIF($16,''),
+				NULLIF($14,'')::numeric, NULLIF($15,'')::numeric, NULLIF($21,'')::bigint, NULLIF($16,''),
 				$17, $18, $19
 			WHERE NOT EXISTS (
 				SELECT 1 FROM (
@@ -1003,6 +1117,7 @@ func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time
 				  AND prev.l_factor        IS NOT DISTINCT FROM NULLIF($13,'')::numeric
 				  AND prev.b_rate          IS NOT DISTINCT FROM NULLIF($14,'')::numeric
 				  AND prev.d_rate          IS NOT DISTINCT FROM NULLIF($15,'')::numeric
+				  AND prev.accrual_last_time IS NOT DISTINCT FROM NULLIF($21,'')::bigint
 				  AND prev.oracle_contract IS NOT DISTINCT FROM NULLIF($16,'')
 				  AND prev.reserve_config  IS NOT DISTINCT FROM $17::jsonb
 			)
@@ -1019,13 +1134,14 @@ func insertReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time
 				l_factor = EXCLUDED.l_factor,
 				b_rate = EXCLUDED.b_rate,
 				d_rate = EXCLUDED.d_rate,
+				accrual_last_time = EXCLUDED.accrual_last_time,
 				oracle_contract = EXCLUDED.oracle_contract,
 				reserve_config = EXCLUDED.reserve_config,
 				metadata = EXCLUDED.metadata
 		`, observedAt.UTC(), protocol, r.ContractID, r.AssetID, r.TotalSupplied, r.TotalBorrowed,
 			r.Utilization, r.SupplyAPY, r.BorrowAPY, r.SupplyCap, r.BorrowCap,
 			r.CFactor, r.LFactor, r.Metadata["b_rate"], r.Metadata["d_rate"], r.OracleContract,
-			mapJSON(reserveConfig), mapJSONAny(meta), r.LedgerSeq, changeOnlyFloor)
+			mapJSON(reserveConfig), mapJSONAny(meta), r.LedgerSeq, changeOnlyFloor, r.Metadata["accrual_last_time"])
 		if err != nil {
 			return err
 		}
@@ -1145,6 +1261,163 @@ func insertUserEmissionSnapshots(ctx context.Context, tx pgx.Tx, observedAt time
 				metadata       = EXCLUDED.metadata
 		`, observedAt.UTC(), u.Address, protocol, u.ContractID, u.ReserveTokenID, u.AssetID, u.Side,
 			u.IndexRaw, u.AccruedRaw, mapJSONAny(meta), u.LedgerSeq, changeOnlyFloor)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// auctionAmountsJSON serializes one auction lot/bid side as its canonical
+// JSON array. The adapter emits entries sorted by asset, so the serialized
+// form has no map-order dependence.
+func auctionAmountsJSON(entries []bindings.AuctionAmount) []byte {
+	if len(entries) == 0 {
+		return []byte(`[]`)
+	}
+	b, err := json.Marshal(entries)
+	if err != nil {
+		return []byte(`[]`)
+	}
+	return b
+}
+
+// insertAuctionSnapshots writes one row per auction lifecycle transition
+// (relay#97) into blend_auction_snapshots, backing the latest-then-active
+// blend_auction_snapshots_current view. Active rows carry the payload (block,
+// canonical lot/bid); inactive rows carry stable identity with NULL payloads
+// — the entry went not-live, and no terminal reason is fabricated.
+//
+// Change-only like its siblings, with the active flag part of the comparison:
+// an unchanged live auction adds no rows, a removal after a removal adds
+// none, and a restore after a removal IS a change (active flips) and lands a
+// new active row. An inactive row is preserved even though its payload is
+// null. Replaying the same ledger is an idempotent conflict update.
+func insertAuctionSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, protocol string, auctions []bindings.AuctionLifecycle, changeOnlyFloor int64) error {
+	for _, a := range auctions {
+		meta := map[string]any{}
+		for k, v := range a.Metadata {
+			meta[k] = v
+		}
+		var block *int64
+		var lot, bid []byte
+		if a.Active {
+			startBlock := a.Block
+			block = &startBlock
+			lot = auctionAmountsJSON(a.Lot)
+			bid = auctionAmountsJSON(a.Bid)
+		}
+		// A replay may correct a previously persisted transition at this exact
+		// ledger. Remove it before comparing against the latest earlier row:
+		// when the correction equals that baseline, change-only persistence
+		// must leave no row at this ledger rather than preserve stale state.
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM blend_auction_snapshots
+			WHERE protocol = $1 AND contract = $2 AND user_address = $3
+			  AND auction_type = $4 AND ledger = $5
+		`, protocol, a.ContractID, a.UserAddress, a.AuctionType, a.LedgerSeq); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO blend_auction_snapshots (
+				observed_at, protocol, contract, user_address, auction_type,
+				active, block, lot, bid, metadata, ledger
+			)
+			SELECT
+				$1, $2, $3, $4, $5,
+				$6, $7, $8, $9, $10, $11
+			WHERE NOT EXISTS (
+				SELECT 1 FROM (
+					SELECT * FROM blend_auction_snapshots
+					WHERE protocol = $2 AND contract = $3 AND user_address = $4 AND auction_type = $5
+					  AND ledger < $11 AND ledger >= $12
+					ORDER BY ledger DESC
+					LIMIT 1
+				) prev
+				WHERE prev.active IS NOT DISTINCT FROM $6
+				  AND prev.block  IS NOT DISTINCT FROM $7
+				  AND prev.lot    IS NOT DISTINCT FROM $8::jsonb
+				  AND prev.bid    IS NOT DISTINCT FROM $9::jsonb
+			)
+			ON CONFLICT (protocol, contract, user_address, auction_type, ledger) DO UPDATE SET
+				observed_at = EXCLUDED.observed_at,
+				active      = EXCLUDED.active,
+				block       = EXCLUDED.block,
+				lot         = EXCLUDED.lot,
+				bid         = EXCLUDED.bid,
+				metadata    = EXCLUDED.metadata
+		`, observedAt.UTC(), protocol, a.ContractID, a.UserAddress, a.AuctionType,
+			a.Active, block, lot, bid, mapJSONAny(meta), a.LedgerSeq, changeOnlyFloor)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// insertQueuedReserveSnapshots is the queued-reserve twin of
+// insertAuctionSnapshots (relay#98): one row per ResInit lifecycle transition
+// into blend_queued_reserve_snapshots. Active rows carry the raw unlock time
+// and the queued config verbatim — only the fields present on-chain, absent
+// fields absent, never zero-filled; inactive rows carry stable identity with
+// NULL payloads. Same change-only/idempotency contract as its siblings.
+func insertQueuedReserveSnapshots(ctx context.Context, tx pgx.Tx, observedAt time.Time, protocol string, queued []bindings.QueuedReserveLifecycle, changeOnlyFloor int64) error {
+	for _, q := range queued {
+		meta := map[string]any{}
+		for k, v := range q.Metadata {
+			meta[k] = v
+		}
+		unlockRaw := ""
+		var unlockTime *time.Time
+		var newConfig []byte
+		if q.Active {
+			unlockRaw = q.UnlockTimeRaw
+			if !q.UnlockTime.IsZero() {
+				t := q.UnlockTime.UTC()
+				unlockTime = &t
+			}
+			newConfig = mapJSON(q.NewConfig)
+		}
+		// See insertAuctionSnapshots: corrected same-ledger replays replace
+		// stale transitions, including the case where the corrected value is
+		// identical to the preceding row and therefore should be compacted.
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM blend_queued_reserve_snapshots
+			WHERE protocol = $1 AND contract = $2 AND asset_id = $3
+			  AND ledger = $4
+		`, protocol, q.ContractID, q.AssetID, q.LedgerSeq); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO blend_queued_reserve_snapshots (
+				observed_at, protocol, contract, asset_id,
+				active, unlock_time_raw, unlock_time, new_config, metadata, ledger
+			)
+			SELECT
+				$1, $2, $3, $4,
+				$5, NULLIF($6,'')::numeric, $7, $8, $9, $10
+			WHERE NOT EXISTS (
+				SELECT 1 FROM (
+					SELECT * FROM blend_queued_reserve_snapshots
+					WHERE protocol = $2 AND contract = $3 AND asset_id = $4
+					  AND ledger < $10 AND ledger >= $11
+					ORDER BY ledger DESC
+					LIMIT 1
+				) prev
+				WHERE prev.active          IS NOT DISTINCT FROM $5
+				  AND prev.unlock_time_raw IS NOT DISTINCT FROM NULLIF($6,'')::numeric
+				  AND prev.unlock_time     IS NOT DISTINCT FROM $7
+				  AND prev.new_config      IS NOT DISTINCT FROM $8::jsonb
+			)
+			ON CONFLICT (protocol, contract, asset_id, ledger) DO UPDATE SET
+				observed_at     = EXCLUDED.observed_at,
+				active          = EXCLUDED.active,
+				unlock_time_raw = EXCLUDED.unlock_time_raw,
+				unlock_time     = EXCLUDED.unlock_time,
+				new_config      = EXCLUDED.new_config,
+				metadata        = EXCLUDED.metadata
+		`, observedAt.UTC(), protocol, q.ContractID, q.AssetID,
+			q.Active, unlockRaw, unlockTime, newConfig, mapJSONAny(meta), q.LedgerSeq, changeOnlyFloor)
 		if err != nil {
 			return err
 		}
@@ -1619,21 +1892,72 @@ func parseTags(csv string) []string {
 	return out
 }
 
-// UpsertFoldFreshness writes the fold's freshness snapshot (spec item 4): how
-// far the fold has indexed, where the chain tip currently is, and the ledger
-// gap between them. Written to gold on the same coverage-refresh cadence as
-// the health/metrics gauges (see service.go's refreshCoverage) so the API can
-// derive seconds_behind_network from ledger lag rather than a snapshot row's
-// updated_at, which tracks fold throughput, not the chain.
-func (s *Store) UpsertFoldFreshness(ctx context.Context, cursorName string, lastIndexedLedger, chainTipLedger, ledgerLag int64) error {
+// UpsertFoldFreshness refreshes only network coverage fields for an existing
+// atomically committed freshness row. Before the first gold commit it is a
+// no-op: coverage observation cannot manufacture an indexed ledger/time pair.
+//
+// Both last_indexed_ledger and last_indexed_at are exclusively owned by
+// upsertFoldFreshnessIndexedAt.
+func (s *Store) UpsertFoldFreshness(ctx context.Context, cursorName string, chainTipLedger, ledgerLag int64) error {
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO relay_fold_freshness (cursor_name, last_indexed_ledger, chain_tip_ledger, ledger_lag, updated_at)
-		VALUES ($1, $2, NULLIF($3, 0), NULLIF($4, 0), now())
-		ON CONFLICT (cursor_name) DO UPDATE SET
-			last_indexed_ledger = EXCLUDED.last_indexed_ledger,
-			chain_tip_ledger = EXCLUDED.chain_tip_ledger,
-			ledger_lag = EXCLUDED.ledger_lag,
-			updated_at = now()
-	`, cursorName, lastIndexedLedger, chainTipLedger, ledgerLag)
+		UPDATE relay_fold_freshness
+		SET chain_tip_ledger = NULLIF($2, 0),
+		    ledger_lag = NULLIF($3, 0),
+		    updated_at = now()
+		WHERE cursor_name = $1
+	`, cursorName, chainTipLedger, ledgerLag)
+	return err
+}
+
+// upsertFoldFreshnessIndexedAt persists the committed ledger close timestamp
+// (last_indexed_at) beside last_indexed_ledger INSIDE the gold batch's
+// transaction, immediately before the cursor advance — so the ledger, its
+// chain-derived close time, the gold rows, and any fold checkpoint commit or
+// roll back as one (V1-09 D-05/D-13). It is the only writer of
+// last_indexed_at, and the only timestamp a read-time liability projection
+// may target: reproducible across identical database reads, never wall clock.
+//
+// Rejections (the batch fails and the deploy halts rather than committing a
+// dishonest anchor): a missing close time at a committed cursor, and a close
+// time OLDER than the previously committed one at a same-or-forward ledger
+// (a cursor/time inversion). A strictly backward ledger — the corrective
+// reprojection path rewriting an old range — is a no-op with GREATEST
+// semantics, mirroring upsertCursor: the committed row already reflects the
+// newer state.
+func upsertFoldFreshnessIndexedAt(ctx context.Context, tx pgx.Tx, cursorName string, lastIndexedLedger int64, lastIndexedAt time.Time) error {
+	if lastIndexedLedger <= 0 {
+		return fmt.Errorf("fold freshness ledger must be > 0")
+	}
+	if lastIndexedAt.IsZero() {
+		return fmt.Errorf("fold freshness rejected at cursor %s ledger %d: no committed ledger close time", cursorName, lastIndexedLedger)
+	}
+	var prevLedger int64
+	var prevAt *time.Time
+	err := tx.QueryRow(ctx, `
+		SELECT last_indexed_ledger, last_indexed_at FROM relay_fold_freshness
+		WHERE cursor_name = $1 FOR UPDATE
+	`, cursorName).Scan(&prevLedger, &prevAt)
+	if err == pgx.ErrNoRows {
+		_, err = tx.Exec(ctx, `
+			INSERT INTO relay_fold_freshness (cursor_name, last_indexed_ledger, last_indexed_at, updated_at)
+			VALUES ($1, $2, $3, now())
+		`, cursorName, lastIndexedLedger, lastIndexedAt.UTC())
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	if lastIndexedLedger < prevLedger {
+		return nil
+	}
+	if prevAt != nil && lastIndexedAt.UTC().Before(*prevAt) {
+		return fmt.Errorf("fold freshness regression rejected at cursor %s ledger %d: close time %s precedes committed %s",
+			cursorName, lastIndexedLedger, lastIndexedAt.UTC(), prevAt.UTC())
+	}
+	_, err = tx.Exec(ctx, `
+		UPDATE relay_fold_freshness
+		SET last_indexed_ledger = $2, last_indexed_at = $3, updated_at = now()
+		WHERE cursor_name = $1
+	`, cursorName, lastIndexedLedger, lastIndexedAt.UTC())
 	return err
 }

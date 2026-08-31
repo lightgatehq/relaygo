@@ -53,12 +53,51 @@ func runRelay(args []string) {
 	fs.StringVar(&configPath, "config", "relay.yaml", "path to relay config")
 	fs.Parse(args)
 
-	cfg, err := config.LoadRelay(configPath)
-	if err != nil {
-		slog.Error("load relay config", "error", err)
+	if err := runRelayComposition(configPath, defaultRelayComposition()); err != nil {
+		slog.Error("run relay", "error", err)
 		os.Exit(1)
 	}
-	slog.Info("relay startup", "build", buildinfo.Summary(), "pipeline", cfg.Pipeline, "mode", cfg.Mode, "cursor", cfg.Cursor.Name)
+}
+
+// cursorLock is the held gold advisory lock (db.AdvisoryLock in production).
+// It is an interface so the composition test can stub the lock without a
+// database; the lock itself stays mandatory in every composition.
+type cursorLock interface {
+	Release(ctx context.Context) error
+}
+
+// relayComposition is the seam between "which pools does this config open"
+// and "build and run the service on them" (V1-08: the CDP source must provably
+// open gold only, with no bronze handle at all — the no-raw-write property is
+// structural, not a query convention). The zero value is meaningless; use
+// defaultRelayComposition. Tests substitute the three hooks and assert which
+// pool configs were opened and that the cursor lock was taken.
+type relayComposition struct {
+	openDB        func(ctx context.Context, cfg config.PostgresConfig) (*db.Repository, error)
+	tryCursorLock func(ctx context.Context, gold *db.Repository, cursorName string) (cursorLock, bool, error)
+	runService    func(ctx context.Context, cfg *config.RelayConfig, bronze, gold *db.Repository) error
+}
+
+func defaultRelayComposition() *relayComposition {
+	return &relayComposition{
+		openDB: db.New,
+		tryCursorLock: func(ctx context.Context, gold *db.Repository, cursorName string) (cursorLock, bool, error) {
+			return gold.TryRelayCursorLock(ctx, cursorName)
+		},
+		runService: buildAndRunService,
+	}
+}
+
+// runRelayComposition loads the config and opens exactly the databases the
+// replay source needs: bronze + gold for the default bronze source, GOLD ONLY
+// for replay.source=cdp (no bronze connection exists to read or write). The
+// gold cursor lock is acquired before any service construction in both modes.
+func runRelayComposition(configPath string, comp *relayComposition) error {
+	cfg, err := config.LoadRelay(configPath)
+	if err != nil {
+		return fmt.Errorf("load relay config: %w", err)
+	}
+	slog.Info("relay startup", "build", buildinfo.Summary(), "pipeline", cfg.Pipeline, "mode", cfg.Mode, "source", cfg.Replay.Source, "cursor", cfg.Cursor.Name)
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
@@ -66,46 +105,62 @@ func runRelay(args []string) {
 	// Bronze pool: the ledger log the relay reads (raw_ledgers). Gold pool: the
 	// served read-model the relay writes (snapshots + cursor). In single-DB mode
 	// GoldPostgres falls back to the bronze DSN and both connect to one database.
-	bronze, err := db.New(ctx, cfg.Storage.Postgres)
-	if err != nil {
-		slog.Error("open bronze db", "error", err)
-		os.Exit(1)
+	// replay.source=cdp opens NO bronze pool at all: the CDP source reads the
+	// public ledger datastore and gold is required to be an explicit DSN.
+	var bronze *db.Repository
+	if cfg.Replay.Source != config.ReplaySourceCDP {
+		bronze, err = comp.openDB(ctx, cfg.Storage.Postgres)
+		if err != nil {
+			return fmt.Errorf("open bronze db: %w", err)
+		}
+		defer func() {
+			if bronze != nil {
+				bronze.Close()
+			}
+		}()
 	}
-	defer bronze.Close()
 
-	gold, err := db.New(ctx, cfg.GoldPostgres())
+	gold, err := comp.openDB(ctx, cfg.GoldPostgres())
 	if err != nil {
-		slog.Error("open gold db", "error", err)
-		os.Exit(1)
-	}
-	defer gold.Close()
-
-	cursorLock, acquired, err := gold.TryRelayCursorLock(ctx, cfg.Cursor.Name)
-	if err != nil {
-		slog.Error("acquire relay cursor lock", "cursor", cfg.Cursor.Name, "error", err)
-		os.Exit(1)
-	}
-	if !acquired {
-		slog.Error("relay cursor is already owned by another writer", "cursor", cfg.Cursor.Name, "mode", cfg.Mode)
-		os.Exit(1)
+		return fmt.Errorf("open gold db: %w", err)
 	}
 	defer func() {
-		if err := cursorLock.Release(context.Background()); err != nil {
+		if gold != nil {
+			gold.Close()
+		}
+	}()
+
+	lock, acquired, err := comp.tryCursorLock(ctx, gold, cfg.Cursor.Name)
+	if err != nil {
+		return fmt.Errorf("acquire relay cursor lock %q: %w", cfg.Cursor.Name, err)
+	}
+	if !acquired {
+		return fmt.Errorf("relay cursor %q is already owned by another writer (mode %s)", cfg.Cursor.Name, cfg.Mode)
+	}
+	defer func() {
+		if err := lock.Release(context.Background()); err != nil {
 			slog.Warn("release relay cursor lock", "cursor", cfg.Cursor.Name, "error", err)
 		}
 	}()
 
+	return comp.runService(ctx, cfg, bronze, gold)
+}
+
+// buildAndRunService wires registry/router/store/observability onto the opened
+// pools and runs the relay service. bronze is nil exactly when
+// replay.source=cdp composed the run: Service.Repo then stays nil and the CDP
+// replay loop never touches a bronze repository.
+func buildAndRunService(ctx context.Context, cfg *config.RelayConfig, bronze, gold *db.Repository) error {
 	// The registry's contract resolver reads relay_blend_discovered_contracts, a
 	// gold table, so it binds to the gold pool.
 	registry, err := relay.NewRegistry(cfg.Registry, gold.Pool(), cfg.NetworkPassphrase)
 	if err != nil {
-		slog.Error("create relay registry", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("create relay registry: %w", err)
 	}
 	router := relay.NewRouter(registry)
 
 	// Choose the gold write-mode once, here where everything is wired together.
-	// Replay reprojects a whole bronze range, so it overwrites gold and sweeps out
+	// Replay reprojects a whole ledger range, so it overwrites gold and sweeps out
 	// any snapshot rows the corrected projection no longer produces; live only tails
 	// forward and keeps the guard that skips already-stored ledgers. Everything
 	// downstream of here is mode-agnostic.
@@ -115,8 +170,7 @@ func runRelay(args []string) {
 	}
 	store, err := orion.NewWriter(orion.WriterConfig{Pool: gold.Pool(), Mode: writeMode, ConfigSchemas: registry.ConfigSchemas()})
 	if err != nil {
-		slog.Error("create gold writer", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("create gold writer: %w", err)
 	}
 
 	promReg := prometheus.NewRegistry()
@@ -132,9 +186,13 @@ func runRelay(args []string) {
 	defer metricsSrv.Shutdown(context.Background())
 	defer healthSrv.Shutdown(context.Background())
 
+	var repo relay.BronzeRepository
+	if bronze != nil {
+		repo = bronze
+	}
 	svc := &relay.Service{
 		Config:               cfg,
-		Repo:                 bronze,
+		Repo:                 repo,
 		Registry:             registry,
 		Router:               router,
 		Store:                store,
@@ -150,9 +208,9 @@ func runRelay(args []string) {
 		},
 	}
 	if err := svc.Run(ctx); err != nil {
-		slog.Error("run relay", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("run relay: %w", err)
 	}
+	return nil
 }
 
 // runDiscoverPools is the one-shot PoolFactory enumeration path: read the

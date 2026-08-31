@@ -1,4 +1,4 @@
--- 022 adapter config snapshots (generated from the adapter ConfigSchema manifest).
+-- 024 adapter config snapshots (generated from the adapter ConfigSchema manifest).
 --
 -- Low-frequency, adapter-owned config persisted append-on-change and reloaded
 -- on cold start so a relay restart resumes with its config (oracle asset->index

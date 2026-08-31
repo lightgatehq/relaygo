@@ -46,7 +46,12 @@ func New(ctx context.Context, cfg config.PostgresConfig) (*Repository, error) {
 }
 
 // Close releases the pool.
-func (r *Repository) Close() { r.pool.Close() }
+func (r *Repository) Close() {
+	if r == nil || r.pool == nil {
+		return
+	}
+	r.pool.Close()
+}
 
 // Ping reports whether bronze is reachable; the health endpoint calls it.
 func (r *Repository) Ping(ctx context.Context) error { return r.pool.Ping(ctx) }

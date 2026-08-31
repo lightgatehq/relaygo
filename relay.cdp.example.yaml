@@ -1,0 +1,75 @@
+# CDP replay example (relay #74): bounded replay directly from the public
+# Stellar ledger datastore (S3) with NO bronze database — no raw_ledgers, no
+# raw_* tables, no lightgate ingest, no NATS. Gold is written through the same
+# ordered fold as the bronze replay, so a bounded range replays to identical
+# gold from either source.
+#
+# Contract (enforced at config load):
+#   - mode must be replay; replay.source: cdp is replay-only.
+#   - replay.event_source must be raw_meta (there is no bronze event table).
+#   - storage.postgres.gold_dsn is REQUIRED and explicit; no bronze
+#     connection_string is needed or opened.
+#   - replay.end_ledger is REQUIRED and pinned; it never resolves from bronze
+#     or a moving tip.
+#   - replay.start_ledger > 0 is a first run from that ledger;
+#     start_ledger: 0 means resume from this cursor's latest complete
+#     checkpoint and fails if the named gold cursor does not exist.
+#   - wait_for_bronze, include_transactions/include_operations,
+#     parallel_chunks, and decode_workers are rejected in this mode.
+#
+# The registry block MUST match the run whose cursor/checkpoints you resume
+# (the fold-checkpoint fingerprint hashes network_passphrase + registry); copy
+# it verbatim from the bronze relay.yaml and change nothing.
+mode: replay
+pipeline: lightgate-relay
+# Mainnet default; set explicitly for testnet. Part of the checkpoint
+# fingerprint.
+network_passphrase: "Public Global Stellar Network ; September 2015"
+
+replay:
+  source: cdp
+  event_source: raw_meta
+  # First run: pin both bounds. Resume: start_ledger: 0 with the same cursor.
+  start_ledger: 63000000
+  end_ledger: 63001000
+  checkpoint_interval_ledgers: 50000
+  cdp:
+    # Defaults shown; all optional. The object layout (ledgers_per_batch,
+    # batches_per_partition) resolves from the bucket's own manifest — only
+    # set them to pin a nonstandard lake.
+    datastore_type: S3
+    destination_bucket_path: aws-public-blockchain/v1.1/stellar/ledgers/pubnet
+    region: us-east-2
+    # buffer_size x one ledger batch is the fetch-ahead memory ceiling;
+    # num_workers is download concurrency (clamped to buffer_size when unset).
+    # buffer_size: 32
+    # num_workers: 8
+    # retry_limit: 5
+    # retry_wait: 30s
+    prepare_chunk_ledgers: 4096
+
+storage:
+  postgres:
+    # The ONLY database this mode opens. It must not alias any bronze DSN.
+    gold_dsn: ${LIGHTGATE_GOLD_DSN}
+    max_conns: 20
+    min_conns: 2
+
+cursor:
+  name: relay_blend
+  kind: event_backfill
+
+registry:
+  blend:
+    # Copy the registry verbatim from your bronze relay.yaml (contract_ids,
+    # oracle_contracts, backstop_contracts, price_feeds, discovery, ...).
+    # A different registry changes the checkpoint fingerprint and a resume
+    # will refuse the existing checkpoints.
+    enabled: true
+    adapter_id: blend
+    protocol_id: blend
+    state_source: db
+
+observability:
+  metrics_port: 9092
+  health_port: 8082

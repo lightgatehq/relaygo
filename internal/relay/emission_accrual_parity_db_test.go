@@ -46,9 +46,6 @@ func TestEmissionAccrualFoldEndToEnd(t *testing.T) {
 			ContractID: "CPOOL",
 			Reserves: []contracts.ReserveState{
 				{
-					// ReserveIndexKnown mirrors a decoded ResConfig.index: since
-					// lidapters' reserve-index validity hardening, only a known
-					// index participates in index-based resolution.
 					ReserveIndex: 0, ReserveIndexKnown: true, AssetID: "CUSDC", AssetDecimals: 7,
 					// Folded ResData (the emission loop only runs for reserves
 					// whose data half has folded — cold-start artifacts are skipped).

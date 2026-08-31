@@ -213,8 +213,15 @@ func (s *Service) runReplayChunked(ctx context.Context, startLedger, endLedger i
 
 	// Reconciliation: every chunk committed its full range under its own chunk
 	// cursor, so gold now holds the complete [start, end] projection and the
-	// main cursor advances to end in one small transaction.
-	if err := s.cursorAdvancer()(ctx, s.Config.Cursor.Name, s.Config.Cursor.Kind, endLedger); err != nil {
+	// main cursor and its chain-derived close time advance atomically.
+	endBundle, err := s.Repo.GetRawLedgerBundle(ctx, endLedger)
+	if err != nil {
+		return fmt.Errorf("load chunked replay end ledger %d close time: %w", endLedger, err)
+	}
+	if endBundle == nil || endBundle.CloseTime.IsZero() {
+		return fmt.Errorf("chunked replay end ledger %d has no committed close time", endLedger)
+	}
+	if err := s.cursorAdvancer()(ctx, s.Config.Cursor.Name, s.Config.Cursor.Kind, endLedger, endBundle.CloseTime); err != nil {
 		return fmt.Errorf("reconcile main cursor after chunked replay: %w", err)
 	}
 	s.Logger.Info("chunked replay complete: cursor reconciled", "cursor", s.Config.Cursor.Name, "ledger", endLedger)
@@ -291,7 +298,7 @@ func (s *Service) chunkSeedRestorer() func(ctx context.Context, child *Service, 
 }
 
 // cursorAdvancer resolves the reconciliation commit (see advanceCursor).
-func (s *Service) cursorAdvancer() func(ctx context.Context, cursorName, cursorKind string, ledgerSeq int64) error {
+func (s *Service) cursorAdvancer() func(ctx context.Context, cursorName, cursorKind string, ledgerSeq int64, closeTime time.Time) error {
 	if s.advanceCursor != nil {
 		return s.advanceCursor
 	}

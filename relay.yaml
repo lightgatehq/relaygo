@@ -2,6 +2,11 @@ mode: live
 pipeline: lightgate-relay
 
 replay:
+  # source: bronze is the default and what this config runs — replay reads the
+  # bronze raw_ledgers log. The alternative, source: cdp, replays a bounded
+  # range directly from the public ledger datastore with no bronze database
+  # (see relay.cdp.example.yaml); it is opt-in and changes nothing here.
+  # source: bronze
   start_ledger: 62986500
   end_ledger: 62988500
   batch_size: 250
@@ -100,6 +105,19 @@ registry:
     backstop_contracts:
       - id: CAQQR5SWBXKIGZKPBZDH3KM5GQ5GUTPKB7JAFCINLZBC5WXPJKRG3IM7
         deploy_ledger_pin: 56615429
+    # The Comet (BToken) LP behind the backstop (V1-09): registered statically
+    # up front — the fold can only learn this address from the backstop
+    # instance's deploy write, which is far too late (the projector filters
+    # contract_data through ownership BEFORE decode). Its AllTokenVec /
+    # AllRecordData / TotalShares persistent entries fold onto the adapter's
+    # dedicated Comet path and value every backstop position's LP components.
+    # deploy_ledger_pin is deliberately UNSET here: the exact deploy ledger is
+    # a production-day census item (packet D-15) — an interpolated pin could
+    # derive a floor that misses the pool's bootstrap writes. Until it is
+    # pinned, the floor comes from the backstop pin above; if the census shows
+    # the Comet deploying EARLIER, its pin must land before the next deploy.
+    comet_contracts:
+      - id: CAS3FL6TLZKDGGSISDBWGGPXT3NRR4DYTZD7YOD3HMYO6LTJUVGRVEAM  # BLND/USDC Comet pool (backstop BToken)
     # Event-based pool discovery (issue #8): every ledger's raw close-meta is
     # scanned for PoolFactory `deploy` events; a deployed pool is recorded in gold
     # discovered_contracts with live=false and first_seen_ledger = its deploy

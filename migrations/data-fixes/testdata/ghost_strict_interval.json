@@ -1,0 +1,86 @@
+{
+  "schema": "v1-01-evidence/1",
+  "constants": {
+    "maxEntryTTL": 3110400,
+    "minPersistentTTL": 2073600
+  },
+  "source": {
+    "base_url": "fixture",
+    "config_sha256": "0000000000000000000000000000000000000000000000000000000000000009"
+  },
+  "byte_identity": {
+    "runs": 2,
+    "identical": true,
+    "ledger_count": 3
+  },
+  "reserve_map": {
+    "map": {
+      "CCCCIQSDILITHMM7PBSLVDT5MISSY7R26MNZXCX4H7J5JQ5FPIYOGYFS": {
+        "CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA": 0
+      }
+    },
+    "anchor": [],
+    "provenance": "fixture"
+  },
+  "ledgers": {
+    "1000": {
+      "object_key": "P/1000.xdr.zst",
+      "raw_zst_sha256": "00000000000000000000000000000000000000000000000000000000000003e8",
+      "batch_xdr_sha256": "0000000000000000000000000000000000000000000000000000000000002710",
+      "lcm_xdr_sha256": "00000000000000000000000000000000000000000000000000000000000186a0",
+      "header_hash": "00000000000000000000000000000000000000000000000000000000000f4240",
+      "previous_hash": "00000000000000000000000000000000000000000000000000000000000f4241",
+      "close_time": 1
+    },
+    "5000000": {
+      "object_key": "P/5000000.xdr.zst",
+      "raw_zst_sha256": "0000000000000000000000000000000000000000000000000000000000001388",
+      "batch_xdr_sha256": "000000000000000000000000000000000000000000000000000000000000c350",
+      "lcm_xdr_sha256": "000000000000000000000000000000000000000000000000000000000007a120",
+      "header_hash": "00000000000000000000000000000000000000000000000000000000004c4b40",
+      "previous_hash": "00000000000000000000000000000000000000000000000000000000004c4b41",
+      "close_time": 2
+    },
+    "9000000": {
+      "object_key": "P/9000000.xdr.zst",
+      "raw_zst_sha256": "0000000000000000000000000000000000000000000000000000000000002328",
+      "batch_xdr_sha256": "0000000000000000000000000000000000000000000000000000000000015f90",
+      "lcm_xdr_sha256": "00000000000000000000000000000000000000000000000000000000000dbba0",
+      "header_hash": "0000000000000000000000000000000000000000000000000000000000895440",
+      "previous_hash": "0000000000000000000000000000000000000000000000000000000000895441",
+      "close_time": 3
+    }
+  },
+  "identities": [
+    {
+      "identity": {
+        "address": "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+        "protocol": "blend",
+        "contract": "CCCCIQSDILITHMM7PBSLVDT5MISSY7R26MNZXCX4H7J5JQ5FPIYOGYFS",
+        "asset_id": "CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA",
+        "position_type": "collateral",
+        "ledger": 5000000
+      },
+      "reserve_index": 0,
+      "entry_key_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "old_row": {
+        "share_amount": "777",
+        "asset_amount": "778",
+        "last_write_W": 1000,
+        "restore_R": 9000000
+      },
+      "events_at_L": [],
+      "w_event": {
+        "ledger": 1000,
+        "variant": "UPDATED",
+        "value_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "s_event": {
+        "ledger": 9000000,
+        "variant": "RESTORED",
+        "value_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    }
+  ],
+  "integrity_sha256": "ed741e139c5c2b9dfc54f0dc40cd5a8aa019891e0b59c50426779084829354b9"
+}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/daccred/lidapters/bindings"
@@ -21,12 +22,13 @@ import (
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
 
-// bronzeRepository is the slice of *db.Repository the Service uses. It exists
+// BronzeRepository is the slice of *db.Repository the Service uses. It exists
 // so tests can substitute an in-memory implementation and observe the run
 // loops (e.g. assert coverage refresh stays off the per-ledger path) without a
 // live database — the same seam lightgate's ingest service grew for the same
-// regression.
-type bronzeRepository interface {
+// regression. replay.source=cdp leaves it nil: the CDP replay loop never
+// touches a bronze repository.
+type BronzeRepository interface {
 	LatestRawLedger(ctx context.Context) (int64, bool, error)
 	ListRawLedgerBundlesWithOptions(ctx context.Context, fromLedger, toLedger int64, limit int, opts db.RawLedgerBundleOptions) ([]*db.RawLedgerBundle, error)
 	GetRawLedgerBundle(ctx context.Context, ledgerSeq int64) (*db.RawLedgerBundle, error)
@@ -45,7 +47,7 @@ type Service struct {
 	// coverage counts. Store is the gold pool: it writes the served read-model
 	// (snapshots + cursor, one atomic tx) and is read for the cursor. In single-DB
 	// mode both pools resolve to the same database.
-	Repo                 bronzeRepository
+	Repo                 BronzeRepository
 	Registry             *Registry
 	Router               *Router
 	Store                *orion.Store
@@ -95,11 +97,26 @@ type Service struct {
 	// failure semantics without a database.
 	listCheckpoints  func(ctx context.Context, cursorName string, start, end int64) ([]int64, error)
 	restoreChunkSeed func(ctx context.Context, child *Service, cursorName string, seedLedger int64) (int64, bool, error)
-	advanceCursor    func(ctx context.Context, cursorName, cursorKind string, ledgerSeq int64) error
+	advanceCursor    func(ctx context.Context, cursorName, cursorKind string, ledgerSeq int64, closeTime time.Time) error
 	// repairBoundaries is the chunked replay's post-completion boundary dedup
 	// (nil means Store.RepairChunkBoundaries); it runs after every chunk has
 	// committed and before the main cursor reconciles.
 	repairBoundaries func(ctx context.Context, bounds []orion.ChunkBounds) (int64, error)
+	// OpenCDPSource builds the bounded CDP ledger source for replay.source=cdp
+	// runs; nil means the SDK-backed default (cdp_replay.go). Tests inject a
+	// fake to pin range preparation, sequence verification, resume, and error
+	// propagation without S3.
+	OpenCDPSource func(ctx context.Context, cfg *config.RelayConfig) (*CDPSource, error)
+	// cursorStartFn, restoreCheckpointFn and seedResumeStateFn are the CDP
+	// replay's gold resume seams: nil means the Store-backed defaults
+	// (cursorStart, restoreFoldCheckpoint, and the config/positions hydration
+	// pair a checkpoint-less resume needs). Tests inject stubs to pin the
+	// resume contract — checkpoint+1, never re-folding committed ledgers —
+	// without a database.
+	cursorStartFn            func(ctx context.Context) (int64, bool, error)
+	restoreCheckpointFn      func(ctx context.Context, atOrBefore int64) (int64, bool, error)
+	restoreCheckpointNamedFn func(ctx context.Context, cursorName string, atOrBefore int64) (int64, bool, error)
+	seedResumeStateFn        func(ctx context.Context, cursor int64) error
 	// changeOnlyFloor bounds the change-only snapshot writers' baseline
 	// lookback for this Service's gold commits (see PersistLedgersBounded).
 	// 0 — every non-chunk pipeline — keeps the unbounded serial baseline;
@@ -114,6 +131,27 @@ type Service struct {
 	pendingPersist []orion.LedgerPersist
 	pendingLedgers int
 	pendingCursor  int64
+	// pendingCloseTime is the close time of the highest folded ledger since
+	// the last flush — the freshness anchor committed atomically with the
+	// cursor (V1-09 D-05). Tracked separately from pendingPersist because an
+	// event-empty ledger advances the cursor with no per-ledger rows to carry
+	// its close time.
+	pendingCloseTime time.Time
+	// ActivityManifestMode drives the existing source/decode/fold/transform
+	// path as a strictly read-only activity candidate generator. It bypasses
+	// protocol/discovery/health/freshness/entity/cursor/checkpoint writes and
+	// sends only canonical shared-feed activities to ActivityManifestSink.
+	ActivityManifestMode bool
+	// ActivityManifestSeedLedger is the exact complete fold checkpoint used to
+	// seed a bounded manifest range. It must equal start_ledger-1. A range
+	// starting at ledger 1 needs no seed.
+	ActivityManifestSeedLedger int64
+	// ActivityManifestSeedCursor identifies the validated checkpoint source.
+	// It is deliberately distinct from the activity_recovery_* lock/cursor.
+	ActivityManifestSeedCursor string
+	// ActivityManifestSink receives canonical protocol/activity pairs in
+	// ordered fold order. It is required when ActivityManifestMode is enabled.
+	ActivityManifestSink func(protocol string, activity bindings.Activity) error
 }
 
 // bundleHandler resolves the per-ledger fold step (see handleBundle).
@@ -129,8 +167,14 @@ func (s *Service) bundleHandler() func(ctx context.Context, bundle *db.RawLedger
 // tail. It returns when the replay window is folded, the context is
 // canceled, or the pipeline fails.
 func (s *Service) Run(ctx context.Context) error {
-	if err := s.syncProtocolRegistrations(ctx); err != nil {
-		return err
+	if s.ActivityManifestMode {
+		if err := s.prepareActivityManifest(ctx); err != nil {
+			return err
+		}
+	} else {
+		if err := s.syncProtocolRegistrations(ctx); err != nil {
+			return err
+		}
 	}
 	if err := s.seedDiscoveredContracts(ctx); err != nil {
 		return err
@@ -144,6 +188,55 @@ func (s *Service) Run(ctx context.Context) error {
 	default:
 		return fmt.Errorf("unsupported relay mode: %s", s.Config.Mode)
 	}
+}
+
+func (s *Service) prepareActivityManifest(ctx context.Context) error {
+	if s.Config == nil || s.Config.Mode != "replay" {
+		return fmt.Errorf("activity manifest generation requires mode replay")
+	}
+	start, end := s.Config.Replay.StartLedger, s.Config.Replay.EndLedger
+	if start <= 0 || end < start {
+		return fmt.Errorf("activity manifest generation requires an exact positive replay range")
+	}
+	if s.Config.Replay.WaitForBronze {
+		return fmt.Errorf("activity manifest generation rejects wait_for_bronze: coverage gaps must fail")
+	}
+	if s.Config.Replay.EventSource != "raw_meta" {
+		return fmt.Errorf("activity manifest generation requires replay.event_source raw_meta")
+	}
+	if !s.Config.Replay.GoldWritesEnabled() {
+		return fmt.Errorf("activity manifest generation requires transform output; gold_writes:false is incompatible")
+	}
+	if s.Config.Replay.ParallelChunks > 1 {
+		return fmt.Errorf("activity manifest generation rejects parallel_chunks")
+	}
+	if s.ActivityManifestSink == nil {
+		return fmt.Errorf("activity manifest generation requires an activity sink")
+	}
+	if start == 1 {
+		if s.ActivityManifestSeedLedger != 0 || s.ActivityManifestSeedCursor != "" {
+			return fmt.Errorf("activity manifest range starting at ledger 1 rejects a checkpoint seed source")
+		}
+		return nil
+	}
+	if s.ActivityManifestSeedLedger != start-1 {
+		return fmt.Errorf("activity manifest range [%d,%d] requires an exact checkpoint seed at %d", start, end, start-1)
+	}
+	if s.ActivityManifestSeedCursor == "" || strings.HasPrefix(s.ActivityManifestSeedCursor, "activity_recovery_") {
+		return fmt.Errorf("activity manifest seed cursor must name a validated non-recovery fold cursor")
+	}
+	restore := s.restoreCheckpointNamedFn
+	if restore == nil {
+		restore = s.restoreFoldCheckpointNamed
+	}
+	restored, ok, err := restore(ctx, s.ActivityManifestSeedCursor, s.ActivityManifestSeedLedger)
+	if err != nil {
+		return fmt.Errorf("restore activity manifest seed: %w", err)
+	}
+	if !ok || restored != s.ActivityManifestSeedLedger {
+		return fmt.Errorf("activity manifest seed checkpoint mismatch: restored=%d found=%t want=%d", restored, ok, s.ActivityManifestSeedLedger)
+	}
+	return nil
 }
 
 // warnIfFlooredAboveDeployPins derives the bronze ingest floor from the
@@ -161,7 +254,10 @@ func (s *Service) warnIfFlooredAboveDeployPins() {
 	if s.Config.Mode == "replay" {
 		if floor := s.Config.Replay.StartLedger; floor > 0 && floor > pin {
 			s.Logger.Warn("replay floor is above the derived deploy-ledger pin; "+
-				"bootstrap Sets for pinned contracts may be missing and HF/USD may be null",
+				"bootstrap Sets for pinned contracts may be missing: HF/USD may be null, "+
+				"reserve-index mappings may be incomplete (unmapped position legs are skipped "+
+				"and counted, never guessed), and auction/queued-reserve coverage starts at "+
+				"the floor — entries created before it and never touched in range stay absent",
 				"replay_start_ledger", floor, "min_deploy_ledger_pin", pin)
 			return
 		}
@@ -191,6 +287,13 @@ func (s *Service) syncProtocolRegistrations(ctx context.Context) error {
 }
 
 func (s *Service) runReplay(ctx context.Context) error {
+	if s.Config.Replay.Source == config.ReplaySourceCDP {
+		// CDP replay (replay.source=cdp): a parallel source loop over the
+		// public ledger datastore. No bronze repository, no LatestRawLedger,
+		// no bronze coverage watch — cdp_replay.go owns range resolution,
+		// resume, fetch, and source-specific health.
+		return s.runReplayCDP(ctx)
+	}
 	startLedger := s.Config.Replay.StartLedger
 	if startLedger <= 0 {
 		cursor, found, err := s.cursorStart(ctx)
@@ -256,8 +359,10 @@ func (s *Service) runReplay(ctx context.Context) error {
 		h.SpanStartLedger = startLedger
 		h.SourcePhase = "replay_backfill"
 	})
-	s.refreshCoverage(ctx, startLedger)
-	go s.watchCoverage(ctx, startLedger)
+	if !s.ActivityManifestMode {
+		s.refreshCoverage(ctx, startLedger)
+		go s.watchCoverage(ctx, startLedger)
+	}
 	s.Logger.Info("starting replay", "start_ledger", startLedger, "end_ledger", endLedger, "batch_size", s.Config.Replay.BatchSize, "event_source", s.Config.Replay.EventSource)
 	if s.Config.Replay.ParallelChunks > 1 {
 		// In-process chunked fold (config-as-mode): the explicit range is split
@@ -277,6 +382,9 @@ func (s *Service) runReplay(ctx context.Context) error {
 		// serial loop untouched.
 		if err := s.runReplayDecodeAhead(ctx, startLedger, endLedger); err != nil {
 			return err
+		}
+		if s.ActivityManifestMode {
+			return nil
 		}
 		return s.emitAMMWindowEnd(ctx, endLedger)
 	}
@@ -308,10 +416,13 @@ func (s *Service) runReplay(ctx context.Context) error {
 	}
 	// Commit whatever the last (possibly short) persist batch buffered — the
 	// run's final cursor position must be durable before replay reports done.
-	if err := s.flushPersist(ctx); err != nil {
-		return err
+	if !s.ActivityManifestMode {
+		if err := s.flushPersist(ctx); err != nil {
+			return err
+		}
+		return s.emitAMMWindowEnd(ctx, endLedger)
 	}
-	return s.emitAMMWindowEnd(ctx, endLedger)
+	return nil
 }
 
 // emitAMMWindowEnd persists each AMM adapter's window-end snapshot after a
@@ -320,7 +431,7 @@ func (s *Service) runReplay(ctx context.Context) error {
 // end-of-window truth. Runs after the final flush; the write commits under
 // the already-final cursor.
 func (s *Service) emitAMMWindowEnd(ctx context.Context, endLedger int64) error {
-	if s.Registry == nil || !s.Config.Replay.GoldWritesEnabled() {
+	if s.ActivityManifestMode || s.Registry == nil || !s.Config.Replay.GoldWritesEnabled() {
 		return nil
 	}
 	for _, reg := range s.Registry.All() {
@@ -741,7 +852,7 @@ func (s *Service) applyDiscoveries(ctx context.Context, ledgerSeq int64, foundBy
 				},
 			})
 		}
-		if s.Store != nil {
+		if s.Store != nil && !s.ActivityManifestMode {
 			if err := s.Store.UpsertDiscoveredContracts(ctx, reg.ProtocolID, writes); err != nil {
 				return fmt.Errorf("record discovered contracts %s ledger %d: %w", reg.AdapterID, ledgerSeq, err)
 			}
@@ -796,6 +907,13 @@ func (s *Service) ratifyEligibleDiscoveries(ctx context.Context, ledgerSeq int64
 			continue
 		}
 		sort.Strings(eligible)
+		if s.ActivityManifestMode {
+			reg.AddPools(eligible)
+			for _, id := range eligible {
+				delete(reg.PendingRatification, id)
+			}
+			continue
+		}
 		flipped, err := s.Store.RatifyDiscoveredContracts(ctx, reg.ProtocolID, eligible)
 		if err != nil {
 			return fmt.Errorf("ratify discovered contracts %s ledger %d: %w", reg.ProtocolID, ledgerSeq, err)
@@ -811,6 +929,13 @@ func (s *Service) ratifyEligibleDiscoveries(ctx context.Context, ledgerSeq int64
 			"operator_demoted_skipped", len(eligible)-len(flipped))
 	}
 	return nil
+}
+
+func (s *Service) markAdapterFailure(ctx context.Context, adapterID string, contractsTracked int, ledgerSeq int64, err error) {
+	if s.ActivityManifestMode || s.Store == nil {
+		return
+	}
+	_ = s.Store.MarkAdapterFailure(ctx, adapterID, "v1", contractsTracked, ledgerSeq, err)
 }
 
 func (s *Service) processBundle(ctx context.Context, bundle *db.RawLedgerBundle) error {
@@ -869,18 +994,28 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 	// Transform below then reads the freshly-advanced state.
 	var configRecords []bindings.ConfigRecord
 	// dirtyEmissions collects each adapter's per-ledger dirty-set projection
-	// (positions + summaries), computed in the fold loop below — PER LEDGER,
-	// not per event ledger: a TTL lapse or an explicit on-chain close is a
-	// ledger-entry change that arrives with no contract event, so hanging the
-	// emission off routed events would silently drop exactly the dirty sets
-	// this fix exists for (the adapter's LastDirtyPositions is overwritten by
-	// the next fold). Entries are merged into the adapter's routed-event write
-	// when one exists this ledger, else appended as a state-only write, so the
-	// emission always commits in the same persist batch as its fold's cursor
-	// advance — a crash can never skip past an emitted-but-unwritten dirty set.
+	// (positions + summaries) and temporary-state lifecycle rows (auctions +
+	// queued reserves), computed in the fold loop below — PER LEDGER, not per
+	// event ledger: a TTL lapse, an explicit on-chain close, or an auction
+	// fill is a ledger-entry change that arrives with no contract event, so
+	// hanging the emission off routed events would silently drop exactly the
+	// dirty sets this fix exists for (the adapter's LastDirtyPositions /
+	// LastTemporaryStateChanges are overwritten by the next fold). Entries are
+	// merged into the adapter's routed-event write when one exists this
+	// ledger, else appended as a state-only write, so the emission always
+	// commits in the same persist batch as its fold's cursor advance — a
+	// crash can never skip past an emitted-but-unwritten transition set.
 	type dirtyEmission struct {
-		positions []bindings.Position
-		summaries []bindings.PositionSummary
+		positions      []bindings.Position
+		summaries      []bindings.PositionSummary
+		auctions       []bindings.AuctionLifecycle
+		queuedReserves []bindings.QueuedReserveLifecycle
+		// backstopPositions is the affected-backstop projection (V1-09 D-10):
+		// revalued backstop rows for exactly the pairs the fold invalidated
+		// this ledger, merged like positions but produced even when the
+		// lending dirty set is empty (a Comet/price tick touches no lending
+		// pair).
+		backstopPositions []bindings.Position
 	}
 	dirtyEmissions := map[string]dirtyEmission{}
 	// ammEmissions collects each AMM adapter's write-driven per-ledger gold
@@ -947,14 +1082,32 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 		}
 		if projErr != nil {
 			s.Metrics.AdapterFailures.WithLabelValues(reg.AdapterID).Inc()
-			_ = s.Store.MarkAdapterFailure(ctx, reg.AdapterID, "v1", reg.ContractsTracked(), bundle.LedgerSeq, fmt.Errorf("project state: %w", projErr))
+			s.markAdapterFailure(ctx, reg.AdapterID, reg.ContractsTracked(), bundle.LedgerSeq, fmt.Errorf("project state: %w", projErr))
 			return fmt.Errorf("project state %s ledger %d: %w", reg.AdapterID, bundle.LedgerSeq, projErr)
 		}
 		reg.priorState = next
+		// Skipped-leg diagnostics are per-ledger fold output: consume them
+		// immediately, before the next fold overwrites them. Each record is a
+		// structured WARN plus one increment of the (adapter, reason) counter
+		// — the legs the fold refused to guess are observable, never silent.
+		emitDecodeDiagnostics(s.Logger, s.Metrics, reg.Adapter, reg.AdapterID)
 		if goldWrites {
 			configRecords = append(configRecords, records...)
 			if provider, ok := reg.Adapter.(bindings.DirtyPositionsProvider); ok {
 				entryWrites = append(entryWrites, positionEntryWrites(provider.LastDirtyPositions(), next, reg.ProtocolID, bundle.LedgerSeq)...)
+			}
+			// Temporary-state lifecycle rows ride the same cadence rule as the
+			// dirty positions: the transition set is per-ledger fold output
+			// (an auction fill or a queue resolution arrives as an entry
+			// change, often with no routed event), so it is projected here,
+			// against the freshly folded state, and merged into a write below.
+			// Independent of emission mode: it is transition persistence, not
+			// position valuation.
+			if auctions, queued, ok := emitTemporaryStateChanges(reg.Adapter, next, bundle.LedgerSeq, bundle.CloseTime); ok && (len(auctions) > 0 || len(queued) > 0) {
+				de := dirtyEmissions[reg.AdapterID]
+				de.auctions = auctions
+				de.queuedReserves = queued
+				dirtyEmissions[reg.AdapterID] = de
 			}
 			if s.Config.EmissionModeDirty() && adapterSupportsDirtyEmission(reg.Adapter) {
 				if reg.priorKeysByPair == nil {
@@ -963,7 +1116,7 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 				positions, summaries, suppressed, _, derr := emitDirtyPositions(ctx, reg.Adapter, next, previousState, reg.priorKeysByPair, changes, bundle.LedgerSeq, bundle.CloseTime, reg.ProtocolID, s.activePositionsFetcher())
 				if derr != nil {
 					s.Metrics.AdapterFailures.WithLabelValues(reg.AdapterID).Inc()
-					_ = s.Store.MarkAdapterFailure(ctx, reg.AdapterID, "v1", reg.ContractsTracked(), bundle.LedgerSeq, derr)
+					s.markAdapterFailure(ctx, reg.AdapterID, reg.ContractsTracked(), bundle.LedgerSeq, derr)
 					return fmt.Errorf("project dirty positions %s ledger %d: %w", reg.AdapterID, bundle.LedgerSeq, derr)
 				}
 				// A suppressed tombstone is a state-builder resolution gap
@@ -977,7 +1130,31 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 						"reason", sup.Reason)
 				}
 				if len(positions) > 0 || len(summaries) > 0 {
-					dirtyEmissions[reg.AdapterID] = dirtyEmission{positions: positions, summaries: summaries}
+					de := dirtyEmissions[reg.AdapterID]
+					de.positions = positions
+					de.summaries = summaries
+					dirtyEmissions[reg.AdapterID] = de
+				}
+				// Affected-backstop emission (V1-09 D-10): re-emit exactly the
+				// backstop pairs this ledger invalidated — a holder's own
+				// balance write, its pool's PoolBalance, a linked Comet
+				// reserve/supply write, or a BLND/USDC price tick. Dirty mode
+				// strips state.Backstops before Transform, so without this the
+				// revalued rows never reach gold. Runs under the same
+				// dirty-mode gate as the lending projection: full mode already
+				// emits every backstop row from whole state.
+				if adapterSupportsDirtyBackstopEmission(reg.Adapter) {
+					backstopPositions, _, berr := emitDirtyBackstops(reg.Adapter, next, bundle.LedgerSeq, bundle.CloseTime, reg.ProtocolID)
+					if berr != nil {
+						s.Metrics.AdapterFailures.WithLabelValues(reg.AdapterID).Inc()
+						s.markAdapterFailure(ctx, reg.AdapterID, reg.ContractsTracked(), bundle.LedgerSeq, berr)
+						return fmt.Errorf("project dirty backstops %s ledger %d: %w", reg.AdapterID, bundle.LedgerSeq, berr)
+					}
+					if len(backstopPositions) > 0 {
+						de := dirtyEmissions[reg.AdapterID]
+						de.backstopPositions = backstopPositions
+						dirtyEmissions[reg.AdapterID] = de
+					}
 				}
 			}
 			// AMM adapters: write-driven pool/component/reward emission,
@@ -992,7 +1169,7 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 				}, bundle.LedgerSeq, bundle.CloseTime)
 				if aerr != nil {
 					s.Metrics.AdapterFailures.WithLabelValues(reg.AdapterID).Inc()
-					_ = s.Store.MarkAdapterFailure(ctx, reg.AdapterID, "v1", reg.ContractsTracked(), bundle.LedgerSeq, aerr)
+					s.markAdapterFailure(ctx, reg.AdapterID, reg.ContractsTracked(), bundle.LedgerSeq, aerr)
 					return fmt.Errorf("project amm emission %s ledger %d: %w", reg.AdapterID, bundle.LedgerSeq, aerr)
 				}
 				if !emission.empty() {
@@ -1011,7 +1188,7 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 				})
 				if verr != nil {
 					s.Metrics.AdapterFailures.WithLabelValues(reg.AdapterID).Inc()
-					_ = s.Store.MarkAdapterFailure(ctx, reg.AdapterID, "v1", reg.ContractsTracked(), bundle.LedgerSeq, verr)
+					s.markAdapterFailure(ctx, reg.AdapterID, reg.ContractsTracked(), bundle.LedgerSeq, verr)
 					return fmt.Errorf("project vault emission %s ledger %d: %w", reg.AdapterID, bundle.LedgerSeq, verr)
 				}
 				if len(vaultRows) > 0 {
@@ -1060,7 +1237,7 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 		})
 		if err != nil {
 			s.Metrics.AdapterFailures.WithLabelValues(adapterID).Inc()
-			_ = s.Store.MarkAdapterFailure(ctx, adapterID, "v1", reg.ContractsTracked(), bundle.LedgerSeq, err)
+			s.markAdapterFailure(ctx, adapterID, reg.ContractsTracked(), bundle.LedgerSeq, err)
 			return fmt.Errorf("adapter transform %s ledger %d: %w", adapterID, bundle.LedgerSeq, err)
 		}
 		// The transform's whole-state AMM and vault slices never reach gold
@@ -1096,8 +1273,8 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 		if usesDirtyEmission {
 			if de, ok := dirtyEmissions[adapterID]; ok {
 				output.Positions = append(output.Positions, de.positions...)
+				output.Positions = append(output.Positions, de.backstopPositions...)
 				output.Summaries = append(output.Summaries, de.summaries...)
-				delete(dirtyEmissions, adapterID)
 			}
 		} else {
 			// Full-emission mode: Transform projects positions from whole state
@@ -1105,6 +1282,15 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 			// emission_mode:full rows also carry reserve_index (#62). The dirty
 			// rows merged above are already annotated by emitDirtyPositions.
 			output.Positions = annotateReserveIndex(output.Positions, stateSnapshot)
+		}
+		// Temporary-state lifecycle rows merge into the routed write in BOTH
+		// emission modes — they were projected in the fold loop regardless, and
+		// a ledger with routed events must not push them into a duplicate
+		// state-only write.
+		if de, ok := dirtyEmissions[adapterID]; ok {
+			output.AuctionLifecycle = append(output.AuctionLifecycle, de.auctions...)
+			output.QueuedReserveLifecycle = append(output.QueuedReserveLifecycle, de.queuedReserves...)
+			delete(dirtyEmissions, adapterID)
 		}
 		for _, q := range output.Quarantine {
 			s.Metrics.QuarantineEvents.WithLabelValues(q.AdapterID).Inc()
@@ -1138,10 +1324,10 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 
 	// Dirty emissions for adapters WITHOUT routed events this ledger — the
 	// TTL-lapse/eviction/close-only ledgers whose entry changes carry no
-	// contract event. Emitted as a state-only write (positions + summaries
-	// only; reserves/contracts/activities keep their event-ledger cadence) so
-	// the dirty set commits with this ledger's cursor advance instead of being
-	// overwritten by the next fold.
+	// contract event. Emitted as a state-only write (positions + summaries +
+	// temporary-state lifecycle rows only; reserves/contracts/activities keep
+	// their event-ledger cadence) so the transition set commits with this
+	// ledger's cursor advance instead of being overwritten by the next fold.
 	if len(dirtyEmissions) > 0 {
 		adapterIDs := make([]string, 0, len(dirtyEmissions))
 		for adapterID := range dirtyEmissions {
@@ -1173,9 +1359,11 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 				ContractsTracked:        reg.ContractsTracked(),
 				Version:                 "v1",
 				Output: &bindings.TransformOutput{
-					LedgerSeq: bundle.LedgerSeq,
-					Positions: de.positions,
-					Summaries: de.summaries,
+					LedgerSeq:              bundle.LedgerSeq,
+					Positions:              append(de.positions, de.backstopPositions...),
+					Summaries:              de.summaries,
+					AuctionLifecycle:       de.auctions,
+					QueuedReserveLifecycle: de.queuedReserves,
 				},
 				StatePoolCount:     statePoolCount,
 				StateUserCount:     stateUserCount,
@@ -1254,6 +1442,32 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 		}
 	}
 
+	if s.ActivityManifestMode {
+		if len(routed.Quarantine) > 0 {
+			return fmt.Errorf("activity manifest ledger %d produced %d routing quarantine events", bundle.LedgerSeq, len(routed.Quarantine))
+		}
+		for _, write := range writes {
+			if write.Output == nil || write.AMMTables.Activities != "" {
+				continue
+			}
+			if len(write.Output.Quarantine) > 0 {
+				return fmt.Errorf("activity manifest ledger %d adapter %s produced %d quarantined events", bundle.LedgerSeq, write.AdapterID, len(write.Output.Quarantine))
+			}
+			for _, activity := range write.Output.Activities {
+				if err := s.ActivityManifestSink(write.Protocol, activity); err != nil {
+					return fmt.Errorf("activity manifest ledger %d: %w", bundle.LedgerSeq, err)
+				}
+			}
+		}
+		s.Metrics.LatestLedger.Set(float64(bundle.LedgerSeq))
+		s.Metrics.ProcessedLedgers.Inc()
+		s.Health.Update(func(h *observability.HealthState) {
+			h.LatestLedger = bundle.LedgerSeq
+			h.LastUpdatedAt = time.Now().UTC()
+		})
+		return nil
+	}
+
 	for _, q := range routed.Quarantine {
 		s.Metrics.QuarantineEvents.WithLabelValues(q.AdapterID).Inc()
 	}
@@ -1265,6 +1479,9 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 	// which is byte-for-byte today's one-transaction-per-ledger behavior.
 	s.pendingLedgers++
 	s.pendingCursor = bundle.LedgerSeq
+	if bundle.CloseTime.After(s.pendingCloseTime) {
+		s.pendingCloseTime = bundle.CloseTime
+	}
 	var checkpoints []orion.FoldCheckpoint
 	if s.shouldCheckpoint(bundle.LedgerSeq, s.Config.Replay.EndLedger) {
 		var err error
@@ -1338,7 +1555,7 @@ func (s *Service) flushPersist(ctx context.Context) error {
 	persist := s.persistBatchFn
 	if persist == nil {
 		persist = func(ctx context.Context, cursorLedger int64, batch []orion.LedgerPersist) error {
-			return s.Store.PersistLedgersBounded(ctx, s.Config.Cursor.Name, s.Config.Cursor.Kind, cursorLedger, batch, s.changeOnlyFloor)
+			return s.Store.PersistLedgersBoundedFresh(ctx, s.Config.Cursor.Name, s.Config.Cursor.Kind, cursorLedger, batch, s.changeOnlyFloor, s.pendingCloseTime)
 		}
 	}
 	if err := persist(ctx, s.pendingCursor, s.pendingPersist); err != nil {
@@ -1348,6 +1565,7 @@ func (s *Service) flushPersist(ctx context.Context) error {
 	s.pendingPersist = nil
 	s.pendingLedgers = 0
 	s.pendingCursor = 0
+	s.pendingCloseTime = time.Time{}
 	return nil
 }
 
@@ -1393,7 +1611,7 @@ func (s *Service) refreshCoverage(ctx context.Context, startLedger int64) {
 	// refresh above, so the API can read ledger lag straight from gold instead
 	// of re-deriving it from a snapshot row's updated_at.
 	if s.Store != nil {
-		if err := s.Store.UpsertFoldFreshness(ctx, s.Config.Cursor.Name, currentLedger, coverage.MainnetLatestLedger, coverage.MainnetLagLedgers); err != nil {
+		if err := s.Store.UpsertFoldFreshness(ctx, s.Config.Cursor.Name, coverage.MainnetLatestLedger, coverage.MainnetLagLedgers); err != nil {
 			s.Logger.Debug("update relay fold freshness", "mode", s.Config.Mode, "error", err)
 		}
 	}

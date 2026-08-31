@@ -324,6 +324,71 @@ func TestPricingFloorSatisfied(t *testing.T) {
 	}
 }
 
+func TestCometContractsRegisteredAsOwned(t *testing.T) {
+	t.Parallel()
+
+	const cometID = "CAS3FL6TLZKDGGSISDBWGGPXT3NRR4DYTZD7YOD3HMYO6LTJUVGRVEAM"
+
+	cfg := config.RelayRegistryConfig{
+		Blend: config.RelayBlendConfig{
+			Enabled:        true,
+			AdapterID:      "blend",
+			ProtocolID:     "blend",
+			ContractIDs:    config.ContractRefs("CANNO5MLDIANFGZBIFUAYLY2GZLMJOVQKIGBEGWYWQRCRR3QYKEKJAXU"),
+			CometContracts: config.ContractRefs(cometID),
+		},
+	}
+
+	reg, err := NewRegistry(cfg, nil, "Test SDF Network ; September 2015")
+	if err != nil {
+		t.Fatalf("new registry: %v", err)
+	}
+
+	registration, ok := reg.Get("blend")
+	if !ok {
+		t.Fatal("expected a blend adapter registration")
+	}
+
+	// The Comet is owned from construction — before the projector's first
+	// filtering pass — so a reserve/supply write in the fold's first ledger is
+	// never filtered out ahead of decode (V1-09 D-02).
+	owner, ok := registration.Adapter.(interface{ OwnsContract(string) bool })
+	if !ok {
+		t.Fatal("adapter does not expose OwnsContract")
+	}
+	if !owner.OwnsContract(cometID) {
+		t.Fatalf("expected comet %s to be owned by the adapter after registration", cometID)
+	}
+}
+
+func TestCometContractDuplicateRejected(t *testing.T) {
+	t.Parallel()
+
+	const sharedID = "CAS3FL6TLZKDGGSISDBWGGPXT3NRR4DYTZD7YOD3HMYO6LTJUVGRVEAM"
+
+	// The same contract ID as a pool AND a Comet would route one contract's
+	// data onto two decode paths; construction must reject it, not mis-route.
+	cfg := config.RelayRegistryConfig{
+		Blend: config.RelayBlendConfig{
+			Enabled:        true,
+			AdapterID:      "blend",
+			ProtocolID:     "blend",
+			ContractIDs:    config.ContractRefs(sharedID),
+			CometContracts: config.ContractRefs(sharedID),
+		},
+	}
+	if _, err := NewRegistry(cfg, nil, "Test SDF Network ; September 2015"); err == nil {
+		t.Fatal("a contract registered as both pool and comet must fail registry construction")
+	}
+
+	// A duplicate inside the comet list itself is equally ambiguous.
+	cfg.Blend.ContractIDs = nil
+	cfg.Blend.CometContracts = config.ContractRefs(sharedID, sharedID)
+	if _, err := NewRegistry(cfg, nil, "Test SDF Network ; September 2015"); err == nil {
+		t.Fatal("a duplicate comet contract must fail registry construction")
+	}
+}
+
 // TestRegistryRegistersTwoProtocols proves the registry is no longer
 // single-protocol: with Blend and Aquarius both enabled it carries two
 // registrations with independent metadata, adapters, and contract sets.

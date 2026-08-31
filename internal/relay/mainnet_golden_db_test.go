@@ -202,14 +202,12 @@ func newGoldenTestPool(t *testing.T) *pgxpool.Pool {
 // goldenPrior seeds both pools' reserve LISTS (the shape the fold produced
 // long before the fixture window opens; assets and indices per the real
 // on-chain ResList entries). Every reserve VALUE asserted below comes from
-// folding the fixture XDR.
+// folding the fixture XDR. ReserveIndexKnown marks the seed as config-proven
+// (the reserves are simulated as folded from their real ResConfig entries) —
+// the index-validity rule (lidapters#33) resolves only known, unique indexes.
 func goldenPrior() *bindings.LedgerState {
 	fixed := make([]contracts.ReserveState, 0, 3)
 	for i, asset := range []string{goldenXLM, goldenUSDC, goldenEURC} {
-		// ReserveIndexKnown: these indices came from the real on-chain
-		// ResConfig entries (see the comment above); since lidapters'
-		// reserve-index validity hardening, only a known index participates
-		// in index-based resolution.
 		fixed = append(fixed, contracts.ReserveState{AssetID: asset, ReserveIndex: int32(i), ReserveIndexKnown: true})
 	}
 	ybx := make([]contracts.ReserveState, 0, len(goldenYBXReserves))
@@ -418,14 +416,10 @@ func TestMainnetGolden_ServiceReplay(t *testing.T) {
 		if err := restarted.seedPriorPositions(ctx, 63636720); err != nil {
 			t.Fatalf("seedPriorPositions: %v", err)
 		}
-		// Since the O(dirty) prior-keys cache landed, seedPriorPositions
-		// hydrates priorKeysByPair (keys only) rather than appending
-		// placeholder rows into priorState.Users — assert on the cache the
-		// tombstone diff actually bases against.
-		hydrated := false
-		if set, ok := restarted.Registry.All()[0].priorKeysByPair[[2]string{goldenExitWallet, goldenFixedPool}]; ok {
-			_, hydrated = set[[4]string{goldenExitWallet, goldenFixedPool, goldenUSDC, string(contracts.PositionTypeCollateral)}]
-		}
+		// Since #66 Tier 2 the seed fills the prior-keys cache, not
+		// priorState.Users: assert the exact 4-tuple landed there.
+		reg := restarted.Registry.All()[0]
+		_, hydrated := reg.priorKeysByPair[[2]string{goldenExitWallet, goldenFixedPool}][[4]string{goldenExitWallet, goldenFixedPool, goldenUSDC, string(contracts.PositionTypeCollateral)}]
 		if !hydrated {
 			t.Fatal("seedPriorPositions did not hydrate the pre-exit gold key")
 		}

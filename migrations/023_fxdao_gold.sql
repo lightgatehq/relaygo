@@ -2,7 +2,7 @@
 --
 -- FROZEN under docs/gold-ddl/CONTRACT.md: this file is copied
 -- character-exactly into the streaming relay's migrations/ as
--- 021_fxdao_gold.sql. Never edit after the freeze — a missing column is a
+-- 023_fxdao_gold.sql. Never edit after the freeze — a missing column is a
 -- numbered follow-up migration, not an edit here.
 --
 -- There is deliberately NO fxdao_activities table: the vaults contract emits

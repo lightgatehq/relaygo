@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -61,6 +62,17 @@ type RelaySnapshotConfig struct {
 	Path         string `yaml:"path"`
 }
 
+// Replay sources.
+const (
+	// ReplaySourceBronze is the default: replay reads the bronze ledger log
+	// (raw_ledgers, written by lightgate ingest).
+	ReplaySourceBronze = "bronze"
+	// ReplaySourceCDP replays a bounded ledger range directly from the public
+	// CDP/S3 ledger stream (datastore + buffered storage backend), with no
+	// bronze database at all. Replay-only; see relay.cdp.example.yaml.
+	ReplaySourceCDP = "cdp"
+)
+
 // RelayReplayConfig bounds a replay run: the ledger window, batch sizing,
 // which decomposed bronze row sets to load, decode-ahead parallelism, and
 // the chunked-checkpoint knobs a long backfill needs to survive restarts.
@@ -71,6 +83,15 @@ type RelayReplayConfig struct {
 	EventSource         string `yaml:"event_source"`
 	IncludeTransactions bool   `yaml:"include_transactions"`
 	IncludeOperations   bool   `yaml:"include_operations"`
+	// Source selects where a replay reads ledgers from: "bronze" (default —
+	// the raw_ledgers log, behaviorally identical to configs predating this
+	// key) or "cdp" (the public Stellar ledger datastore, no bronze database).
+	// EventSource stays a separate event-extraction choice; CDP requires
+	// raw_meta because there is no bronze event table to query.
+	Source string `yaml:"source"`
+	// CDP holds the datastore/buffer settings for source: cdp. Ignored under
+	// the default bronze source.
+	CDP RelayCDPConfig `yaml:"cdp"`
 	// DecodeWorkers > 0 turns on decode-ahead replay: a bounded worker pool runs
 	// the stateless per-ledger decode (LCM unmarshal + contract-data extraction +
 	// factory-event discovery scan) AHEAD of the fold cursor, while the fold
@@ -134,6 +155,50 @@ type RelayReplayConfig struct {
 // selects the checkpoint sprint.
 func (r RelayReplayConfig) GoldWritesEnabled() bool {
 	return r.GoldWrites == nil || *r.GoldWrites
+}
+
+// RelayCDPConfig drives replay.source=cdp: a bounded replay that reads native
+// LedgerCloseMeta straight from the public Stellar ledger datastore (S3) via
+// the pinned SDK's buffered storage backend — no bronze database, no raw_*
+// tables. The datastore root/region default to the public pubnet lake; the
+// schema (ledgers per file, files per partition) resolves from the bucket's
+// own manifest unless explicitly overridden here.
+type RelayCDPConfig struct {
+	// DatastoreType is the SDK datastore backend: "S3" (default) or
+	// "Filesystem" (offline/test fixtures).
+	DatastoreType string `yaml:"datastore_type"`
+	// DestinationBucketPath is the S3 datastore root. Defaults to the public
+	// pubnet lake (aws-public-blockchain/v1.1/stellar/ledgers/pubnet).
+	DestinationBucketPath string `yaml:"destination_bucket_path"`
+	// Region is the bucket's AWS region (default us-east-2, the public lake's
+	// home). Same-region compute keeps billed egress at $0.
+	Region string `yaml:"region"`
+	// EndpointURL optionally overrides the S3 endpoint (e.g. a local mirror).
+	EndpointURL string `yaml:"endpoint_url"`
+	// DestinationPath is the datastore root for DatastoreType "FS".
+	DestinationPath string `yaml:"destination_path"`
+	// Compression overrides the datastore compression; empty uses the
+	// datastore default.
+	Compression string `yaml:"compression"`
+	// LedgersPerBatch / BatchesPerPartition override the datastore schema.
+	// Zero (default) resolves both from the bucket's published manifest — the
+	// object layout is never hardcoded.
+	LedgersPerBatch     uint32 `yaml:"ledgers_per_batch"`
+	BatchesPerPartition uint32 `yaml:"batches_per_partition"`
+	// BufferSize / NumWorkers bound the backend's fetch-ahead window and
+	// download concurrency (memory ceiling is BufferSize x one ledger batch).
+	// Zero keeps the SDK defaults; NumWorkers is clamped to BufferSize when
+	// left unset (same convention as the ingest CDP source).
+	BufferSize uint32 `yaml:"buffer_size"`
+	NumWorkers uint32 `yaml:"num_workers"`
+	// RetryLimit / RetryWait tune the backend's per-object retry policy. Zero
+	// keeps the SDK defaults.
+	RetryLimit uint32        `yaml:"retry_limit"`
+	RetryWait  time.Duration `yaml:"retry_wait"`
+	// PrepareChunkLedgers bounds each PrepareRange call (default 4096): the
+	// range is prepared chunk by chunk so a multi-million-ledger replay never
+	// holds one giant prepared window.
+	PrepareChunkLedgers uint32 `yaml:"prepare_chunk_ledgers"`
 }
 
 // RelayQueueConfig wires the live-tail trigger: the NATS stream carrying
@@ -279,6 +344,16 @@ type RelayBlendConfig struct {
 	// config (backstop_ref); this list is the static, up-front registration
 	// (mirrors OracleContracts, for the same ordering reasons).
 	BackstopContracts []ContractRef `yaml:"backstop_contracts"`
+	// CometContracts lists the Comet (BToken) LP contracts behind the pools'
+	// backstops. The fold can only learn a backstop's BToken address from the
+	// backstop instance's deploy write, which is far too late: the projector
+	// filters contract_data through adapter ownership BEFORE decode, so a Comet
+	// learned mid-fold would have every earlier reserve/supply write missing
+	// and the backstop's LP valuation would fold from a partial history. Like
+	// OracleContracts/BackstopContracts, these must be static up-front; they
+	// register into the adapter's distinct Comet set (never the Blend pool
+	// decoder) and participate in MinDeployLedgerPin.
+	CometContracts []ContractRef `yaml:"comet_contracts"`
 	// PriceFeeds lists the Reflector price-feed contracts backing the pools'
 	// oracle-aggregators. On mainnet a pool's registered oracle (OracleContracts
 	// above) is an aggregator VIEW contract that never writes a price on-ledger;
@@ -383,6 +458,7 @@ func (b RelayBlendConfig) MinDeployLedgerPin() int64 {
 	consider(b.ContractIDs)
 	consider(b.OracleContracts)
 	consider(b.BackstopContracts)
+	consider(b.CometContracts)
 	// PriceFeeds are deliberately NOT considered: the Reflector feeds re-publish
 	// every round and rewrite their instance in the same transaction, so any
 	// floor is fully fed within one round — their 2024 create ledgers must not
@@ -413,14 +489,20 @@ func LoadRelay(path string) (*RelayConfig, error) {
 	}
 
 	applyRelayDefaults(&cfg)
-	if strings.TrimSpace(cfg.Storage.Postgres.ConnectionString) == "" {
+	if cfg.Replay.Source != ReplaySourceCDP && strings.TrimSpace(cfg.Storage.Postgres.ConnectionString) == "" {
 		return nil, fmt.Errorf("storage.postgres.connection_string is required")
 	}
 	if cfg.Mode != "replay" && cfg.Mode != "live" {
 		return nil, fmt.Errorf("mode must be replay or live")
 	}
+	if cfg.Replay.Source != ReplaySourceBronze && cfg.Replay.Source != ReplaySourceCDP {
+		return nil, fmt.Errorf("replay.source must be bronze or cdp")
+	}
 	if cfg.Replay.EventSource != "table" && cfg.Replay.EventSource != "raw_meta" {
 		return nil, fmt.Errorf("replay.event_source must be table or raw_meta")
+	}
+	if err := validateCDPReplay(&cfg); err != nil {
+		return nil, err
 	}
 	if cfg.Replay.BatchSize > 1000 {
 		return nil, fmt.Errorf("replay.batch_size must be <= 1000 for bounded gold transactions")
@@ -440,6 +522,51 @@ func LoadRelay(path string) (*RelayConfig, error) {
 		return nil, fmt.Errorf("emission_mode must be \"full\" or \"dirty\"")
 	}
 	return &cfg, nil
+}
+
+// validateCDPReplay enforces the CDP replay contract (relay #74 / V1-08): the
+// no-bronze source is replay-only, event extraction must come from the native
+// meta, gold is an explicit separate database, the range is pinned end-to-end,
+// and nothing bronze-facing (wait_for_bronze, table events, child-table reads,
+// chunk/decode modes that assume the bronze fetch loop) may be selected. A
+// zero start_ledger is legal here and means "resume"; the runtime fails it
+// when the named gold cursor/checkpoint does not exist.
+func validateCDPReplay(cfg *RelayConfig) error {
+	if cfg.Replay.Source != ReplaySourceCDP {
+		return nil
+	}
+	if cfg.Mode != "replay" {
+		return fmt.Errorf("replay.source cdp is replay-only; mode must be replay")
+	}
+	if cfg.Replay.EventSource != "raw_meta" {
+		return fmt.Errorf("replay.source cdp requires replay.event_source raw_meta: there is no bronze event table")
+	}
+	if strings.TrimSpace(cfg.Storage.Postgres.GoldDSN) == "" {
+		return fmt.Errorf("replay.source cdp requires an explicit storage.postgres.gold_dsn: gold never aliases a bronze DSN")
+	}
+	if cfg.Replay.EndLedger <= 0 {
+		return fmt.Errorf("replay.source cdp requires an explicit replay.end_ledger: the end never resolves from bronze or a moving tip")
+	}
+	if cfg.Replay.StartLedger < 0 || cfg.Replay.StartLedger > math.MaxUint32 ||
+		cfg.Replay.EndLedger > math.MaxUint32 {
+		return fmt.Errorf("replay.source cdp ledger range must fit the datastore's uint32 ledger sequences")
+	}
+	if cfg.Replay.StartLedger > 0 && cfg.Replay.EndLedger < cfg.Replay.StartLedger {
+		return fmt.Errorf("replay.end_ledger must be >= replay.start_ledger")
+	}
+	if cfg.Replay.WaitForBronze {
+		return fmt.Errorf("replay.source cdp rejects wait_for_bronze: no bronze database is opened")
+	}
+	if cfg.Replay.IncludeTransactions || cfg.Replay.IncludeOperations {
+		return fmt.Errorf("replay.source cdp rejects include_transactions/include_operations: those are bronze child-table reads")
+	}
+	if cfg.Replay.ParallelChunks > 1 {
+		return fmt.Errorf("replay.source cdp rejects parallel_chunks: certify the serial ordered source first")
+	}
+	if cfg.Replay.DecodeWorkers > 0 {
+		return fmt.Errorf("replay.source cdp rejects decode_workers: the CDP path decodes on the ordered fold thread")
+	}
+	return nil
 }
 
 // GoldPostgres returns the pool config for the gold database — the served
@@ -475,6 +602,21 @@ func applyRelayDefaults(cfg *RelayConfig) {
 	}
 	if strings.TrimSpace(cfg.Replay.EventSource) == "" {
 		cfg.Replay.EventSource = "table"
+	}
+	if strings.TrimSpace(cfg.Replay.Source) == "" {
+		cfg.Replay.Source = ReplaySourceBronze
+	}
+	if strings.TrimSpace(cfg.Replay.CDP.DatastoreType) == "" {
+		cfg.Replay.CDP.DatastoreType = "S3"
+	}
+	if strings.TrimSpace(cfg.Replay.CDP.DestinationBucketPath) == "" {
+		cfg.Replay.CDP.DestinationBucketPath = "aws-public-blockchain/v1.1/stellar/ledgers/pubnet"
+	}
+	if strings.TrimSpace(cfg.Replay.CDP.Region) == "" {
+		cfg.Replay.CDP.Region = "us-east-2"
+	}
+	if cfg.Replay.CDP.PrepareChunkLedgers == 0 {
+		cfg.Replay.CDP.PrepareChunkLedgers = 4096
 	}
 	if cfg.Replay.WaitPollInterval <= 0 {
 		cfg.Replay.WaitPollInterval = 2 * time.Second

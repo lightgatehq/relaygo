@@ -124,6 +124,24 @@ func defaultGoldEntities() []goldEntity {
 			valueCols:    []string{"ledger", "reserve_index", "c_factor", "l_factor"},
 			ledgerScoped: true,
 		},
+		// Temporary-state lifecycle history (relay#97/#98), scoped to the
+		// replay range. block / unlock_time_raw are the summable deterministic
+		// value columns; the content hash covers the canonical JSON payloads
+		// and the active flag, so a lifecycle drift anywhere is caught.
+		{
+			table:        "blend_auction_snapshots",
+			groupCols:    []string{"protocol", "contract"},
+			orderCols:    []string{"user_address", "auction_type", "ledger"},
+			valueCols:    []string{"block"},
+			ledgerScoped: true,
+		},
+		{
+			table:        "blend_queued_reserve_snapshots",
+			groupCols:    []string{"protocol", "contract"},
+			orderCols:    []string{"asset_id", "ledger"},
+			valueCols:    []string{"unlock_time_raw"},
+			ledgerScoped: true,
+		},
 	}, append(append(aquariusGoldEntities(), soroswapGoldEntities()...), fxdaoGoldEntities()...)...)
 }
 
