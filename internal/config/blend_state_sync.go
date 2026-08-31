@@ -9,6 +9,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// BlendStateSyncConfig configures the standalone Blend state-sync / pool
+// discovery mode (the discover-pools subcommand): network endpoint, ledger
+// range, runtime pacing, and the contract sets to discover against.
 type BlendStateSyncConfig struct {
 	Pipeline      string                        `yaml:"pipeline"`
 	Network       BlendStateSyncNetworkConfig   `yaml:"network"`
@@ -19,16 +22,22 @@ type BlendStateSyncConfig struct {
 	Observability ObservabilityConfig           `yaml:"observability"`
 }
 
+// BlendStateSyncNetworkConfig identifies the Stellar network: passphrase
+// for XDR decode and the RPC endpoint for tip queries.
 type BlendStateSyncNetworkConfig struct {
 	Passphrase string `yaml:"passphrase"`
 	RPCURL     string `yaml:"rpc_url"`
 }
 
+// BlendStateSyncRangeConfig bounds the sync window; EndLedger 0 means
+// follow the tip.
 type BlendStateSyncRangeConfig struct {
 	StartLedger int64 `yaml:"start_ledger"`
 	EndLedger   int64 `yaml:"end_ledger"`
 }
 
+// BlendStateSyncRuntimeConfig tunes the sync loop: batch size, poll
+// cadence, and the snapshot-writing switches.
 type BlendStateSyncRuntimeConfig struct {
 	BatchSize               int           `yaml:"batch_size"`
 	PollInterval            time.Duration `yaml:"poll_interval"`
@@ -40,6 +49,9 @@ type BlendStateSyncRuntimeConfig struct {
 	ForwardOnly             bool          `yaml:"forward_only"`
 }
 
+// BlendStateSyncDiscoveryConfig lists the contract sets discovery scans
+// for: factories to watch for deploys, plus the known backstop, emitter,
+// and pool contracts and the V2 WASM hashes that identify pool code.
 type BlendStateSyncDiscoveryConfig struct {
 	FactoryContracts  []string `yaml:"factory_contracts"`
 	BackstopContracts []string `yaml:"backstop_contracts"`
@@ -49,6 +61,8 @@ type BlendStateSyncDiscoveryConfig struct {
 	V2WasmHashes      []string `yaml:"v2_wasm_hashes"`
 }
 
+// LoadBlendStateSync reads, env-expands, and validates the state-sync YAML
+// config, then applies defaults.
 func LoadBlendStateSync(path string) (*BlendStateSyncConfig, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {

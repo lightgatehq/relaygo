@@ -12,6 +12,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
+// HealthState is the mutex-guarded mutable pipeline status the fold loop
+// updates and the health endpoint reads. Update and Snapshot are the only
+// two doors; nothing reads the fields directly across goroutines.
 type HealthState struct {
 	mu sync.RWMutex `json:"-"`
 
@@ -29,6 +32,8 @@ type HealthState struct {
 	LastUpdatedAt       time.Time `json:"last_updated_at"`
 }
 
+// HealthSnapshot is an immutable copy of HealthState, safe to serialize
+// after the lock is released.
 type HealthSnapshot struct {
 	Pipeline            string    `json:"pipeline"`
 	Source              string    `json:"source"`
@@ -44,12 +49,14 @@ type HealthSnapshot struct {
 	LastUpdatedAt       time.Time `json:"last_updated_at"`
 }
 
+// Update runs fn under the write lock; fn must not retain the pointer.
 func (h *HealthState) Update(fn func(*HealthState)) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	fn(h)
 }
 
+// Snapshot copies the current state under the read lock.
 func (h *HealthState) Snapshot() HealthSnapshot {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
@@ -69,6 +76,8 @@ func (h *HealthState) Snapshot() HealthSnapshot {
 	}
 }
 
+// StartMetricsServer serves the Prometheus registry on /metrics in a
+// background goroutine and returns the server for shutdown.
 func StartMetricsServer(port int, reg *prometheus.Registry) *http.Server {
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
@@ -77,6 +86,9 @@ func StartMetricsServer(port int, reg *prometheus.Registry) *http.Server {
 	return srv
 }
 
+// StartHealthServer serves /healthz: 503 when the database ping fails,
+// otherwise the JSON health snapshot. Runs in a background goroutine;
+// returns the server for shutdown.
 func StartHealthServer(port int, db *pgxpool.Pool, state *HealthState) *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {

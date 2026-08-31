@@ -1,3 +1,6 @@
+// Command lightgate-relay runs the bronze-to-gold fold: it reads the ledger
+// log lightgate ingest wrote, projects it through the registered protocol
+// adapters, and maintains the gold read-model the Orion API serves.
 package main
 
 import (
@@ -22,6 +25,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
+// main dispatches the three subcommands: "run" (the fold pipeline — the
+// default when no subcommand is given), "migrate" (apply the gold schema
+// migrations and exit), and "discover-pools" (one-shot factory-event pool
+// discovery into the discovered_contracts registry).
 func main() {
 	args := os.Args[1:]
 	if len(args) > 0 {

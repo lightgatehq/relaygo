@@ -13,12 +13,20 @@ import (
 	"github.com/orion/lightgate-relay/internal/outbox"
 )
 
+// Repository is the relay's handle on the bronze database: a pgx pool plus
+// the small query surface the fold, the outbox publisher, and the health
+// probes need. It never writes ledger rows — bronze ingest belongs to
+// lightgate.
 type Repository struct {
 	pool *pgxpool.Pool
 }
 
+// Pool exposes the underlying pgx pool for callers that need to run their
+// own queries against bronze (the health server, the i4 harness).
 func (r *Repository) Pool() *pgxpool.Pool { return r.pool }
 
+// New connects to bronze with the configured pool bounds and verifies the
+// connection with a ping before returning.
 func New(ctx context.Context, cfg config.PostgresConfig) (*Repository, error) {
 	pcfg, err := pgxpool.ParseConfig(cfg.ConnectionString)
 	if err != nil {
@@ -37,6 +45,7 @@ func New(ctx context.Context, cfg config.PostgresConfig) (*Repository, error) {
 	return &Repository{pool: pool}, nil
 }
 
+// Close releases the pool.
 func (r *Repository) Close() {
 	if r == nil || r.pool == nil {
 		return
@@ -44,8 +53,12 @@ func (r *Repository) Close() {
 	r.pool.Close()
 }
 
+// Ping reports whether bronze is reachable; the health endpoint calls it.
 func (r *Repository) Ping(ctx context.Context) error { return r.pool.Ping(ctx) }
 
+// ApplyMigration executes one SQL migration file verbatim. The caller (the
+// migrate subcommand and test harnesses) owns ordering and idempotency; the
+// migration files themselves are written to be re-runnable.
 func (r *Repository) ApplyMigration(ctx context.Context, path string) error {
 	b, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
@@ -58,6 +71,9 @@ func (r *Repository) ApplyMigration(ctx context.Context, path string) error {
 	return nil
 }
 
+// GetCheckpoint reads the ingest checkpoint for a pipeline: the last ledger
+// ingest committed. The relay uses it to know where bronze ends. The bool is
+// false when the pipeline has never checkpointed.
 func (r *Repository) GetCheckpoint(ctx context.Context, pipeline string) (int64, bool, error) {
 	var ledger int64
 	err := r.pool.QueryRow(ctx, `SELECT last_ledger FROM ingest_checkpoints WHERE pipeline=$1`, pipeline).Scan(&ledger)
@@ -77,6 +93,10 @@ func (r *Repository) GetCheckpoint(ctx context.Context, pipeline string) (int64,
 // could not rely on staying dead, so they are deleted. The captive_core
 // acquisition config they paired with is removed too.
 
+// ClaimPendingOutbox atomically claims up to limit unpublished outbox rows
+// for this publisher, skipping rows another publisher claimed after
+// staleBefore — so a crashed publisher's claims age out instead of wedging
+// the queue.
 func (r *Repository) ClaimPendingOutbox(ctx context.Context, limit int, staleBefore time.Time) ([]outbox.PendingMessage, error) {
 	rows, err := r.pool.Query(ctx, `
 		WITH picked AS (
@@ -111,6 +131,7 @@ func (r *Repository) ClaimPendingOutbox(ctx context.Context, limit int, staleBef
 	return out, rows.Err()
 }
 
+// MarkOutboxPublished records a successful publish and clears the claim.
 func (r *Repository) MarkOutboxPublished(ctx context.Context, id int64) error {
 	_, err := r.pool.Exec(ctx, `
 		UPDATE outbox_raw_events
@@ -122,6 +143,8 @@ func (r *Repository) MarkOutboxPublished(ctx context.Context, id int64) error {
 	return err
 }
 
+// MarkOutboxPublishFailed releases the claim and records the error so the
+// row is retried on a later claim cycle.
 func (r *Repository) MarkOutboxPublishFailed(ctx context.Context, id int64, failure error) error {
 	_, err := r.pool.Exec(ctx, `
 		UPDATE outbox_raw_events
@@ -132,6 +155,8 @@ func (r *Repository) MarkOutboxPublishFailed(ctx context.Context, id int64, fail
 	return err
 }
 
+// CountPendingOutbox returns how many outbox rows are still unpublished;
+// exported as the backlog gauge.
 func (r *Repository) CountPendingOutbox(ctx context.Context) (int64, error) {
 	var count int64
 	err := r.pool.QueryRow(ctx, `
@@ -142,6 +167,9 @@ func (r *Repository) CountPendingOutbox(ctx context.Context) (int64, error) {
 	return count, err
 }
 
+// RecordFailure best-effort logs a pipeline failure to ingest_failures for
+// post-mortem queries. Errors inserting the failure row are deliberately
+// swallowed — the failure being recorded must not mask the original error.
 func (r *Repository) RecordFailure(ctx context.Context, pipeline string, ledgerSeq int64, sourceName string, runErr error, retriable bool) {
 	_, _ = r.pool.Exec(ctx, `
 		INSERT INTO ingest_failures (pipeline, ledger_seq, source_name, error_text, retriable)
@@ -149,6 +177,8 @@ func (r *Repository) RecordFailure(ctx context.Context, pipeline string, ledgerS
 	`, pipeline, ledgerSeq, sourceName, runErr.Error(), retriable)
 }
 
+// LatestRawLedger returns the highest ledger present in raw_ledgers, or
+// false when bronze is empty. This is the tip the fold tails toward.
 func (r *Repository) LatestRawLedger(ctx context.Context) (int64, bool, error) {
 	var maxLedger *int64
 	err := r.pool.QueryRow(ctx, `SELECT max(ledger_seq) FROM raw_ledgers`).Scan(&maxLedger)

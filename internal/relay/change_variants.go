@@ -44,6 +44,7 @@ type soroswapShortVariants struct {
 	*soroswap.Adapter
 }
 
+// DecodeState narrows each change to its short variant before delegating.
 func (a soroswapShortVariants) DecodeState(prior *bindings.LedgerState, changes []bindings.ContractDataChange, ledgerSeq int64) (*bindings.LedgerState, error) {
 	return a.Adapter.DecodeState(prior, shortChangeVariants(changes), ledgerSeq)
 }
@@ -53,6 +54,7 @@ type fxdaoShortVariants struct {
 	*fxdao.Adapter
 }
 
+// DecodeState narrows each change to its short variant before delegating.
 func (a fxdaoShortVariants) DecodeState(prior *bindings.LedgerState, changes []bindings.ContractDataChange, ledgerSeq int64) (*bindings.LedgerState, error) {
 	return a.Adapter.DecodeState(prior, shortChangeVariants(changes), ledgerSeq)
 }

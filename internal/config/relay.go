@@ -10,6 +10,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// RelayConfig is the fold pipeline's whole configuration surface: run mode,
+// replay window, storage DSNs, queue transport, the protocol registry, and
+// the fold cursor. LoadRelay is the only constructor.
 type RelayConfig struct {
 	Mode     string `yaml:"mode"`
 	Pipeline string `yaml:"pipeline"`
@@ -70,6 +73,9 @@ const (
 	ReplaySourceCDP = "cdp"
 )
 
+// RelayReplayConfig bounds a replay run: the ledger window, batch sizing,
+// which decomposed bronze row sets to load, decode-ahead parallelism, and
+// the chunked-checkpoint knobs a long backfill needs to survive restarts.
 type RelayReplayConfig struct {
 	StartLedger         int64  `yaml:"start_ledger"`
 	EndLedger           int64  `yaml:"end_ledger"`
@@ -195,6 +201,10 @@ type RelayCDPConfig struct {
 	PrepareChunkLedgers uint32 `yaml:"prepare_chunk_ledgers"`
 }
 
+// RelayQueueConfig wires the live-tail trigger: the NATS stream carrying
+// raw-ledger notifications plus the consumer identity (durable and queue
+// group prefixes) and delivery tuning. The queue only ever signals — ledger
+// bytes always come from bronze.
 type RelayQueueConfig struct {
 	Enabled          bool            `yaml:"enabled"`
 	NATS             QueueNATSConfig `yaml:"nats"`
@@ -205,6 +215,8 @@ type RelayQueueConfig struct {
 	Subscribers      int             `yaml:"subscribers"`
 }
 
+// RelayRegistryConfig declares which protocol adapters this relay folds and
+// how each is pinned; one block per protocol, each independently enableable.
 type RelayRegistryConfig struct {
 	Blend    RelayBlendConfig    `yaml:"blend"`
 	Aquarius RelayAquariusConfig `yaml:"aquarius"`
@@ -298,6 +310,8 @@ type RelayAquariusConfig struct {
 	Discovery                RelayDiscoveryConfig `yaml:"discovery"`
 }
 
+// RelayBlendConfig registers the Blend lending adapter: identity, contract
+// pins, oracle wiring, discovery, and the state-fold strategy knobs.
 type RelayBlendConfig struct {
 	Enabled           bool   `yaml:"enabled"`
 	AdapterID         string `yaml:"adapter_id"`
@@ -452,11 +466,17 @@ func (b RelayBlendConfig) MinDeployLedgerPin() int64 {
 	return min
 }
 
+// RelayCursorConfig names the fold cursor this relay advances. The name is
+// the single-writer lock key and the gold cursor row identity; kind
+// distinguishes main from catchup cursors.
 type RelayCursorConfig struct {
 	Name string `yaml:"name"`
 	Kind string `yaml:"kind"`
 }
 
+// LoadRelay reads, env-expands, and validates the relay YAML config, then
+// applies defaults. It is the composition root's single entry point for the
+// fold pipeline's configuration.
 func LoadRelay(path string) (*RelayConfig, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
