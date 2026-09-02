@@ -1,0 +1,28 @@
+-- 026 add the 'pegged' label to the price_source enum.
+--
+-- price_source records how a price was obtained, and provenance is
+-- producer-owned: the writer persists exactly what the producer claimed and
+-- persists NULL when it claimed nothing (see upsertAssets in
+-- internal/store/orion/store.go). Three labels were declared in migration 001:
+-- pool_oracle, dex_ratio, external_feed.
+--
+-- A fourth case exists on-chain and had no label. A price feed quotes every
+-- asset against a base asset, and the base asset itself has no quote in that
+-- feed by construction — it IS the denominator. Its price in its own quote is
+-- exactly 1. That is a real, correct price, but it did not come from an oracle
+-- read or a feed row, and labelling it pool_oracle or external_feed would
+-- claim a source that was never consulted. 'pegged' names it honestly.
+--
+-- The deployed database already carries this label; this file brings the
+-- migration set back in step with it, so a gold database provisioned from
+-- these migrations accepts the same values production does. Without it a
+-- 'pegged' write fails the $7::price_source cast and takes the whole ledger
+-- transaction with it.
+--
+-- Purely ADDITIVE: no existing label is renamed or removed and no row is
+-- rewritten. Nothing in this file references the new value — Postgres forbids
+-- using an enum value in the transaction that added it, and the runner sends
+-- each file as one implicit transaction. IF NOT EXISTS keeps it idempotent
+-- under the re-Exec-every-file runner.
+
+ALTER TYPE price_source ADD VALUE IF NOT EXISTS 'pegged';
