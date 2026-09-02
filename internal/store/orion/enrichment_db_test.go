@@ -226,6 +226,20 @@ func TestPriceSourcePersistsExplicitOrNull(t *testing.T) {
 	if source != nil {
 		t.Fatalf("unattributed price must persist NULL provenance, got %q", *source)
 	}
+
+	// 3. A feed's base asset has no quote in that feed by construction — it is
+	// the denominator, so its price in its own quote is exactly 1. That is a
+	// real price from a source that is neither an oracle read nor a feed row,
+	// and 'pegged' is the label for it (migration 026). The writer must accept
+	// it rather than fail the enum cast and take the ledger down with it.
+	fold(302, "CASSETBASE", map[string]string{"oracle_price_usd": "1", "price_source": "pegged"})
+	priceMatches, source = readAsset("CASSETBASE", "1")
+	if !priceMatches {
+		t.Fatalf("base-asset price must persist as 1")
+	}
+	if source == nil || *source != "pegged" {
+		t.Fatalf("base-asset provenance must persist as pegged, got %v", source)
+	}
 }
 
 // TestOracleTimestampRefreshesWithoutTouchingPriceUpdatedAt is the V1-05 D-03
