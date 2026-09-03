@@ -736,22 +736,28 @@ func (s *Service) seedDiscoveredContracts(ctx context.Context) error {
 			s.Logger.Info("seeded ratified discovered contracts as adapter-owned",
 				"protocol", reg.ProtocolID, "contracts", len(ids))
 		}
-		if reg.DiscoveryAutoRatify {
-			pending, err := s.Store.LoadPendingDiscoveredContracts(ctx, reg.ProtocolID)
-			if err != nil {
-				return fmt.Errorf("load pending discovered contracts %s: %w", reg.ProtocolID, err)
-			}
-			if len(pending) > 0 {
+		// Pending (discovered, not yet ratified) contracts are re-owned too,
+		// under auto-ratify or not: ownership was granted at discovery so their
+		// state keeps folding, and a restart that dropped them would leave a
+		// hole in the history a human ratification could no longer fill without
+		// a replay. Only the auto-ratify work-list is conditional.
+		pending, err := s.Store.LoadPendingDiscoveredContracts(ctx, reg.ProtocolID)
+		if err != nil {
+			return fmt.Errorf("load pending discovered contracts %s: %w", reg.ProtocolID, err)
+		}
+		if len(pending) > 0 {
+			reg.RegisterOwned(pending...)
+			if reg.DiscoveryAutoRatify {
 				if reg.PendingRatification == nil {
 					reg.PendingRatification = map[string]struct{}{}
 				}
 				for _, id := range pending {
 					reg.PendingRatification[id] = struct{}{}
 				}
-				reg.RegisterOwned(pending...)
-				s.Logger.Info("re-seeded pending discoveries awaiting the pricing floor",
-					"protocol", reg.ProtocolID, "contracts", len(pending))
 			}
+			s.Logger.Info("re-seeded pending discoveries as adapter-owned",
+				"protocol", reg.ProtocolID, "contracts", len(pending),
+				"auto_ratify", reg.DiscoveryAutoRatify)
 		}
 	}
 	return nil
@@ -857,10 +863,17 @@ func (s *Service) applyDiscoveries(ctx context.Context, ledgerSeq int64, foundBy
 				return fmt.Errorf("record discovered contracts %s ledger %d: %w", reg.AdapterID, ledgerSeq, err)
 			}
 		}
+		// Ownership is granted at DISCOVERY, not at ratification, and whether or
+		// not this run auto-ratifies. A pool's bootstrap Sets land in its deploy
+		// ledger; if the projector's ownership filter drops them, nothing about
+		// the pool ever folds, its pricing floor can never be evaluated, and a
+		// later ratification would need a replay from first_seen_ledger to
+		// recover the history. Owned is not served: routing still only sees
+		// ratified (live=true) contracts.
+		if reg.RegisterOwned != nil {
+			reg.RegisterOwned(ids...)
+		}
 		if reg.DiscoveryAutoRatify {
-			if reg.RegisterOwned != nil {
-				reg.RegisterOwned(ids...)
-			}
 			if reg.PendingRatification == nil {
 				reg.PendingRatification = map[string]struct{}{}
 			}
@@ -1078,6 +1091,10 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 			changes, closeTime, projErr = reg.Projector.Extract(bundle.RawMeta)
 		}
 		if projErr == nil {
+			// Before the ownership filter runs: a pool discovered this ledger
+			// names its LP share token in its own instance write, and the
+			// token's first Balance write can land in the same ledger.
+			learnAMMShareTokens(reg, changes, s.Logger, bundle.LedgerSeq)
 			next, records, projErr = reg.Projector.ProjectExtractedWithConfig(reg.priorState, changes, closeTime, bundle.LedgerSeq)
 		}
 		if projErr != nil {
