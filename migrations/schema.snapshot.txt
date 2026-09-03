@@ -1,0 +1,697 @@
+# Schema reference for the migrations in this directory.
+#
+# Regenerate deliberately, never casually:
+#   RELAY_TEST_DATABASE_URL=... UPDATE_SCHEMA_SNAPSHOT=1 go test ./internal/store/orion/ -run MigrationSchemaSnapshot
+#
+# It replaced a hardcoded list of expected migration FILENAMES, which could not
+# see inside the files it was listing and so could not notice a table or an enum
+# value appearing, moving, or disappearing.
+#
+# What this can and cannot catch: it pins what the migrations in this repo
+# BUILD. It cannot tell you what any deployed database actually contains — a
+# production database can still drift from this by having a migration applied by
+# hand, or never applied at all. Checking that is an operational comparison
+# against a real database, not something a repo test can stand in for.
+
+## migrations
+001_relay_orion_and_blend_state.sql b7e1a7c652e5b5aa
+002_retention.sql fb67dd7991d21b0f
+003_blend_typed_state.sql e5348503988a3f29
+004_read_model_freeze.sql 5181977a4a4b55f0
+005_position_summary_snapshots.sql 95729aa877134a2d
+006_collapse_current_plain_tables.sql 0e3f2e777aa659e4
+007_blend_config.sql f0080cee51805fac
+008_blend_prefix_and_discovery.sql b17a19220324ad15
+009_blend_activities_hypertable.sql 75b73109d94e9ffa
+010_blend_backstop_snapshots.sql 41e1614dde8525fb
+010_reserve_emission_snapshots.sql de41e495c82425e9
+011_widen_ratio_columns.sql 297d213fa8e57451
+012_relay_fold_checkpoints.sql 54329c01edae2090
+013_contracts_last_write_ledger.sql ca4d07c24adade84
+014_positions_current_and_freshness.sql bf9701e3d3c6dd4f
+015_blend_position_entries.sql 0fb6eb7edbbe0074
+016_drop_relay_blend_typed_state.sql db90d095d3b6973f
+017_widen_activity_type_enum.sql f7246d0820e56132
+018_user_emission_snapshots.sql 0d2e13b09cf4b0d6
+019_blend_temporary_state_snapshots.sql 385527c4c8789933
+020_valuation_projection_inputs.sql 776a0043e6de0c42
+021_aquarius_gold.sql 06b1a61b4e574b6c
+022_soroswap_gold.sql d202d30f9f8912de
+023_fxdao_gold.sql 9cc3da97797259a3
+024_aquarius_config.sql 118dec87df9d7d3a
+025_activity_recovery_runs.sql e5f0ab35405dcfd9
+026_price_source_pegged.sql 70a9be48dcb96a2a
+
+## enums
+activity_type = add_liquidity,bad_debt,borrow,burn,cancel_set_reserve,claim,claim_rewards,contract_status_change,defaulted_debt,delete_auction,deposit,fill_auction,flash_loan,gulp,gulp_emissions,liquidation,mint,new_auction,queue_set_reserve,remove_liquidity,repay,reserve_emission_update,set_admin,set_reserve,set_status,supply,supply_collateral,swap,update_pool,withdraw,withdraw_collateral
+adapter_status = degraded,down,healthy
+asset_type = classic,native,soroban
+contract_status = active,admin_frozen,deprecated,frozen,on_ice
+contract_type = backstop,factory,oracle,pair,pool,vault
+cursor_kind = event_backfill,event_tail,storage_poll
+indexing_mode = event_driven,storage_poll
+position_type = backstop,collateral,liability,lp,supply,vault
+price_source = dex_ratio,external_feed,pegged,pool_oracle
+protocol_status = deprecated,provisional,supported
+
+## columns
+activity_recovery_rows.activity_timestamp timestamp with time zone NOT NULL
+activity_recovery_rows.event_index integer NOT NULL
+activity_recovery_rows.newly_inserted boolean NOT NULL
+activity_recovery_rows.row_hash text NOT NULL
+activity_recovery_rows.run_id text NOT NULL
+activity_recovery_rows.tx_hash text NOT NULL
+activity_recovery_runs.batch_size integer NOT NULL
+activity_recovery_runs.batches integer NOT NULL
+activity_recovery_runs.code_sha text NOT NULL
+activity_recovery_runs.completed_at timestamp with time zone
+activity_recovery_runs.created_at timestamp with time zone NOT NULL
+activity_recovery_runs.cursor_name text NOT NULL
+activity_recovery_runs.end_ledger bigint NOT NULL
+activity_recovery_runs.manifest jsonb NOT NULL
+activity_recovery_runs.next_index integer NOT NULL
+activity_recovery_runs.report jsonb NOT NULL
+activity_recovery_runs.rolled_back_at timestamp with time zone
+activity_recovery_runs.run_id text NOT NULL
+activity_recovery_runs.source text NOT NULL
+activity_recovery_runs.start_ledger bigint NOT NULL
+activity_recovery_runs.status text NOT NULL
+adapter_health.adapter_id text NOT NULL
+adapter_health.contracts_tracked integer NOT NULL
+adapter_health.error text
+adapter_health.error_count_1h integer NOT NULL
+adapter_health.last_sync_at timestamp with time zone
+adapter_health.last_sync_ledger bigint
+adapter_health.status adapter_status NOT NULL
+adapter_health.updated_at timestamp with time zone NOT NULL
+adapter_health.version text NOT NULL
+adapter_quarantine_events.adapter_id text NOT NULL
+adapter_quarantine_events.contract_id text
+adapter_quarantine_events.created_at timestamp with time zone NOT NULL
+adapter_quarantine_events.event_index integer NOT NULL
+adapter_quarantine_events.id text NOT NULL
+adapter_quarantine_events.ledger_seq bigint NOT NULL
+adapter_quarantine_events.metadata jsonb NOT NULL
+adapter_quarantine_events.raw_event bytea
+adapter_quarantine_events.reason text NOT NULL
+adapter_quarantine_events.tx_hash text NOT NULL
+aquarius_activities.activity_type text NOT NULL
+aquarius_activities.address text NOT NULL
+aquarius_activities.amount numeric(40,0)
+aquarius_activities.asset_id text
+aquarius_activities.contract text NOT NULL
+aquarius_activities.event_index integer NOT NULL
+aquarius_activities.id bigint NOT NULL
+aquarius_activities.ledger bigint NOT NULL
+aquarius_activities.metadata jsonb
+aquarius_activities.protocol text NOT NULL
+aquarius_activities.share_amount numeric(40,0)
+aquarius_activities.timestamp timestamp with time zone NOT NULL
+aquarius_activities.tx_hash text NOT NULL
+aquarius_activities.usd_value numeric(40,18)
+aquarius_pool_config.entity_key text NOT NULL
+aquarius_pool_config.ledger bigint NOT NULL
+aquarius_pool_config.observed_at timestamp with time zone NOT NULL
+aquarius_pool_config.payload jsonb NOT NULL
+aquarius_pool_config.pool_type text
+aquarius_pool_config.removed boolean NOT NULL
+aquarius_pool_config.wasm_hash text
+aquarius_pool_snapshots.active_liquidity numeric(40,0)
+aquarius_pool_snapshots.amplification numeric(40,0)
+aquarius_pool_snapshots.contract text NOT NULL
+aquarius_pool_snapshots.current_tick integer
+aquarius_pool_snapshots.fee_fraction numeric(40,0)
+aquarius_pool_snapshots.fee_growth_global_0_x128 numeric(80,0)
+aquarius_pool_snapshots.fee_growth_global_1_x128 numeric(80,0)
+aquarius_pool_snapshots.ledger bigint NOT NULL
+aquarius_pool_snapshots.metadata jsonb
+aquarius_pool_snapshots.pool_hash text
+aquarius_pool_snapshots.pool_type text NOT NULL
+aquarius_pool_snapshots.protocol text NOT NULL
+aquarius_pool_snapshots.protocol_fee_fraction numeric(40,0)
+aquarius_pool_snapshots.reward_accumulated numeric(40,0)
+aquarius_pool_snapshots.reward_expired_at numeric(40,0)
+aquarius_pool_snapshots.reward_last_time numeric(40,0)
+aquarius_pool_snapshots.reward_token text
+aquarius_pool_snapshots.reward_tps numeric(40,0)
+aquarius_pool_snapshots.router_contract text
+aquarius_pool_snapshots.sqrt_price_x96 numeric(80,0)
+aquarius_pool_snapshots.tick_spacing integer
+aquarius_pool_snapshots.time timestamp with time zone NOT NULL
+aquarius_pool_snapshots.tokens jsonb
+aquarius_pool_snapshots.total_shares numeric(40,0)
+aquarius_pool_snapshots.wasm_hash text
+aquarius_pool_snapshots.working_supply numeric(40,0)
+aquarius_position_snapshots.address text NOT NULL
+aquarius_position_snapshots.amount numeric(40,0)
+aquarius_position_snapshots.apr numeric
+aquarius_position_snapshots.asset_id text NOT NULL
+aquarius_position_snapshots.component_kind text NOT NULL
+aquarius_position_snapshots.contract text NOT NULL
+aquarius_position_snapshots.ledger bigint NOT NULL
+aquarius_position_snapshots.metadata jsonb
+aquarius_position_snapshots.protocol text NOT NULL
+aquarius_position_snapshots.share_amount numeric(40,0)
+aquarius_position_snapshots.tick_lower integer
+aquarius_position_snapshots.tick_upper integer
+aquarius_position_snapshots.time timestamp with time zone NOT NULL
+aquarius_position_snapshots.usd_value numeric(40,18)
+aquarius_positions_current.address text
+aquarius_positions_current.amount numeric(40,0)
+aquarius_positions_current.apr numeric
+aquarius_positions_current.asset_id text
+aquarius_positions_current.component_kind text
+aquarius_positions_current.contract text
+aquarius_positions_current.ledger bigint
+aquarius_positions_current.metadata jsonb
+aquarius_positions_current.protocol text
+aquarius_positions_current.share_amount numeric(40,0)
+aquarius_positions_current.tick_lower integer
+aquarius_positions_current.tick_upper integer
+aquarius_positions_current.time timestamp with time zone
+aquarius_positions_current.usd_value numeric(40,18)
+aquarius_reward_snapshots.address text NOT NULL
+aquarius_reward_snapshots.amount numeric(40,0)
+aquarius_reward_snapshots.contract text NOT NULL
+aquarius_reward_snapshots.ledger bigint NOT NULL
+aquarius_reward_snapshots.metadata jsonb
+aquarius_reward_snapshots.protocol text NOT NULL
+aquarius_reward_snapshots.reward_contract text
+aquarius_reward_snapshots.reward_kind text NOT NULL
+aquarius_reward_snapshots.reward_token text NOT NULL
+aquarius_reward_snapshots.time timestamp with time zone NOT NULL
+aquarius_reward_snapshots.usd_value numeric(40,18)
+assets.asset_type asset_type NOT NULL
+assets.contract_id text NOT NULL
+assets.decimals smallint NOT NULL
+assets.issuer text
+assets.metadata jsonb
+assets.name text
+assets.price_ledger bigint
+assets.price_source price_source
+assets.price_updated_at timestamp with time zone
+assets.price_usd numeric(40,18)
+assets.symbol text NOT NULL
+assets.tags text[] NOT NULL
+blend_activities.activity_type activity_type NOT NULL
+blend_activities.address text NOT NULL
+blend_activities.amount numeric(40,0)
+blend_activities.asset_id text
+blend_activities.asset_symbol text
+blend_activities.contract text NOT NULL
+blend_activities.counterparty text
+blend_activities.event_index integer NOT NULL
+blend_activities.id bigint NOT NULL
+blend_activities.ledger bigint NOT NULL
+blend_activities.metadata jsonb
+blend_activities.protocol text NOT NULL
+blend_activities.share_amount numeric(40,0)
+blend_activities.share_type text
+blend_activities.timestamp timestamp with time zone NOT NULL
+blend_activities.tx_hash text NOT NULL
+blend_activities.usd_value numeric(40,18)
+blend_auction_snapshots.active boolean NOT NULL
+blend_auction_snapshots.auction_type text NOT NULL
+blend_auction_snapshots.bid jsonb
+blend_auction_snapshots.block bigint
+blend_auction_snapshots.contract text NOT NULL
+blend_auction_snapshots.ledger bigint NOT NULL
+blend_auction_snapshots.lot jsonb
+blend_auction_snapshots.metadata jsonb
+blend_auction_snapshots.observed_at timestamp with time zone NOT NULL
+blend_auction_snapshots.protocol text NOT NULL
+blend_auction_snapshots.user_address text NOT NULL
+blend_auction_snapshots_current.auction_type text
+blend_auction_snapshots_current.bid jsonb
+blend_auction_snapshots_current.block bigint
+blend_auction_snapshots_current.contract text
+blend_auction_snapshots_current.ledger bigint
+blend_auction_snapshots_current.lot jsonb
+blend_auction_snapshots_current.metadata jsonb
+blend_auction_snapshots_current.observed_at timestamp with time zone
+blend_auction_snapshots_current.protocol text
+blend_auction_snapshots_current.user_address text
+blend_backstop_snapshots.backstop_contract text NOT NULL
+blend_backstop_snapshots.blnd_amount numeric(40,0)
+blend_backstop_snapshots.contract text NOT NULL
+blend_backstop_snapshots.ledger bigint NOT NULL
+blend_backstop_snapshots.lp_tokens numeric(40,0)
+blend_backstop_snapshots.metadata jsonb
+blend_backstop_snapshots.observed_at timestamp with time zone NOT NULL
+blend_backstop_snapshots.protocol text NOT NULL
+blend_backstop_snapshots.q4w_pct numeric(20,10)
+blend_backstop_snapshots.q4w_shares numeric(40,0)
+blend_backstop_snapshots.shares numeric(40,0)
+blend_backstop_snapshots.usd_value numeric(40,18)
+blend_backstop_snapshots.usdc_amount numeric(40,0)
+blend_backstop_snapshots_current.backstop_contract text
+blend_backstop_snapshots_current.blnd_amount numeric(40,0)
+blend_backstop_snapshots_current.contract text
+blend_backstop_snapshots_current.ledger bigint
+blend_backstop_snapshots_current.lp_tokens numeric(40,0)
+blend_backstop_snapshots_current.metadata jsonb
+blend_backstop_snapshots_current.observed_at timestamp with time zone
+blend_backstop_snapshots_current.protocol text
+blend_backstop_snapshots_current.q4w_pct numeric(20,10)
+blend_backstop_snapshots_current.q4w_shares numeric(40,0)
+blend_backstop_snapshots_current.shares numeric(40,0)
+blend_backstop_snapshots_current.usd_value numeric(40,18)
+blend_backstop_snapshots_current.usdc_amount numeric(40,0)
+blend_oracle_asset.asset_id text
+blend_oracle_asset.asset_index integer
+blend_oracle_asset.ledger bigint
+blend_oracle_asset.oracle_id text
+blend_oracle_asset.removed boolean
+blend_oracle_config.asset_count integer
+blend_oracle_config.decimals integer
+blend_oracle_config.entity_key text NOT NULL
+blend_oracle_config.ledger bigint NOT NULL
+blend_oracle_config.observed_at timestamp with time zone NOT NULL
+blend_oracle_config.payload jsonb NOT NULL
+blend_oracle_config.removed boolean NOT NULL
+blend_oracle_price.asset_index integer
+blend_oracle_price.entity_key text NOT NULL
+blend_oracle_price.ledger bigint NOT NULL
+blend_oracle_price.observed_at timestamp with time zone NOT NULL
+blend_oracle_price.oracle_id text
+blend_oracle_price.payload jsonb NOT NULL
+blend_oracle_price.price_raw numeric
+blend_oracle_price.removed boolean NOT NULL
+blend_oracle_price_scaled.asset_index integer
+blend_oracle_price_scaled.ledger bigint
+blend_oracle_price_scaled.oracle_id text
+blend_oracle_price_scaled.price_raw numeric
+blend_oracle_price_scaled.price_scaled numeric
+blend_oracle_price_scaled.removed boolean
+blend_pool_config.backstop_ref text
+blend_pool_config.backstop_take_rate numeric
+blend_pool_config.entity_key text NOT NULL
+blend_pool_config.ledger bigint NOT NULL
+blend_pool_config.observed_at timestamp with time zone NOT NULL
+blend_pool_config.oracle_ref text
+blend_pool_config.payload jsonb NOT NULL
+blend_pool_config.removed boolean NOT NULL
+blend_pool_config.status text
+blend_position_entries.address text NOT NULL
+blend_position_entries.contract text NOT NULL
+blend_position_entries.first_seen_ledger bigint NOT NULL
+blend_position_entries.last_write_ledger bigint NOT NULL
+blend_position_entries.protocol text NOT NULL
+blend_position_entries.status text NOT NULL
+blend_position_entries.status_ledger bigint NOT NULL
+blend_position_entries.updated_at timestamp with time zone NOT NULL
+blend_position_snapshots.address text NOT NULL
+blend_position_snapshots.apy numeric
+blend_position_snapshots.asset_amount numeric(40,0)
+blend_position_snapshots.asset_id text NOT NULL
+blend_position_snapshots.contract text NOT NULL
+blend_position_snapshots.ledger bigint
+blend_position_snapshots.metadata jsonb
+blend_position_snapshots.position_type position_type NOT NULL
+blend_position_snapshots.protocol text NOT NULL
+blend_position_snapshots.share_amount numeric(40,0)
+blend_position_snapshots.time timestamp with time zone NOT NULL
+blend_position_snapshots.usd_value numeric(40,18)
+blend_position_snapshots_current.address text
+blend_position_snapshots_current.apy numeric
+blend_position_snapshots_current.asset_amount numeric(40,0)
+blend_position_snapshots_current.asset_id text
+blend_position_snapshots_current.contract text
+blend_position_snapshots_current.ledger bigint
+blend_position_snapshots_current.metadata jsonb
+blend_position_snapshots_current.position_type position_type
+blend_position_snapshots_current.protocol text
+blend_position_snapshots_current.share_amount numeric(40,0)
+blend_position_snapshots_current.time timestamp with time zone
+blend_position_snapshots_current.usd_value numeric(40,18)
+blend_positions_current.address text NOT NULL
+blend_positions_current.apy numeric
+blend_positions_current.archived boolean NOT NULL
+blend_positions_current.asset_amount numeric(40,0) NOT NULL
+blend_positions_current.asset_id text NOT NULL
+blend_positions_current.closed_at_ledger bigint
+blend_positions_current.contract text NOT NULL
+blend_positions_current.ledger bigint NOT NULL
+blend_positions_current.metadata jsonb
+blend_positions_current.position_type position_type NOT NULL
+blend_positions_current.protocol text NOT NULL
+blend_positions_current.share_amount numeric(40,0) NOT NULL
+blend_positions_current.status text NOT NULL
+blend_positions_current.updated_at timestamp with time zone NOT NULL
+blend_positions_current.usd_value numeric(40,18)
+blend_queued_reserve_snapshots.active boolean NOT NULL
+blend_queued_reserve_snapshots.asset_id text NOT NULL
+blend_queued_reserve_snapshots.contract text NOT NULL
+blend_queued_reserve_snapshots.ledger bigint NOT NULL
+blend_queued_reserve_snapshots.metadata jsonb
+blend_queued_reserve_snapshots.new_config jsonb
+blend_queued_reserve_snapshots.observed_at timestamp with time zone NOT NULL
+blend_queued_reserve_snapshots.protocol text NOT NULL
+blend_queued_reserve_snapshots.unlock_time timestamp with time zone
+blend_queued_reserve_snapshots.unlock_time_raw numeric(40,0)
+blend_queued_reserve_snapshots_current.asset_id text
+blend_queued_reserve_snapshots_current.contract text
+blend_queued_reserve_snapshots_current.ledger bigint
+blend_queued_reserve_snapshots_current.metadata jsonb
+blend_queued_reserve_snapshots_current.new_config jsonb
+blend_queued_reserve_snapshots_current.observed_at timestamp with time zone
+blend_queued_reserve_snapshots_current.protocol text
+blend_queued_reserve_snapshots_current.unlock_time timestamp with time zone
+blend_queued_reserve_snapshots_current.unlock_time_raw numeric(40,0)
+blend_reserve_accrual_current.accrual_last_time bigint
+blend_reserve_accrual_current.asset_id text
+blend_reserve_accrual_current.b_rate numeric(40,18)
+blend_reserve_accrual_current.borrow_apy numeric
+blend_reserve_accrual_current.borrow_cap numeric(40,0)
+blend_reserve_accrual_current.c_factor numeric(12,8)
+blend_reserve_accrual_current.contract text
+blend_reserve_accrual_current.d_rate numeric(40,18)
+blend_reserve_accrual_current.l_factor numeric(12,8)
+blend_reserve_accrual_current.ledger bigint
+blend_reserve_accrual_current.metadata jsonb
+blend_reserve_accrual_current.observed_at timestamp with time zone
+blend_reserve_accrual_current.oracle_contract text
+blend_reserve_accrual_current.protocol text
+blend_reserve_accrual_current.reserve_config jsonb
+blend_reserve_accrual_current.supply_apy numeric
+blend_reserve_accrual_current.supply_cap numeric(40,0)
+blend_reserve_accrual_current.total_borrowed numeric(40,0)
+blend_reserve_accrual_current.total_supplied numeric(40,0)
+blend_reserve_accrual_current.utilization numeric
+blend_reserve_config.asset_id text
+blend_reserve_config.borrow_emis_eps numeric
+blend_reserve_config.borrow_emis_expiration bigint
+blend_reserve_config.c_factor numeric
+blend_reserve_config.enabled boolean
+blend_reserve_config.entity_key text NOT NULL
+blend_reserve_config.l_factor numeric
+blend_reserve_config.ledger bigint NOT NULL
+blend_reserve_config.max_util numeric
+blend_reserve_config.observed_at timestamp with time zone NOT NULL
+blend_reserve_config.payload jsonb NOT NULL
+blend_reserve_config.pool_id text
+blend_reserve_config.r_base numeric
+blend_reserve_config.r_one numeric
+blend_reserve_config.r_three numeric
+blend_reserve_config.r_two numeric
+blend_reserve_config.reactivity numeric
+blend_reserve_config.removed boolean NOT NULL
+blend_reserve_config.reserve_index integer
+blend_reserve_config.supply_cap numeric
+blend_reserve_config.supply_emis_eps numeric
+blend_reserve_config.supply_emis_expiration bigint
+blend_reserve_config.util_target numeric
+blend_reserve_emission_snapshots.asset_id text NOT NULL
+blend_reserve_emission_snapshots.contract text NOT NULL
+blend_reserve_emission_snapshots.emission_apy numeric
+blend_reserve_emission_snapshots.emission_index numeric(40,0)
+blend_reserve_emission_snapshots.emission_last_time bigint
+blend_reserve_emission_snapshots.eps numeric(40,0)
+blend_reserve_emission_snapshots.expiration timestamp with time zone
+blend_reserve_emission_snapshots.ledger bigint NOT NULL
+blend_reserve_emission_snapshots.metadata jsonb
+blend_reserve_emission_snapshots.observed_at timestamp with time zone NOT NULL
+blend_reserve_emission_snapshots.protocol text NOT NULL
+blend_reserve_emission_snapshots.side text NOT NULL
+blend_reserve_emission_snapshots_current.asset_id text
+blend_reserve_emission_snapshots_current.contract text
+blend_reserve_emission_snapshots_current.emission_apy numeric
+blend_reserve_emission_snapshots_current.emission_index numeric(40,0)
+blend_reserve_emission_snapshots_current.emission_last_time bigint
+blend_reserve_emission_snapshots_current.eps numeric(40,0)
+blend_reserve_emission_snapshots_current.expiration timestamp with time zone
+blend_reserve_emission_snapshots_current.ledger bigint
+blend_reserve_emission_snapshots_current.metadata jsonb
+blend_reserve_emission_snapshots_current.observed_at timestamp with time zone
+blend_reserve_emission_snapshots_current.protocol text
+blend_reserve_emission_snapshots_current.side text
+blend_reserve_snapshots.accrual_last_time bigint
+blend_reserve_snapshots.asset_id text NOT NULL
+blend_reserve_snapshots.b_rate numeric(40,18)
+blend_reserve_snapshots.borrow_apy numeric
+blend_reserve_snapshots.borrow_cap numeric(40,0)
+blend_reserve_snapshots.c_factor numeric(12,8)
+blend_reserve_snapshots.contract text NOT NULL
+blend_reserve_snapshots.d_rate numeric(40,18)
+blend_reserve_snapshots.l_factor numeric(12,8)
+blend_reserve_snapshots.ledger bigint NOT NULL
+blend_reserve_snapshots.metadata jsonb
+blend_reserve_snapshots.observed_at timestamp with time zone NOT NULL
+blend_reserve_snapshots.oracle_contract text
+blend_reserve_snapshots.protocol text NOT NULL
+blend_reserve_snapshots.reserve_config jsonb
+blend_reserve_snapshots.supply_apy numeric
+blend_reserve_snapshots.supply_cap numeric(40,0)
+blend_reserve_snapshots.total_borrowed numeric(40,0)
+blend_reserve_snapshots.total_supplied numeric(40,0)
+blend_reserve_snapshots.utilization numeric
+blend_reserve_snapshots_current.asset_id text
+blend_reserve_snapshots_current.b_rate numeric(40,18)
+blend_reserve_snapshots_current.borrow_apy numeric
+blend_reserve_snapshots_current.borrow_cap numeric(40,0)
+blend_reserve_snapshots_current.c_factor numeric(12,8)
+blend_reserve_snapshots_current.contract text
+blend_reserve_snapshots_current.d_rate numeric(40,18)
+blend_reserve_snapshots_current.l_factor numeric(12,8)
+blend_reserve_snapshots_current.ledger bigint
+blend_reserve_snapshots_current.metadata jsonb
+blend_reserve_snapshots_current.observed_at timestamp with time zone
+blend_reserve_snapshots_current.oracle_contract text
+blend_reserve_snapshots_current.protocol text
+blend_reserve_snapshots_current.reserve_config jsonb
+blend_reserve_snapshots_current.supply_apy numeric
+blend_reserve_snapshots_current.supply_cap numeric(40,0)
+blend_reserve_snapshots_current.total_borrowed numeric(40,0)
+blend_reserve_snapshots_current.total_supplied numeric(40,0)
+blend_reserve_snapshots_current.utilization numeric
+blend_user_emission_snapshots.accrued numeric(40,0)
+blend_user_emission_snapshots.address text NOT NULL
+blend_user_emission_snapshots.asset_id text
+blend_user_emission_snapshots.contract text NOT NULL
+blend_user_emission_snapshots.emission_index numeric(40,0)
+blend_user_emission_snapshots.ledger bigint NOT NULL
+blend_user_emission_snapshots.metadata jsonb
+blend_user_emission_snapshots.observed_at timestamp with time zone NOT NULL
+blend_user_emission_snapshots.protocol text NOT NULL
+blend_user_emission_snapshots.reserve_token_id integer NOT NULL
+blend_user_emission_snapshots.side text NOT NULL
+blend_user_emission_snapshots_current.accrued numeric(40,0)
+blend_user_emission_snapshots_current.address text
+blend_user_emission_snapshots_current.asset_id text
+blend_user_emission_snapshots_current.contract text
+blend_user_emission_snapshots_current.emission_index numeric(40,0)
+blend_user_emission_snapshots_current.ledger bigint
+blend_user_emission_snapshots_current.metadata jsonb
+blend_user_emission_snapshots_current.observed_at timestamp with time zone
+blend_user_emission_snapshots_current.protocol text
+blend_user_emission_snapshots_current.reserve_token_id integer
+blend_user_emission_snapshots_current.side text
+contracts.address text NOT NULL
+contracts.contract_type contract_type NOT NULL
+contracts.created_at timestamp with time zone NOT NULL
+contracts.discovered_at_ledger bigint
+contracts.last_write_ledger bigint
+contracts.metadata jsonb
+contracts.name text NOT NULL
+contracts.position_types position_type[] NOT NULL
+contracts.protocol text NOT NULL
+contracts.status contract_status NOT NULL
+contracts.status_updated_at timestamp with time zone
+contracts.version text NOT NULL
+contracts.wasm_hash text
+cursors.event_index integer NOT NULL
+cursors.kind cursor_kind NOT NULL
+cursors.ledger bigint
+cursors.name text NOT NULL
+cursors.paging_token text
+cursors.polled_at timestamp with time zone
+cursors.updated_at timestamp with time zone NOT NULL
+discovered_contracts.contract_id text NOT NULL
+discovered_contracts.first_seen_ledger bigint NOT NULL
+discovered_contracts.kind text NOT NULL
+discovered_contracts.last_seen_ledger bigint NOT NULL
+discovered_contracts.live boolean NOT NULL
+discovered_contracts.metadata jsonb NOT NULL
+discovered_contracts.protocol text NOT NULL
+discovered_contracts.ratified_at timestamp with time zone
+discovered_contracts.ratified_by text
+discovered_contracts.updated_at timestamp with time zone NOT NULL
+fxdao_vault_snapshots.address text NOT NULL
+fxdao_vault_snapshots.collateral numeric(40,0)
+fxdao_vault_snapshots.collateral_usd numeric(40,18)
+fxdao_vault_snapshots.contract text NOT NULL
+fxdao_vault_snapshots.debt numeric(40,0)
+fxdao_vault_snapshots.debt_usd numeric(40,18)
+fxdao_vault_snapshots.denomination text NOT NULL
+fxdao_vault_snapshots.ledger bigint NOT NULL
+fxdao_vault_snapshots.metadata jsonb
+fxdao_vault_snapshots.protocol text NOT NULL
+fxdao_vault_snapshots.ratio numeric(40,0)
+fxdao_vault_snapshots.status text NOT NULL
+fxdao_vault_snapshots.time timestamp with time zone NOT NULL
+fxdao_vault_snapshots.vault_index numeric(40,0)
+fxdao_vaults_current.address text
+fxdao_vaults_current.collateral numeric(40,0)
+fxdao_vaults_current.collateral_usd numeric(40,18)
+fxdao_vaults_current.contract text
+fxdao_vaults_current.debt numeric(40,0)
+fxdao_vaults_current.debt_usd numeric(40,18)
+fxdao_vaults_current.denomination text
+fxdao_vaults_current.ledger bigint
+fxdao_vaults_current.metadata jsonb
+fxdao_vaults_current.protocol text
+fxdao_vaults_current.ratio numeric(40,0)
+fxdao_vaults_current.status text
+fxdao_vaults_current.time timestamp with time zone
+fxdao_vaults_current.vault_index numeric(40,0)
+position_summary_snapshots.address text NOT NULL
+position_summary_snapshots.borrow_cap_usd numeric(40,18)
+position_summary_snapshots.borrow_limit_pct numeric
+position_summary_snapshots.borrowed_usd numeric(40,18) NOT NULL
+position_summary_snapshots.deposited_usd numeric(40,18) NOT NULL
+position_summary_snapshots.effective_collateral_usd numeric(40,18) NOT NULL
+position_summary_snapshots.effective_liability_usd numeric(40,18) NOT NULL
+position_summary_snapshots.health_factor numeric
+position_summary_snapshots.ledger bigint NOT NULL
+position_summary_snapshots.liquidation_price numeric(40,18)
+position_summary_snapshots.metadata jsonb
+position_summary_snapshots.net_apy numeric NOT NULL
+position_summary_snapshots.net_apy_weight_usd numeric(40,18) NOT NULL
+position_summary_snapshots.observed_at timestamp with time zone NOT NULL
+position_summary_snapshots.protocol text NOT NULL
+position_summary_snapshots_current.address text
+position_summary_snapshots_current.borrow_cap_usd numeric(40,18)
+position_summary_snapshots_current.borrow_limit_pct numeric
+position_summary_snapshots_current.borrowed_usd numeric(40,18)
+position_summary_snapshots_current.deposited_usd numeric(40,18)
+position_summary_snapshots_current.effective_collateral_usd numeric(40,18)
+position_summary_snapshots_current.effective_liability_usd numeric(40,18)
+position_summary_snapshots_current.health_factor numeric
+position_summary_snapshots_current.ledger bigint
+position_summary_snapshots_current.liquidation_price numeric(40,18)
+position_summary_snapshots_current.metadata jsonb
+position_summary_snapshots_current.net_apy numeric
+position_summary_snapshots_current.net_apy_weight_usd numeric(40,18)
+position_summary_snapshots_current.observed_at timestamp with time zone
+position_summary_snapshots_current.protocol text
+protocol_cursor_bindings.cursor_name text NOT NULL
+protocol_cursor_bindings.metadata jsonb
+protocol_cursor_bindings.protocol text NOT NULL
+protocol_cursor_bindings.purpose text NOT NULL
+protocol_tvl_buckets.bucket_start timestamp with time zone NOT NULL
+protocol_tvl_buckets.ledger bigint
+protocol_tvl_buckets.metadata jsonb
+protocol_tvl_buckets.partial boolean NOT NULL
+protocol_tvl_buckets.protocol text NOT NULL
+protocol_tvl_buckets.resolution text NOT NULL
+protocol_tvl_buckets.source text NOT NULL
+protocol_tvl_buckets.tvl_usd numeric(40,18) NOT NULL
+protocol_tvl_buckets.updated_at timestamp with time zone NOT NULL
+protocols.adapter_id text NOT NULL
+protocols.created_at timestamp with time zone NOT NULL
+protocols.display_name text NOT NULL
+protocols.has_activity_feed boolean NOT NULL
+protocols.id text NOT NULL
+protocols.indexing_mode indexing_mode NOT NULL
+protocols.metadata jsonb
+protocols.status protocol_status NOT NULL
+protocols.supported_position_types position_type[] NOT NULL
+relay_blend_contract_data_entries.contract_id text NOT NULL
+relay_blend_contract_data_entries.durability text NOT NULL
+relay_blend_contract_data_entries.key_hash text NOT NULL
+relay_blend_contract_data_entries.key_json jsonb NOT NULL
+relay_blend_contract_data_entries.key_xdr text NOT NULL
+relay_blend_contract_data_entries.last_change_type text NOT NULL
+relay_blend_contract_data_entries.last_ledger_seq bigint NOT NULL
+relay_blend_contract_data_entries.live boolean NOT NULL
+relay_blend_contract_data_entries.updated_at timestamp with time zone NOT NULL
+relay_blend_contract_data_entries.value_json jsonb NOT NULL
+relay_blend_contract_data_entries.value_xdr text
+relay_blend_state_fixtures.created_at timestamp with time zone NOT NULL
+relay_blend_state_fixtures.ledger_seq bigint NOT NULL
+relay_blend_state_fixtures.state_json jsonb NOT NULL
+relay_blend_state_snapshots.created_at timestamp with time zone NOT NULL
+relay_blend_state_snapshots.ledger_seq bigint NOT NULL
+relay_blend_state_snapshots.state_json jsonb NOT NULL
+relay_blend_state_sync_checkpoints.last_ledger bigint NOT NULL
+relay_blend_state_sync_checkpoints.last_snapshot_ledger bigint NOT NULL
+relay_blend_state_sync_checkpoints.pipeline text NOT NULL
+relay_blend_state_sync_checkpoints.updated_at timestamp with time zone NOT NULL
+relay_blend_state_sync_failures.created_at timestamp with time zone NOT NULL
+relay_blend_state_sync_failures.error_text text NOT NULL
+relay_blend_state_sync_failures.id bigint NOT NULL
+relay_blend_state_sync_failures.ledger_seq bigint
+relay_blend_state_sync_failures.pipeline text NOT NULL
+relay_fold_checkpoints.adapter_id text NOT NULL
+relay_fold_checkpoints.config_fingerprint text NOT NULL
+relay_fold_checkpoints.created_at timestamp with time zone NOT NULL
+relay_fold_checkpoints.cursor_name text NOT NULL
+relay_fold_checkpoints.ledger bigint NOT NULL
+relay_fold_checkpoints.state_checksum text NOT NULL
+relay_fold_checkpoints.state_json bytea NOT NULL
+relay_fold_checkpoints.state_version integer NOT NULL
+relay_fold_freshness.chain_tip_ledger bigint
+relay_fold_freshness.cursor_name text NOT NULL
+relay_fold_freshness.last_indexed_at timestamp with time zone
+relay_fold_freshness.last_indexed_ledger bigint NOT NULL
+relay_fold_freshness.ledger_lag bigint
+relay_fold_freshness.updated_at timestamp with time zone NOT NULL
+soroswap_activities.activity_type text NOT NULL
+soroswap_activities.address text NOT NULL
+soroswap_activities.amount numeric(40,0)
+soroswap_activities.asset_id text
+soroswap_activities.contract text NOT NULL
+soroswap_activities.event_index integer NOT NULL
+soroswap_activities.id bigint NOT NULL
+soroswap_activities.ledger bigint NOT NULL
+soroswap_activities.metadata jsonb
+soroswap_activities.protocol text NOT NULL
+soroswap_activities.share_amount numeric(40,0)
+soroswap_activities.timestamp timestamp with time zone NOT NULL
+soroswap_activities.tx_hash text NOT NULL
+soroswap_activities.usd_value numeric(40,18)
+soroswap_pair_snapshots.contract text NOT NULL
+soroswap_pair_snapshots.fee_fraction numeric(40,0)
+soroswap_pair_snapshots.ledger bigint NOT NULL
+soroswap_pair_snapshots.metadata jsonb
+soroswap_pair_snapshots.pool_hash text
+soroswap_pair_snapshots.pool_type text NOT NULL
+soroswap_pair_snapshots.protocol text NOT NULL
+soroswap_pair_snapshots.protocol_fee_fraction numeric(40,0)
+soroswap_pair_snapshots.router_contract text
+soroswap_pair_snapshots.time timestamp with time zone NOT NULL
+soroswap_pair_snapshots.tokens jsonb
+soroswap_pair_snapshots.total_shares numeric(40,0)
+soroswap_pair_snapshots.wasm_hash text
+soroswap_position_snapshots.address text NOT NULL
+soroswap_position_snapshots.amount numeric(40,0)
+soroswap_position_snapshots.apr numeric
+soroswap_position_snapshots.asset_id text NOT NULL
+soroswap_position_snapshots.component_kind text NOT NULL
+soroswap_position_snapshots.contract text NOT NULL
+soroswap_position_snapshots.ledger bigint NOT NULL
+soroswap_position_snapshots.metadata jsonb
+soroswap_position_snapshots.protocol text NOT NULL
+soroswap_position_snapshots.share_amount numeric(40,0)
+soroswap_position_snapshots.time timestamp with time zone NOT NULL
+soroswap_position_snapshots.usd_value numeric(40,18)
+soroswap_positions_current.address text
+soroswap_positions_current.amount numeric(40,0)
+soroswap_positions_current.apr numeric
+soroswap_positions_current.asset_id text
+soroswap_positions_current.component_kind text
+soroswap_positions_current.contract text
+soroswap_positions_current.ledger bigint
+soroswap_positions_current.metadata jsonb
+soroswap_positions_current.protocol text
+soroswap_positions_current.share_amount numeric(40,0)
+soroswap_positions_current.time timestamp with time zone
+soroswap_positions_current.usd_value numeric(40,18)
+transaction_decodes.close_time timestamp with time zone NOT NULL
+transaction_decodes.decoded_at timestamp with time zone NOT NULL
+transaction_decodes.ledger bigint NOT NULL
+transaction_decodes.metadata jsonb
+transaction_decodes.protocols jsonb NOT NULL
+transaction_decodes.succeeded boolean NOT NULL
+transaction_decodes.summary text
+transaction_decodes.tx_hash text NOT NULL
