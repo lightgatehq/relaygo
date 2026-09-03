@@ -96,3 +96,30 @@ func TestReportSummarisesExtrasByRelation(t *testing.T) {
 		t.Fatalf("missing relation in report:\n%s", report)
 	}
 }
+
+// A database can match on every column and still be missing a uniqueness rule
+// or an index the application depends on. Columns and enums alone could not see
+// that, which made it a blind spot in both directions.
+func TestCompareSeesIndexesAndConstraints(t *testing.T) {
+	reference := Schema{
+		Columns:     []string{"discovered_contracts.contract_id text"},
+		Indexes:     []string{"discovered_contracts idx_protocol_live :: CREATE INDEX ..."},
+		Constraints: []string{"discovered_contracts pkey :: PRIMARY KEY (contract_id)"},
+	}
+	live := Schema{
+		Columns: []string{"discovered_contracts.contract_id text"},
+	}
+
+	d := Compare(reference, live)
+
+	if !d.HasMissing() {
+		t.Fatal("a database with no indexes or constraints must not read as clean")
+	}
+	if len(d.MissingIndexes) != 1 || len(d.MissingConstraints) != 1 {
+		t.Fatalf("missing indexes=%v constraints=%v", d.MissingIndexes, d.MissingConstraints)
+	}
+	report := d.Report()
+	if !strings.Contains(report, "idx_protocol_live") || !strings.Contains(report, "PRIMARY KEY") {
+		t.Fatalf("report must name what is missing:\n%s", report)
+	}
+}

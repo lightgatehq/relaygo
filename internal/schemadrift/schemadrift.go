@@ -42,6 +42,30 @@ const ColumnQuery = `
 	  AND NOT a.attisdropped
 	ORDER BY 1`
 
+// IndexQuery and ConstraintQuery close what columns and enums alone cannot see.
+// A uniqueness rule, a foreign key or a lost index is schema an application
+// depends on every bit as much as a column, and a database can differ from the
+// reference on all three while every column matches.
+//
+// Index NAMES are compared, not just their definitions, and that is deliberate
+// rather than an oversight: renaming a table does not rename its indexes, so a
+// table that arrived by ALTER TABLE ... RENAME keeps indexes named after what it
+// used to be. Recording the real names is what makes that visible instead of
+// merely surprising to whoever next reads the catalog.
+const IndexQuery = `
+	SELECT tablename || ' ' || indexname || ' :: ' || indexdef
+	FROM pg_indexes
+	WHERE schemaname = 'public'
+	ORDER BY 1`
+
+const ConstraintQuery = `
+	SELECT c.relname || ' ' || con.conname || ' :: ' || pg_get_constraintdef(con.oid)
+	FROM pg_constraint con
+	JOIN pg_class c ON c.oid = con.conrelid
+	JOIN pg_namespace n ON n.oid = c.relnamespace
+	WHERE n.nspname = 'public'
+	ORDER BY 1`
+
 // Querier is the read-only surface needed. Both pgxpool.Pool and pgx.Conn
 // satisfy it; nothing here writes.
 type Querier interface {
@@ -58,8 +82,10 @@ type Rows interface {
 
 // Schema is the comparable shape of a database: its enums and its columns.
 type Schema struct {
-	Enums   []string
-	Columns []string
+	Enums       []string
+	Columns     []string
+	Indexes     []string
+	Constraints []string
 }
 
 // Capture reads the live schema.
@@ -72,7 +98,15 @@ func Capture(ctx context.Context, db Querier) (Schema, error) {
 	if err != nil {
 		return Schema{}, fmt.Errorf("read columns: %w", err)
 	}
-	return Schema{Enums: enums, Columns: columns}, nil
+	indexes, err := queryLines(ctx, db, IndexQuery)
+	if err != nil {
+		return Schema{}, fmt.Errorf("read indexes: %w", err)
+	}
+	constraints, err := queryLines(ctx, db, ConstraintQuery)
+	if err != nil {
+		return Schema{}, fmt.Errorf("read constraints: %w", err)
+	}
+	return Schema{Enums: enums, Columns: columns, Indexes: indexes, Constraints: constraints}, nil
 }
 
 func queryLines(ctx context.Context, db Querier, query string) ([]string, error) {
@@ -100,8 +134,10 @@ func ParseSnapshot(path string) (Schema, error) {
 		return Schema{}, fmt.Errorf("read snapshot: %w", err)
 	}
 	return Schema{
-		Enums:   Section(string(data), "enums"),
-		Columns: Section(string(data), "columns"),
+		Enums:       Section(string(data), "enums"),
+		Columns:     Section(string(data), "columns"),
+		Indexes:     Section(string(data), "indexes"),
+		Constraints: Section(string(data), "constraints"),
 	}, nil
 }
 
@@ -131,21 +167,31 @@ func Section(snapshot, name string) []string {
 // tables, an operator's analysis view — so it is reported without being treated
 // as a fault unless the caller asks for that.
 type Drift struct {
-	MissingEnums   []string
-	ExtraEnums     []string
-	MissingColumns []string
-	ExtraColumns   []string
+	MissingEnums       []string
+	ExtraEnums         []string
+	MissingColumns     []string
+	ExtraColumns       []string
+	MissingIndexes     []string
+	ExtraIndexes       []string
+	MissingConstraints []string
+	ExtraConstraints   []string
 }
 
 // Compare diffs a live schema against the reference.
 func Compare(reference, live Schema) Drift {
 	missingEnums, extraEnums := diff(reference.Enums, live.Enums)
 	missingColumns, extraColumns := diff(reference.Columns, live.Columns)
+	missingIndexes, extraIndexes := diff(reference.Indexes, live.Indexes)
+	missingConstraints, extraConstraints := diff(reference.Constraints, live.Constraints)
 	return Drift{
-		MissingEnums:   missingEnums,
-		ExtraEnums:     extraEnums,
-		MissingColumns: missingColumns,
-		ExtraColumns:   extraColumns,
+		MissingEnums:       missingEnums,
+		ExtraEnums:         extraEnums,
+		MissingColumns:     missingColumns,
+		ExtraColumns:       extraColumns,
+		MissingIndexes:     missingIndexes,
+		ExtraIndexes:       extraIndexes,
+		MissingConstraints: missingConstraints,
+		ExtraConstraints:   extraConstraints,
 	}
 }
 
@@ -175,12 +221,14 @@ func diff(reference, live []string) (missing, extra []string) {
 
 // HasMissing reports whether the database lacks anything the migrations build.
 func (d Drift) HasMissing() bool {
-	return len(d.MissingEnums) > 0 || len(d.MissingColumns) > 0
+	return len(d.MissingEnums) > 0 || len(d.MissingColumns) > 0 ||
+		len(d.MissingIndexes) > 0 || len(d.MissingConstraints) > 0
 }
 
 // HasExtra reports whether the database carries anything the migrations do not.
 func (d Drift) HasExtra() bool {
-	return len(d.ExtraEnums) > 0 || len(d.ExtraColumns) > 0
+	return len(d.ExtraEnums) > 0 || len(d.ExtraColumns) > 0 ||
+		len(d.ExtraIndexes) > 0 || len(d.ExtraConstraints) > 0
 }
 
 // Report renders the drift for a human. Missing items are listed in full,
@@ -201,6 +249,12 @@ func (d Drift) Report() string {
 		for _, c := range d.MissingColumns {
 			fmt.Fprintf(&b, "  column %s\n", c)
 		}
+		for _, i := range d.MissingIndexes {
+			fmt.Fprintf(&b, "  index  %s\n", i)
+		}
+		for _, c := range d.MissingConstraints {
+			fmt.Fprintf(&b, "  constraint %s\n", c)
+		}
 		b.WriteString("\n")
 	}
 	if d.HasExtra() {
@@ -211,6 +265,12 @@ func (d Drift) Report() string {
 		}
 		for _, rel := range relations(d.ExtraColumns) {
 			fmt.Fprintf(&b, "  table  %s\n", rel)
+		}
+		for _, i := range d.ExtraIndexes {
+			fmt.Fprintf(&b, "  index  %s\n", i)
+		}
+		for _, c := range d.ExtraConstraints {
+			fmt.Fprintf(&b, "  constraint %s\n", c)
 		}
 	}
 	return b.String()
