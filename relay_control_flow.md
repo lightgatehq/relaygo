@@ -237,9 +237,8 @@ Routing is determined by `resolveAdapter(evt)`:
    - For each `reg := range registry.All()`:
      - if `evt.ContractID` exists in the registration's static seed ids, route to that registration.
      - for Blend, the registration also refreshes discovered ids from `discovered_contracts` (renamed from `discovered_contracts` in migration 008); those discovered ids are treated as authoritative matches too.
-3. **Blend heuristic fallback** (only when `reg.ProtocolID == "blend"`):
-   - Compute: `topic := strings.ToLower(evt.Topic + " " + evt.ContractID)`
-   - If `topic` contains any of `blend`, `backstop`, or `pool`, route to the Blend registration.
+There is no third rule. Registry identity is the only thing that routes an
+event; an unrecognised contract is quarantined, never attributed.
 
 If no registration matches, the router **quarantines** the event with:
 
@@ -250,11 +249,16 @@ Important: router quarantine is treated as *data-quality output*, not a hard err
 
 ### 5.4 Review notes / pitfalls
 
-- **Heuristic routing is intentionally broad.**
-  - It can pull unrelated events into Blend if they contain matching substrings.
-  - Conversely, if `Topic` formatting changes and no explicit contract IDs are configured, Blend may miss events.
+- **Never keyword-match the topic envelope.**
+  - `Topic` is the whole event serialized as JSON and embeds base64 `topics_xdr`
+    and `data_xdr`. A substring search over it finds keywords inside base64 by
+    chance — this is what routed two unrelated events into `blend_activities`
+    (relay.lightgate.xyz#140). Read the decoded `topics` symbols instead.
+- **A heuristic must never produce a serving row.**
+  - `plausibleBlendCandidate` matches decoded event symbols against Blend's
+    on-chain vocabulary and can only send an event to quarantine.
 - **Blend routing is authoritative through seeds + discovered ids.**
-  - `ContractTypes`, `V2WasmHashes`, and `FactoryContract` are still stored in registration, but the production path is now static seed ids plus `discovered_contracts`, with heuristics kept only as a compatibility fallback.
+  - `ContractTypes`, `V2WasmHashes`, and `FactoryContract` are still stored in registration, but the production path is static seed ids plus `discovered_contracts`. A live-but-unregistered pool is quarantined as `unregistered_blend_candidate` and ratified through discovery, not guessed at.
 
 ---
 
