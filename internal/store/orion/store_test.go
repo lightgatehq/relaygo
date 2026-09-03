@@ -847,16 +847,39 @@ func TestAdapterHealthForWriteHealthyWithNormalizedOutput(t *testing.T) {
 	}
 }
 
-func TestReserveAssetDecimalsRejectsBlendZeroSentinel(t *testing.T) {
+func TestReserveAssetDecimalsRejectsZeroSentinel(t *testing.T) {
 	t.Parallel()
 
-	if _, ok := reserveAssetDecimals("blend", "0"); ok {
-		t.Fatal("expected zero decimals to be treated as unavailable for blend")
+	if _, ok := reserveAssetDecimals("0"); ok {
+		t.Fatal("expected zero decimals to be treated as unavailable")
 	}
 
-	decimals, ok := reserveAssetDecimals("blend", "7")
+	decimals, ok := reserveAssetDecimals("7")
 	if !ok || decimals != 7 {
 		t.Fatalf("expected decimals=7, ok=true, got %d %t", decimals, ok)
+	}
+}
+
+// A reserve that carries no decimals is unknown, whatever protocol produced
+// it. This used to be protocol-dependent: anything that was not blend got a
+// hardcoded 7 reported as known, so a token with any other scale was silently
+// registered at the wrong one and every USD figure derived from it was off by
+// a power of ten. Decimals are never inferred — an asset the fold cannot
+// establish them for stays out of the registry.
+func TestReserveAssetDecimalsNeverDefaults(t *testing.T) {
+	t.Parallel()
+
+	for _, raw := range []string{"", "   ", "0", "abc", "7.5", "-1", "40000"} {
+		if got, ok := reserveAssetDecimals(raw); ok {
+			t.Fatalf("reserveAssetDecimals(%q) = %d, true; want unknown", raw, got)
+		}
+	}
+
+	for raw, want := range map[string]int16{"7": 7, "6": 6, "18": 18} {
+		got, ok := reserveAssetDecimals(raw)
+		if !ok || got != want {
+			t.Fatalf("reserveAssetDecimals(%q) = %d, %t; want %d, true", raw, got, ok, want)
+		}
 	}
 }
 

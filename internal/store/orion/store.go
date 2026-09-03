@@ -853,8 +853,8 @@ func upsertAssets(ctx context.Context, tx pgx.Tx, protocol string, reserves []bi
 		for k, v := range r.Metadata {
 			reserveMetadata[k] = v
 		}
-		decimals, decimalsKnown := reserveAssetDecimals(protocol, r.Metadata["asset_decimals"])
-		if protocol == "blend" && !decimalsKnown {
+		decimals, decimalsKnown := reserveAssetDecimals(r.Metadata["asset_decimals"])
+		if !decimalsKnown {
 			reserveMetadata["asset_decimals"] = nil
 			reserveMetadata["asset_decimals_unavailable"] = true
 		}
@@ -1782,10 +1782,16 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-func reserveAssetDecimals(protocol, raw string) (int16, bool) {
-	if protocol != "blend" {
-		return 7, true
-	}
+// reserveAssetDecimals reads a reserve's token decimals from the value the
+// adapter carried off-chain, and reports whether it is known.
+//
+// It never supplies a number of its own. Decimals decide the scale of every
+// USD figure derived from a raw amount, so a fabricated default is not a
+// harmless placeholder: it is a wrong answer that looks like a right one, and
+// no downstream reader can tell the difference. An asset whose decimals the
+// fold could not establish is left out of the registry instead — the same
+// honest-null discipline the rest of this file applies to prices and factors.
+func reserveAssetDecimals(raw string) (int16, bool) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed == "0" {
 		return 0, false
