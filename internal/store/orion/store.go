@@ -38,12 +38,20 @@ type Store struct {
 	// derived from the adapter-declared ConfigSchema. Empty when no config-stateful
 	// adapter is wired, in which case config persistence is a no-op.
 	configTables map[string]string
+	// decimals resolves a token's decimals from the token contract when the
+	// fold could not carry them. Nil is a valid wiring: the registry then
+	// refuses unknown decimals rather than resolving them, which is the
+	// behaviour without a network client.
+	decimals TokenDecimalsResolver
 }
 
 // WriterConfig is the composition-root input to NewWriter.
 type WriterConfig struct {
 	Pool *pgxpool.Pool
 	Mode WriteMode
+	// Decimals resolves token decimals for assets whose reserve did not carry
+	// them. Optional: when nil, such assets stay out of the registry.
+	Decimals TokenDecimalsResolver
 	// ConfigSchemas are the adapter-declared config table schemas. The writer keeps
 	// only the kind->table routing from them; it never decodes a payload.
 	ConfigSchemas []bindings.ConfigTableSchema
@@ -127,7 +135,12 @@ func NewWriter(cfg WriterConfig) (*Store, error) {
 	if mode == "" {
 		mode = WriteConstructive
 	}
-	return &Store{pool: cfg.Pool, writeMode: mode, configTables: configKindTables(cfg.ConfigSchemas)}, nil
+	return &Store{
+		pool:         cfg.Pool,
+		writeMode:    mode,
+		configTables: configKindTables(cfg.ConfigSchemas),
+		decimals:     cfg.Decimals,
+	}, nil
 }
 
 // UpsertProtocolRegistration mirrors an adapter's registration metadata
@@ -389,7 +402,7 @@ func (s *Store) persistLedgerLightInTx(ctx context.Context, tx pgx.Tx, cursorNam
 		if err := upsertContracts(ctx, tx, ledgerSeq, write.Output.Contracts); err != nil {
 			return err
 		}
-		if err := upsertAssets(ctx, tx, write.Protocol, write.Output.Reserves); err != nil {
+		if err := upsertAssets(ctx, tx, write.Protocol, write.Output.Reserves, s.decimals); err != nil {
 			return err
 		}
 		// blend_positions_current is low-cardinality per ledger under dirty-mode
@@ -442,7 +455,7 @@ func (s *Store) persistLedgerInTx(ctx context.Context, tx pgx.Tx, cursorName str
 		}
 		// The asset registry is still a plain current-state table (it is not a
 		// valued snapshot entity); keep upserting it from the same []Reserve.
-		if err := upsertAssets(ctx, tx, write.Protocol, write.Output.Reserves); err != nil {
+		if err := upsertAssets(ctx, tx, write.Protocol, write.Output.Reserves, s.decimals); err != nil {
 			return err
 		}
 		// The per-ledger blend_reserve_snapshots row is now the SOLE gold write for
@@ -847,20 +860,32 @@ func upsertContracts(ctx context.Context, tx pgx.Tx, ledgerSeq int64, contracts 
 // per-ledger []Reserve. The registry is a plain current-state table, not a valued
 // snapshot entity, so it keeps its in-place upsert; the reserve economic state
 // itself is written only to blend_reserve_snapshots (current served by the view).
-func upsertAssets(ctx context.Context, tx pgx.Tx, protocol string, reserves []bindings.Reserve) error {
+func upsertAssets(ctx context.Context, tx pgx.Tx, protocol string, reserves []bindings.Reserve, resolver TokenDecimalsResolver) error {
 	for _, r := range reserves {
 		reserveMetadata := map[string]any{}
 		for k, v := range r.Metadata {
 			reserveMetadata[k] = v
 		}
 		decimals, decimalsKnown := reserveAssetDecimals(r.Metadata["asset_decimals"])
+		decimalsSource := "reserve_config"
+		if !decimalsKnown && resolver != nil {
+			// The fold could not carry this asset's decimals, so ask the token
+			// contract itself. This is what turns the refusal below into
+			// coverage: an asset the adapter knows nothing about can still be
+			// registered at its real scale. A resolver that cannot answer
+			// falls through to the refusal — never to a default.
+			if resolved, err := resolver.ResolveDecimals(ctx, r.AssetID); err == nil {
+				decimals, decimalsKnown = resolved, true
+				decimalsSource = "token_contract"
+				reserveMetadata["asset_decimals"] = strconv.FormatInt(int64(resolved), 10)
+			}
+		}
 		if !decimalsKnown {
 			reserveMetadata["asset_decimals"] = nil
 			reserveMetadata["asset_decimals_unavailable"] = true
-		}
-		if !decimalsKnown {
 			continue
 		}
+		reserveMetadata["asset_decimals_source"] = decimalsSource
 		// These sanitize the shared reserve metadata the asset registry records —
 		// zeroed factors / a missing oracle contract become explicit "unavailable"
 		// flags in assets.metadata. Their numeric results fed the retired plain

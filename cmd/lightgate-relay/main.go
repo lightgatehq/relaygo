@@ -168,7 +168,16 @@ func buildAndRunService(ctx context.Context, cfg *config.RelayConfig, bronze, go
 	if cfg.Mode == "replay" {
 		writeMode = orion.WriteReprojectWithSweep
 	}
-	store, err := orion.NewWriter(orion.WriterConfig{Pool: gold.Pool(), Mode: writeMode, ConfigSchemas: registry.ConfigSchemas()})
+	// Token decimals the fold could not carry are resolved from the token
+	// contract itself, once per asset and memoized for the process lifetime.
+	// Opt-in on LIGHTGATE_RPC_URL: without an endpoint there is nothing to ask,
+	// and an asset whose decimals cannot be established stays out of the
+	// registry rather than being registered at a guessed scale.
+	var decimalsResolver orion.TokenDecimalsResolver
+	if rpcURL := os.Getenv("LIGHTGATE_RPC_URL"); rpcURL != "" {
+		decimalsResolver = orion.Memoize(&orion.SorobanDecimalsResolver{Endpoint: rpcURL})
+	}
+	store, err := orion.NewWriter(orion.WriterConfig{Pool: gold.Pool(), Mode: writeMode, ConfigSchemas: registry.ConfigSchemas(), Decimals: decimalsResolver})
 	if err != nil {
 		return fmt.Errorf("create gold writer: %w", err)
 	}
