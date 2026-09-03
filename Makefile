@@ -21,9 +21,17 @@ lint:
 # otherwise. The I4 harness (TestI4_*) stands up N+1 timescaledb containers and
 # replays a fixed bronze range; it runs only when RELAY_I4_DOCKER is set (+ docker
 # + a bronze fixture) and skips cleanly otherwise, so pure unit runs stay DB-free.
-# No new CI.
+#
+# "Skips cleanly" was doing a lot of work in that sentence. A package whose every
+# test skipped prints the same "ok" as one that passed, so a DB-free run silently
+# omitted the whole gold write path while looking complete. CI now supplies a
+# TimescaleDB service, and this target pipes through cmd/testsummary so a local
+# run without a database says how many tests it did not run.
+#
+# -p 1 is required whenever a database is present: the DB-backed packages share
+# one database and deadlock on the pg_type index if migrated concurrently.
 test:
-	$(GO) test ./...
+	set -o pipefail; $(GO) test -p 1 -json ./... | $(GO) run ./cmd/testsummary
 
 # I4 only (D-08): reference-run-twice byte-identical then N-way union equality
 # against the frozen oracle. Gated on docker + a bronze fixture; set
