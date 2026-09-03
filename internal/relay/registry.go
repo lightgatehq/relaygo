@@ -111,27 +111,47 @@ type AdapterRegistration struct {
 	// behind this closure so the Service's per-ledger hook imports no adapter
 	// package.
 	DiscoverContracts func(meta xdr.LedgerCloseMeta) ([]DiscoveredContract, error)
-	// DiscoveryAutoRatify auto-ratifies discoveries whose pricing floor holds
+	// DiscoveryAutoRatify auto-ratifies discoveries whose admission floor holds
 	// (testnet). When false, discoveries are recorded live=false and wait for a
 	// human sign-off.
 	DiscoveryAutoRatify bool
 	// PendingRatification is the auto-ratify work-list: discovered contracts
-	// (live=false, no ratification stamp) whose pricing floor is re-evaluated
+	// (live=false, no ratification stamp) whose admission floor is re-evaluated
 	// after every ledger fold. Populated at discovery time and re-seeded from
 	// gold on cold start. Single-goroutine per Service.Run, like priorState.
 	PendingRatification map[string]struct{}
-	// PricingFloorSatisfied reports whether a discovered contract's pricing
-	// dependency is satisfiable from the folded state: its folded config names an
-	// oracle AND that oracle is adapter-owned/curated, so its prices will fold.
-	// Auto-ratification never flips a contract live before this holds — a pool
-	// that goes live with an unpriced oracle serves null valuations (the
-	// CCTYPOKC… incident). Protocol-specific, so it is a closure built in the
-	// composition root like DiscoverContracts. nil when discovery is unwired.
-	PricingFloorSatisfied func(state *bindings.LedgerState, contractID string) bool
+	// AdmissionFloorSatisfied reports whether a discovered contract has met its
+	// protocol's minimum bar for being served. Auto-ratification never flips a
+	// contract live before this holds. Protocol-specific, so it is a closure
+	// built in the composition root like DiscoverContracts. nil when discovery
+	// is unwired.
+	//
+	// The bar is NOT "this contract's positions will carry a USD value", and
+	// this predicate must not be read as a pricing guarantee — it was called
+	// PricingFloorSatisfied until that name led a reader to conclude the AMM
+	// protocols gated on priceability. They do not, and cannot: the AMM
+	// adapters compute no USD value at all (they stamp price_unavailable and
+	// leave it to a downstream valuation), so there is no price for a
+	// pool-level admission gate to check. Even where valuation does run,
+	// priceability is a per-asset, time-varying property of a pool's reserves,
+	// not a stable property of the pool that a one-time ratification could
+	// settle.
+	//
+	// What each protocol actually checks:
+	//   - Blend: the pool's folded config names an oracle AND that oracle is
+	//     adapter-owned/curated. This one IS a pricing precondition — an
+	//     uncurated oracle means prices never fold and the pool serves null
+	//     valuations (the CCTYPOKC… incident) — though satisfying it still
+	//     guarantees only that prices CAN fold, not that any given reserve
+	//     has one.
+	//   - Aquarius: the pool's layout is one we actually understand, i.e. its
+	//     instance folded AND its wasm hash is a curated lineage. This is a
+	//     decode-comprehension bar, not a pricing bar.
+	AdmissionFloorSatisfied func(state *bindings.LedgerState, contractID string) bool
 	// RegisterOwned feeds discovered/ratified contract IDs into the adapter's
 	// owned set so the projector's OwnsContract filter folds their contract_data.
 	// Ownership is deliberately granted at DISCOVERY (pre-fold), not ratification:
-	// the pool's bootstrap Sets must fold for the pricing floor to ever be
+	// the pool's bootstrap Sets must fold for the admission floor to ever be
 	// evaluable. Owned-but-pending contracts are folded, never served — the
 	// resolver and event routing only see ratified (live=true) contracts.
 	RegisterOwned func(ids ...string)
@@ -285,14 +305,15 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 			RegisterOwned:           adapter.RegisterContracts,
 			RegisterOwnedAssets:     adapter.RegisterAssetContracts,
 		}
-		// The Blend pricing floor: the pool's folded config must name an oracle
+		// The Blend admission floor, and the one floor that is also a genuine
+		// pricing precondition: the pool's folded config must name an oracle
 		// and that oracle must be adapter-owned (statically curated via
 		// oracle_contracts / deployments.toml pins) so its prices actually fold.
 		// A third-party pool's oracle is NOT curated by default — such a pool
 		// stays discovered-but-pending until an operator curates its oracle
 		// (config change + restart), at which point the next folded ledger
 		// re-evaluates and flips it live.
-		reg.PricingFloorSatisfied = func(state *bindings.LedgerState, contractID string) bool {
+		reg.AdmissionFloorSatisfied = func(state *bindings.LedgerState, contractID string) bool {
 			if state == nil {
 				return false
 			}
@@ -423,18 +444,39 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 			RegisterOwned:       adapter.RegisterContracts,
 			RegisterOwnedAssets: adapter.RegisterAssetContracts,
 		}
-		// The Aquarius pricing floor: the pool's instance storage has folded
-		// (its type, tokens, and reserves decoded). There is no external
-		// oracle dependency — valuation, where present, reads the pools' own
-		// reserve state — so a folded instance is the whole floor.
-		reg.PricingFloorSatisfied = func(state *bindings.LedgerState, contractID string) bool {
+		// The Aquarius admission floor: the pool's instance storage has folded
+		// AND its wasm hash is one of the curated lineages, so the layout the
+		// fold just decoded is a layout we have actually verified.
+		//
+		// A decoded pool_type alone is not enough, which is why the hash is
+		// checked separately. lidapters falls back to inferring pool_type
+		// "volatile" for any two-token pool carrying nonzero reserves, so a
+		// pool whose instance write does not expose an executable, or any pool
+		// at all on a run with allow_unknown_wasm set, would decode a non-empty
+		// type without anyone having confirmed what its storage layout means.
+		// Admitting on that is a guess about an unaudited contract's internals;
+		// this refuses it, and the pool stays discovered, recorded, and unserved
+		// until its lineage is curated.
+		poolWasmLineages := make(map[string]struct{}, len(cfg.Aquarius.PoolWasmHashes))
+		for hash, poolType := range cfg.Aquarius.PoolWasmHashes {
+			h := strings.ToLower(strings.TrimSpace(hash))
+			if h != "" && strings.TrimSpace(poolType) != "" {
+				poolWasmLineages[h] = struct{}{}
+			}
+		}
+		reg.AdmissionFloorSatisfied = func(state *bindings.LedgerState, contractID string) bool {
 			if state == nil {
 				return false
 			}
 			for _, p := range state.AMMPools {
-				if p.ContractID == contractID {
-					return p.PoolType != ""
+				if p.ContractID != contractID {
+					continue
 				}
+				if p.PoolType == "" {
+					return false
+				}
+				_, curated := poolWasmLineages[strings.ToLower(strings.TrimSpace(p.WasmHash))]
+				return curated
 			}
 			return false
 		}
@@ -554,10 +596,18 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 				}
 			}
 		}
-		// The Soroswap pricing floor: the pair's instance storage has folded
-		// (type, tokens, reserves decoded). No external oracle dependency —
-		// a folded instance is the whole floor, same as Aquarius.
-		reg.PricingFloorSatisfied = func(state *bindings.LedgerState, contractID string) bool {
+		// The Soroswap admission floor: the pair's instance storage has folded
+		// (type, tokens, reserves decoded).
+		//
+		// This is the shape Aquarius had before its floor was tightened to also
+		// require a curated wasm lineage, and it carries the same weakness: a
+		// decoded pool_type can come from lidapters' inferred fallback rather
+		// than from a verified layout. Left as-is deliberately rather than
+		// changed alongside Aquarius — Soroswap pins its lineages as a plain
+		// list rather than a hash->type map, so the equivalent check is a
+		// separate decision about that config shape, not a mechanical copy.
+		// Soroswap discovery does not auto-ratify on mainnet today.
+		reg.AdmissionFloorSatisfied = func(state *bindings.LedgerState, contractID string) bool {
 			if state == nil {
 				return false
 			}

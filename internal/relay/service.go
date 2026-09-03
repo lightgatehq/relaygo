@@ -710,7 +710,7 @@ func (s *Service) activePositionsFetcher() GoldActivePositionsFetcher {
 
 // seedDiscoveredContracts re-registers the already-ratified (live=true)
 // discovered contracts as adapter-owned on startup, and — under auto-ratify —
-// re-seeds the pending work-list so the pricing floor keeps being re-evaluated
+// re-seeds the pending work-list so the admission floor keeps being re-evaluated
 // across restarts. The gold discovered_contracts registry survives restarts but
 // the adapter's in-memory owned set does not, so without this a restart would
 // silently drop every runtime-discovered pool out of the projector's
@@ -772,7 +772,7 @@ func (s *Service) seedDiscoveredContracts(ctx context.Context) error {
 //
 // Discovery NEVER flips a contract live. Under auto-ratify the contract is
 // registered adapter-owned (so its config folds) and queued on the pending
-// work-list; ratifyEligibleDiscoveries flips it live only once its pricing floor
+// work-list; ratifyEligibleDiscoveries flips it live only once its admission floor
 // holds. Without auto-ratify the discovery is recorded for a human to ratify;
 // the contract resolver only serves live=true rows to routing, and a late
 // ratification needs a replay from first_seen_ledger to recapture the pool's
@@ -866,7 +866,7 @@ func (s *Service) applyDiscoveries(ctx context.Context, ledgerSeq int64, foundBy
 		// Ownership is granted at DISCOVERY, not at ratification, and whether or
 		// not this run auto-ratifies. A pool's bootstrap Sets land in its deploy
 		// ledger; if the projector's ownership filter drops them, nothing about
-		// the pool ever folds, its pricing floor can never be evaluated, and a
+		// the pool ever folds, its admission floor can never be evaluated, and a
 		// later ratification would need a replay from first_seen_ledger to
 		// recover the history. Owned is not served: routing still only sees
 		// ratified (live=true) contracts.
@@ -880,7 +880,7 @@ func (s *Service) applyDiscoveries(ctx context.Context, ledgerSeq int64, foundBy
 			for _, id := range ids {
 				reg.PendingRatification[id] = struct{}{}
 			}
-			s.Logger.Info("discovered contracts pending ratification (pricing floor)",
+			s.Logger.Info("discovered contracts pending ratification (admission floor)",
 				"protocol", reg.ProtocolID, "ledger", ledgerSeq, "contracts", ids)
 		} else {
 			s.Logger.Info("discovered contracts recorded; awaiting ratification",
@@ -899,7 +899,7 @@ func (s *Service) applyDiscoveries(ctx context.Context, ledgerSeq int64, foundBy
 // ledger so a discovery flips live the moment its missing piece arrives (a late
 // config Set, or an operator-curated oracle after a restart).
 //
-// live=true therefore IMPLIES the pricing floor held at ratification time.
+// live=true therefore IMPLIES the admission floor held at ratification time.
 // Contracts the store refuses to flip (operator-demoted rows keeping their
 // audit stamp) are dropped from the work-list: only a human puts those back.
 func (s *Service) ratifyEligibleDiscoveries(ctx context.Context, ledgerSeq int64) error {
@@ -907,12 +907,12 @@ func (s *Service) ratifyEligibleDiscoveries(ctx context.Context, ledgerSeq int64
 		return nil
 	}
 	for _, reg := range s.Registry.All() {
-		if !reg.DiscoveryAutoRatify || reg.PricingFloorSatisfied == nil || len(reg.PendingRatification) == 0 {
+		if !reg.DiscoveryAutoRatify || reg.AdmissionFloorSatisfied == nil || len(reg.PendingRatification) == 0 {
 			continue
 		}
 		eligible := make([]string, 0)
 		for id := range reg.PendingRatification {
-			if reg.PricingFloorSatisfied(reg.priorState, id) {
+			if reg.AdmissionFloorSatisfied(reg.priorState, id) {
 				eligible = append(eligible, id)
 			}
 		}
@@ -937,7 +937,7 @@ func (s *Service) ratifyEligibleDiscoveries(ctx context.Context, ledgerSeq int64
 		for _, id := range eligible {
 			delete(reg.PendingRatification, id)
 		}
-		s.Logger.Info("auto-ratified discovered contracts (pricing floor satisfied)",
+		s.Logger.Info("auto-ratified discovered contracts (admission floor satisfied)",
 			"protocol", reg.ProtocolID, "ledger", ledgerSeq, "ratified", flipped,
 			"operator_demoted_skipped", len(eligible)-len(flipped))
 	}
@@ -1215,7 +1215,7 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 		}
 	}
 
-	// Auto-ratification runs post-fold: the pricing floor is a property of the
+	// Auto-ratification runs post-fold: the admission floor is a property of the
 	// freshly-folded state (does the pool's config name a curated oracle?), so it
 	// can only be evaluated once this ledger's contract_data has been decoded.
 	// Routing for a just-ratified pool starts at the next ledger — routing above

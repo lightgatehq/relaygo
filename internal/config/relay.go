@@ -383,14 +383,21 @@ type RelayDiscoveryConfig struct {
 	// enumerate new pools (Blend: the PoolFactory). Empty disables discovery.
 	FactoryContracts []ContractRef `yaml:"factory_contracts"`
 	// AutoRatify ratifies discoveries without a human — but ONLY once a
-	// discovery's pricing floor holds: its folded config must name an oracle and
-	// that oracle must be adapter-owned/curated, so its prices will fold. A
-	// discovery failing the floor (a third-party pool with an uncurated oracle)
-	// stays discovered (live=false, no ratification stamp) and is re-evaluated
-	// after every ledger fold; curating the missing oracle flips it live on the
-	// next evaluation. live=true always implies the floor held. Mainnet keeps
-	// the default false so a human ratifies (UPDATE discovered_contracts SET
-	// live=true, ratified_by=..., ratified_at=now()).
+	// discovery's ADMISSION floor holds, which is protocol-specific and is not
+	// a promise that the contract's positions will be priced. For Blend the
+	// floor is a pricing precondition (the folded config must name an oracle
+	// and that oracle must be adapter-owned, so its prices can fold); for
+	// Aquarius it is a decode-comprehension bar (the instance folded and its
+	// wasm hash is a curated lineage). See AdapterRegistration's
+	// AdmissionFloorSatisfied for what each protocol checks and why the AMM
+	// protocols cannot gate on priceability at all.
+	//
+	// A discovery failing its floor stays discovered (live=false, no
+	// ratification stamp) and is re-evaluated after every ledger fold; supplying
+	// the missing piece — curating the oracle, curating the wasm lineage —
+	// flips it live on the next evaluation. live=true always implies the floor
+	// held. Mainnet keeps the default false so a human ratifies (UPDATE
+	// discovered_contracts SET live=true, ratified_by=..., ratified_at=now()).
 	AutoRatify bool `yaml:"auto_ratify"`
 }
 
