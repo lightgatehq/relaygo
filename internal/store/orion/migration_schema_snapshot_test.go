@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/orion/lightgate-relay/internal/schemadrift"
 )
 
 // snapshotPath is the committed reference this package's schema is compared
@@ -50,7 +51,7 @@ func TestMigrationSchemaSnapshot(t *testing.T) {
 	dsn := os.Getenv("RELAY_TEST_DATABASE_URL")
 	if dsn == "" {
 		// No database: still hold the manifest to the snapshot.
-		want := sectionOf(readSnapshot(t), "migrations")
+		want := strings.Join(schemadrift.Section(readSnapshot(t), "migrations"), "\n") + "\n"
 		if manifest != want {
 			t.Fatalf("migration manifest does not match %s.\n%s\nRegenerate the snapshot (see its header) if this change is intended.",
 				snapshotPath, diffLines(want, manifest))
@@ -86,26 +87,13 @@ func TestMigrationSchemaSnapshot(t *testing.T) {
 	}
 }
 
-const enumQuery = `
-	SELECT t.typname || ' = ' || string_agg(e.enumlabel, ',' ORDER BY e.enumlabel)
-	FROM pg_type t
-	JOIN pg_enum e ON e.enumtypid = t.oid
-	JOIN pg_namespace n ON n.oid = t.typnamespace
-	WHERE n.nspname = 'public'
-	GROUP BY t.typname
-	ORDER BY 1`
+// The queries live in internal/schemadrift so this snapshot and the live
+// drift check (cmd/schema-drift) compare the same schema facts. Generating the
+// reference with one definition and checking deployments against another is
+// exactly the kind of gap this pair of checks exists to close.
+const enumQuery = schemadrift.EnumQuery
 
-const columnQuery = `
-	SELECT c.relname || '.' || a.attname || ' ' || format_type(a.atttypid, a.atttypmod)
-	     || CASE WHEN a.attnotnull THEN ' NOT NULL' ELSE '' END
-	FROM pg_class c
-	JOIN pg_namespace n ON n.oid = c.relnamespace
-	JOIN pg_attribute a ON a.attrelid = c.oid
-	WHERE n.nspname = 'public'
-	  AND c.relkind IN ('r','v','m','p')
-	  AND a.attnum > 0
-	  AND NOT a.attisdropped
-	ORDER BY 1`
+const columnQuery = schemadrift.ColumnQuery
 
 // migrationManifest lists every migration with a digest of its contents, so an
 // edit to an already-numbered file is as visible as a new file.
@@ -211,23 +199,6 @@ func readSnapshot(t *testing.T) string {
 		t.Fatalf("read %s: %v (regenerate it; see the test's header comment)", snapshotPath, err)
 	}
 	return string(data)
-}
-
-// sectionOf returns the lines under "## name", up to the next "## " heading.
-func sectionOf(snapshot, name string) string {
-	var out strings.Builder
-	inSection := false
-	for _, line := range strings.Split(snapshot, "\n") {
-		if strings.HasPrefix(line, "## ") {
-			inSection = line == "## "+name
-			continue
-		}
-		if inSection && line != "" {
-			out.WriteString(line)
-			out.WriteString("\n")
-		}
-	}
-	return out.String()
 }
 
 // diffLines reports the lines that differ, rather than dumping both files.
