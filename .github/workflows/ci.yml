@@ -16,6 +16,27 @@ jobs:
   test:
     name: build & test
     runs-on: ubuntu-latest
+    # The gold write path is DB-backed: the store, the discovery gate and the
+    # recovery tool all need a real Postgres with TimescaleDB, because the
+    # migrations create hypertables. Without one those tests call t.Skip, and a
+    # package whose every test skipped prints the same "ok" as a package that
+    # passed -- so CI reported green over roughly a fifth of the suite never
+    # having run. The service is here so they run.
+    services:
+      timescaledb:
+        image: timescale/timescaledb:2.17.2-pg17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      RELAY_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -23,10 +44,20 @@ jobs:
           go-version-file: go.mod
           cache: true
       - run: go build ./...
-      # Plain run: the gold-schema guard (RELAY_TEST_DATABASE_URL) and the I4
-      # docker harness (RELAY_I4_DOCKER) skip cleanly when their env is unset,
-      # so this stays DB-free and CI-safe.
-      - run: go test -race -coverprofile=coverage.out -covermode=atomic ./...
+      # -p 1 is required, not a preference: the DB-backed packages share one
+      # database, and at default package parallelism they deadlock and collide
+      # on the pg_type index while migrating concurrently.
+      - name: go test
+        run: |
+          set -o pipefail
+          go test -race -p 1 -coverprofile=coverage.out -covermode=atomic -json ./... \
+            | tee test-output.json \
+            | go run ./cmd/testsummary
+      # A service that fails to start would put the suite straight back to
+      # skipping silently and passing. This makes that loud.
+      - name: assert the DB-backed tests actually ran
+        if: always()
+        run: go run ./cmd/testsummary -assert-ran ./test-output.json
       - uses: actions/upload-artifact@v4
         with:
           name: coverage
