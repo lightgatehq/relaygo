@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -71,7 +72,9 @@ func TestMigrationSchemaSnapshot(t *testing.T) {
 	got := snapshotHeader +
 		"\n## migrations\n" + manifest +
 		"\n## enums\n" + queryLines(t, schemaDB, enumQuery) +
-		"\n## columns\n" + queryLines(t, schemaDB, columnQuery)
+		"\n## columns\n" + queryLines(t, schemaDB, columnQuery) +
+		"\n## indexes\n" + queryLines(t, schemaDB, schemadrift.IndexQuery) +
+		"\n## constraints\n" + queryLines(t, schemaDB, schemadrift.ConstraintQuery)
 
 	if os.Getenv("UPDATE_SCHEMA_SNAPSHOT") == "1" {
 		if err := os.WriteFile(snapshotPath, []byte(got), 0o644); err != nil {
@@ -226,4 +229,109 @@ func diffLines(want, got string) string {
 		return "  (ordering differs)"
 	}
 	return b.String()
+}
+
+// TestEveryCreatedRelationIsAccountedFor reconciles the tables the migrations
+// CREATE against the tables that actually exist once they have all run.
+//
+// The snapshot alone cannot catch a relation going missing, because it is
+// generated from the final schema — whatever is there is, by definition, what it
+// records. So a table that is created and then disappears for a reason nobody
+// wrote down produces a perfectly self-consistent snapshot. This is the check
+// that makes the snapshot's coverage verifiable rather than assumed.
+//
+// The reconciliation deliberately allows for two legitimate ways a created table
+// is absent at the end: a later migration RENAMEs it, or a later migration DROPs
+// it. Both are normal, both are recorded in the migration that did it, and a
+// naive "every created table must appear in the snapshot" assertion would fail
+// on all of them — discovered_contracts (renamed from relay_blend_discovered_
+// contracts in 008), blend_activities, blend_position_snapshots and
+// blend_reserve_snapshots (renamed in the same migration), the typed-state
+// tables (dropped in 016), the state-sync tables (dropped in 027). A guard that
+// fires on correct behaviour is a guard that gets switched off, so what is
+// asserted is that every created relation is accounted for by exactly one of
+// three outcomes: present, renamed away, or dropped.
+func TestEveryCreatedRelationIsAccountedFor(t *testing.T) {
+	created, renamed, dropped := migrationRelationEvents(t)
+
+	present := map[string]bool{}
+	for _, line := range schemadrift.Section(readSnapshot(t), "columns") {
+		table, _, found := strings.Cut(line, ".")
+		if found {
+			present[table] = true
+		}
+	}
+	if len(present) == 0 {
+		t.Fatal("snapshot lists no columns; regenerate it before relying on this check")
+	}
+
+	var unaccounted []string
+	for _, table := range created {
+		switch {
+		case present[table], renamed[table], dropped[table]:
+		default:
+			unaccounted = append(unaccounted, table)
+		}
+	}
+	if len(unaccounted) > 0 {
+		sort.Strings(unaccounted)
+		t.Fatalf("these relations are created by a migration but are absent from the final schema, "+
+			"with no later migration renaming or dropping them: %v\n"+
+			"Either a migration removed them without saying so, or the snapshot is stale. "+
+			"A relation in this state is invisible to the drift check in both directions.", unaccounted)
+	}
+}
+
+// migrationRelationEvents extracts the relation lifecycle from the migration SQL:
+// what gets created, what gets renamed away, and what gets dropped.
+func migrationRelationEvents(t *testing.T) (created []string, renamed, dropped map[string]bool) {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join("..", "..", "..", "migrations", "*.sql"))
+	if err != nil {
+		t.Fatalf("glob migrations: %v", err)
+	}
+	sort.Strings(paths)
+
+	createRE := regexp.MustCompile(`(?i)CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_][a-z0-9_]*)`)
+	renameRE := regexp.MustCompile(`(?i)ALTER\s+TABLE\s+([a-z_][a-z0-9_]*)\s+RENAME\s+TO`)
+	dropRE := regexp.MustCompile(`(?i)DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?([a-z_][a-z0-9_]*)`)
+
+	renamed, dropped = map[string]bool{}, map[string]bool{}
+	seen := map[string]bool{}
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		// Strip line comments first. These migrations carry long explanatory
+		// headers, and prose such as "the columns in CREATE TABLE above"
+		// otherwise reads as a relation named "above".
+		sql := stripSQLLineComments(string(data))
+		for _, m := range createRE.FindAllStringSubmatch(sql, -1) {
+			if !seen[m[1]] {
+				seen[m[1]] = true
+				created = append(created, m[1])
+			}
+		}
+		for _, m := range renameRE.FindAllStringSubmatch(sql, -1) {
+			renamed[m[1]] = true
+		}
+		for _, m := range dropRE.FindAllStringSubmatch(sql, -1) {
+			dropped[m[1]] = true
+		}
+	}
+	if len(created) == 0 {
+		t.Fatal("no CREATE TABLE found across the migrations; the extraction is broken")
+	}
+	return created, renamed, dropped
+}
+
+func stripSQLLineComments(sql string) string {
+	lines := strings.Split(sql, "\n")
+	for i, line := range lines {
+		if idx := strings.Index(line, "--"); idx >= 0 {
+			lines[i] = line[:idx]
+		}
+	}
+	return strings.Join(lines, "\n")
 }
