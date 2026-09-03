@@ -342,7 +342,7 @@ File: `lightgate-relay/internal/relay/state/blend_reader.go`
   - `WHERE ledger_seq = $1`
 - Caches results in memory by `ledgerSeq` with a TTL (same cache behavior as fixtures).
 
-**Operational requirement:** `relay_blend_state_snapshots` is populated by `lightgate-blend-state-sync`, which replays `raw_ledgers.raw_meta`, mirrors Soroban contract-data changes into `relay_blend_contract_data_entries`, and persists discovered Blend contracts into `discovered_contracts`. The relay will not populate these tables on its own.
+**Retired.** This described the cross-binary state-sync path, where a separate `lightgate-blend-state-sync` binary wrote `relay_blend_state_snapshots` and `relay_blend_contract_data_entries` for the relay to read back. State folding moved in-process and took both the writer and the reader with it. The tables were dropped from serving gold in August 2026 and from the migration set in 027; nothing populates or reads them. Retained here only so the older description is not mistaken for current behaviour.
 
 For the mainnet-first live suite, this is a hard dependency: if a routed Blend event ledger has no exact snapshot row, the relay fails that ledger instead of silently reusing an older snapshot.
 

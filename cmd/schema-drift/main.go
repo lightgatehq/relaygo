@@ -15,6 +15,25 @@
 // the migrations build always fails. Extra objects the migrations do not build
 // are reported but tolerated unless -strict, because a shared gold database
 // legitimately carries another engine's tables and operator views.
+//
+// Two design decisions are worth knowing before changing this tool, because
+// both look like defects until you hit the case that motivated them.
+//
+// The directions are asymmetric on purpose. Missing and extra are not two halves
+// of one diff: missing means code can query something that is not there, while
+// extra is the normal condition of a database more than one system writes to.
+// Run against mainnet gold, the legitimate extras (another engine's registry and
+// checkpoint tables, operator analysis views) outnumber everything else. Failing
+// on both would have buried the real signal on the very first run, and a check
+// that cries wolf on day one is muted by the end of the week.
+//
+// There is deliberately NO ignore list. The obvious response to a noisy run is a
+// file of exceptions, and the first thing that would have been added to it is
+// this tool's first true finding: five tables the migrations built that no
+// deployment had and no code referenced. An ignore list makes the tool green by
+// teaching it to look away, and the entries are never revisited. When output is
+// noisy, fix the schema or narrow what the snapshot records — do not add a way
+// to silence findings.
 package main
 
 import (

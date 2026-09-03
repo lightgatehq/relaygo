@@ -41,6 +41,7 @@
 024_aquarius_config.sql 118dec87df9d7d3a
 025_activity_recovery_runs.sql e5f0ab35405dcfd9
 026_price_source_pegged.sql 70a9be48dcb96a2a
+027_drop_retired_blend_state_sync_tables.sql b4314293f17d74a7
 
 ## enums
 activity_type = add_liquidity,bad_debt,borrow,burn,cancel_set_reserve,claim,claim_rewards,contract_status_change,defaulted_debt,delete_auction,deposit,fill_auction,flash_loan,gulp,gulp_emissions,liquidation,mint,new_auction,queue_set_reserve,remove_liquidity,repay,reserve_emission_update,set_admin,set_reserve,set_status,supply,supply_collateral,swap,update_pool,withdraw,withdraw_collateral
@@ -596,32 +597,6 @@ protocols.indexing_mode indexing_mode NOT NULL
 protocols.metadata jsonb
 protocols.status protocol_status NOT NULL
 protocols.supported_position_types position_type[] NOT NULL
-relay_blend_contract_data_entries.contract_id text NOT NULL
-relay_blend_contract_data_entries.durability text NOT NULL
-relay_blend_contract_data_entries.key_hash text NOT NULL
-relay_blend_contract_data_entries.key_json jsonb NOT NULL
-relay_blend_contract_data_entries.key_xdr text NOT NULL
-relay_blend_contract_data_entries.last_change_type text NOT NULL
-relay_blend_contract_data_entries.last_ledger_seq bigint NOT NULL
-relay_blend_contract_data_entries.live boolean NOT NULL
-relay_blend_contract_data_entries.updated_at timestamp with time zone NOT NULL
-relay_blend_contract_data_entries.value_json jsonb NOT NULL
-relay_blend_contract_data_entries.value_xdr text
-relay_blend_state_fixtures.created_at timestamp with time zone NOT NULL
-relay_blend_state_fixtures.ledger_seq bigint NOT NULL
-relay_blend_state_fixtures.state_json jsonb NOT NULL
-relay_blend_state_snapshots.created_at timestamp with time zone NOT NULL
-relay_blend_state_snapshots.ledger_seq bigint NOT NULL
-relay_blend_state_snapshots.state_json jsonb NOT NULL
-relay_blend_state_sync_checkpoints.last_ledger bigint NOT NULL
-relay_blend_state_sync_checkpoints.last_snapshot_ledger bigint NOT NULL
-relay_blend_state_sync_checkpoints.pipeline text NOT NULL
-relay_blend_state_sync_checkpoints.updated_at timestamp with time zone NOT NULL
-relay_blend_state_sync_failures.created_at timestamp with time zone NOT NULL
-relay_blend_state_sync_failures.error_text text NOT NULL
-relay_blend_state_sync_failures.id bigint NOT NULL
-relay_blend_state_sync_failures.ledger_seq bigint
-relay_blend_state_sync_failures.pipeline text NOT NULL
 relay_fold_checkpoints.adapter_id text NOT NULL
 relay_fold_checkpoints.config_fingerprint text NOT NULL
 relay_fold_checkpoints.created_at timestamp with time zone NOT NULL
