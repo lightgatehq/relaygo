@@ -77,13 +77,13 @@ func newGateTestPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// TestAutoRatifyGatedOnPricingFloor is the incident's regression test, end to
+// TestAutoRatifyGatedOnAdmissionFloor is the incident's regression test, end to
 // end through the Service hooks against real gold schema: a discovered pool
-// whose pricing floor is unsatisfied (uncurated oracle — the CCTYPOKC… shape)
+// whose admission floor is unsatisfied (uncurated oracle — the CCTYPOKC… shape)
 // stays live=false under auto_ratify across ledgers AND across a restart, and
 // flips live with the audit stamp on the first evaluation after the floor
 // becomes satisfied (the oracle is curated).
-func TestAutoRatifyGatedOnPricingFloor(t *testing.T) {
+func TestAutoRatifyGatedOnAdmissionFloor(t *testing.T) {
 	const (
 		poolID    = "CCTYPOKCVTKGP4OYJH4OKP7DI5Z2FH6KRLHKS67BAIMCQSHEE4YXCZCV"
 		oracleID  = "CDDLN5C4AU6JLNA74S6BY6YLWUCCDUEL5LJKBAWACV4Q36AFKHOWRMLV"
@@ -150,7 +150,7 @@ func TestAutoRatifyGatedOnPricingFloor(t *testing.T) {
 		}
 	}
 	if live, _ := rowState(); live {
-		t.Fatal("pool went live without its pricing floor")
+		t.Fatal("pool went live without its admission floor")
 	}
 
 	// Restart: the pending work-list survives via gold, and the pool is re-owned

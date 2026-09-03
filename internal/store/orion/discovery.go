@@ -22,7 +22,7 @@ type DiscoveredContractWrite struct {
 // already-ratified or operator-touched row keeps its live flag and audit stamp.
 //
 // The lifecycle is discovered -> ratified -> live: RatifyDiscoveredContracts
-// (auto, once the pricing floor holds) or a human UPDATE (mainnet) performs the
+// (auto, once the admission floor holds) or a human UPDATE (mainnet) performs the
 // ratification; the contract resolver serves only live=true rows to the fold.
 func (s *Store) UpsertDiscoveredContracts(ctx context.Context, protocol string, writes []DiscoveredContractWrite) error {
 	if len(writes) == 0 {
@@ -103,7 +103,7 @@ func (s *Store) LoadLiveDiscoveredContracts(ctx context.Context, protocol string
 
 // LoadPendingDiscoveredContracts returns the discovered-but-never-ratified
 // contract IDs (live=false, ratified_by IS NULL) — the auto-ratify work-list a
-// cold-started relay re-seeds so the pricing floor keeps being re-evaluated as
+// cold-started relay re-seeds so the admission floor keeps being re-evaluated as
 // the missing piece (an oracle curation, a late config Set) arrives.
 // Operator-demoted rows (live=false with a ratification stamp) are excluded.
 func (s *Store) LoadPendingDiscoveredContracts(ctx context.Context, protocol string) ([]string, error) {

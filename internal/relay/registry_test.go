@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/lightgatehq/lidapters/bindings"
@@ -269,11 +270,11 @@ func TestDiscoveryWiringFromConfig(t *testing.T) {
 	}
 }
 
-// TestPricingFloorSatisfied proves the auto-ratify gate's floor semantics: a
+// TestAdmissionFloorSatisfied proves the auto-ratify gate's floor semantics: a
 // discovered pool is ratifiable ONLY when its folded config names an oracle AND
 // that oracle is adapter-owned/curated. Anything less (no state, unknown pool,
 // empty oracle_ref, uncurated oracle) keeps it pending.
-func TestPricingFloorSatisfied(t *testing.T) {
+func TestAdmissionFloorSatisfied(t *testing.T) {
 	t.Parallel()
 
 	const (
@@ -297,29 +298,29 @@ func TestPricingFloorSatisfied(t *testing.T) {
 		t.Fatalf("new registry: %v", err)
 	}
 	registration, _ := reg.Get("blend")
-	if registration.PricingFloorSatisfied == nil {
-		t.Fatal("expected PricingFloorSatisfied to be wired")
+	if registration.AdmissionFloorSatisfied == nil {
+		t.Fatal("expected AdmissionFloorSatisfied to be wired")
 	}
 
-	if registration.PricingFloorSatisfied(nil, poolID) {
+	if registration.AdmissionFloorSatisfied(nil, poolID) {
 		t.Fatal("nil state must not satisfy the floor")
 	}
-	if registration.PricingFloorSatisfied(&bindings.LedgerState{}, poolID) {
+	if registration.AdmissionFloorSatisfied(&bindings.LedgerState{}, poolID) {
 		t.Fatal("a pool absent from state must not satisfy the floor")
 	}
 	// Config folded but oracle_ref empty (the tombstoned/undecoded shape).
 	state := &bindings.LedgerState{Pools: []contracts.PoolState{{ContractID: poolID, OracleContract: ""}}}
-	if registration.PricingFloorSatisfied(state, poolID) {
+	if registration.AdmissionFloorSatisfied(state, poolID) {
 		t.Fatal("an empty oracle_ref must not satisfy the floor")
 	}
 	// Oracle named but not curated (the CCTYPOKC… incident shape).
 	state.Pools[0].OracleContract = oracleID
-	if registration.PricingFloorSatisfied(state, poolID) {
+	if registration.AdmissionFloorSatisfied(state, poolID) {
 		t.Fatal("an uncurated oracle must not satisfy the floor")
 	}
 	// Operator curates the oracle -> the same state now satisfies the floor.
 	registration.RegisterOwned(oracleID)
-	if !registration.PricingFloorSatisfied(state, poolID) {
+	if !registration.AdmissionFloorSatisfied(state, poolID) {
 		t.Fatal("a named, curated oracle must satisfy the floor")
 	}
 }
@@ -579,5 +580,87 @@ func TestRegistryRegistersSoroswapAndFxdao(t *testing.T) {
 	}
 	if !fxOwner.OwnsContract(fxVaults) {
 		t.Fatalf("expected fxdao adapter to own %s", fxVaults)
+	}
+}
+
+// TestAquariusAdmissionFloorRequiresCuratedLineage is the Aquarius counterpart
+// of the Blend floor test above, which for a long time was the only shape the
+// gate had coverage for.
+//
+// The case that matters is a pool that decodes perfectly cleanly and still must
+// not be admitted. lidapters infers pool_type "volatile" for any two-token pool
+// carrying reserves, so a permissionlessly deployed pool running an unaudited
+// wasm produces a complete-looking AMMPool with a non-empty type. Admitting on
+// that alone is a guess about a contract whose storage layout nobody verified,
+// and it is exactly the guess the old floor made.
+func TestAquariusAdmissionFloorRequiresCuratedLineage(t *testing.T) {
+	t.Parallel()
+
+	const (
+		poolID      = "CC642QYWXXR2HUZDNJ6KYN5LV5JFPFPT4Q6YNKLZLYEFWZZZ5SJYLA5G"
+		curatedHash = "ae0da5a84b15805c5c7931ac567a8d1b34be3f26b483993d9ff80cb2c3de9852"
+		unknownHash = "0badc0ffee0badc0ffee0badc0ffee0badc0ffee0badc0ffee0badc0ffee0bad"
+	)
+
+	cfg := config.RelayRegistryConfig{
+		Aquarius: config.RelayAquariusConfig{
+			Enabled:        true,
+			AdapterID:      "aquarius",
+			ProtocolID:     "aquarius",
+			Routers:        config.ContractRefs("CBQDHNBFBZYE4MKPWBSJOPIYLW4SFSXAXUTSXJN76GNKYVYPCKWC6QUK"),
+			PoolWasmHashes: map[string]string{curatedHash: "constant_product"},
+			Discovery:      config.RelayDiscoveryConfig{AutoRatify: true},
+		},
+	}
+	reg, err := NewRegistry(cfg, nil, "Test SDF Network ; September 2015")
+	if err != nil {
+		t.Fatalf("new registry: %v", err)
+	}
+	registration, _ := reg.Get("aquarius")
+	if registration.AdmissionFloorSatisfied == nil {
+		t.Fatal("expected AdmissionFloorSatisfied to be wired")
+	}
+
+	if registration.AdmissionFloorSatisfied(nil, poolID) {
+		t.Fatal("nil state must not satisfy the floor")
+	}
+	if registration.AdmissionFloorSatisfied(&bindings.LedgerState{}, poolID) {
+		t.Fatal("a pool absent from state must not satisfy the floor")
+	}
+
+	// Decodes cleanly, cannot be vouched for: the inferred "volatile" type with
+	// no executable exposed at all. This is the regression the test exists for.
+	state := &bindings.LedgerState{AMMPools: []bindings.AMMPoolState{{
+		ContractID: poolID,
+		PoolType:   "volatile",
+		WasmHash:   "",
+	}}}
+	if registration.AdmissionFloorSatisfied(state, poolID) {
+		t.Fatal("an inferred pool_type with no wasm hash must not satisfy the floor")
+	}
+
+	// Same, but with a hash that is simply not one we curated.
+	state.AMMPools[0].WasmHash = unknownHash
+	if registration.AdmissionFloorSatisfied(state, poolID) {
+		t.Fatal("an uncurated wasm lineage must not satisfy the floor")
+	}
+
+	// A curated lineage whose instance has not folded yet is still not ready.
+	state.AMMPools[0].WasmHash = curatedHash
+	state.AMMPools[0].PoolType = ""
+	if registration.AdmissionFloorSatisfied(state, poolID) {
+		t.Fatal("an unfolded instance must not satisfy the floor")
+	}
+
+	// Both halves present: decoded, and a lineage we verified.
+	state.AMMPools[0].PoolType = "constant_product"
+	if !registration.AdmissionFloorSatisfied(state, poolID) {
+		t.Fatal("a folded instance on a curated lineage must satisfy the floor")
+	}
+	// Hash comparison is case-insensitive: on-chain hex casing must not decide
+	// whether a pool is served.
+	state.AMMPools[0].WasmHash = strings.ToUpper(curatedHash)
+	if !registration.AdmissionFloorSatisfied(state, poolID) {
+		t.Fatal("wasm hash matching must be case-insensitive")
 	}
 }
