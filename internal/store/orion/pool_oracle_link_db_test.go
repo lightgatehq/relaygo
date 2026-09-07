@@ -30,6 +30,15 @@ func linkedPoolRec(ledger uint32, entityKey, oracle string) bindings.ConfigRecor
 		Payload: []byte(`{"oracle":"` + oracle + `","backstop":"CBACKSTOP","status":"active","take_rate":"1000000","wasm_hash":"deadbeef"}`)}
 }
 
+// absentOraclePoolRec is the payload both engines write for a pool whose
+// PoolConfig the fold has not seen (relay#153): the key is present and null,
+// which gold's generated oracle_ref reads as SQL NULL — distinct from the empty string
+// that every row written before the vocabulary carries.
+func absentOraclePoolRec(ledger uint32, entityKey string) bindings.ConfigRecord {
+	return bindings.ConfigRecord{Kind: "blend.pool", EntityKey: entityKey, Ledger: ledger,
+		Payload: []byte(`{"oracle":null,"backstop":null,"status":"active","take_rate":"1000000","wasm_hash":"deadbeef"}`)}
+}
+
 // TestPoolOracleLink_ResolvesPriceAtLedger walks the join a price consumer
 // actually makes: pool -> blend_pool_config.oracle_ref -> the aggregator's
 // price rows at or before a ledger. relay#131 was filed because oracle_ref was
@@ -47,6 +56,7 @@ func TestPoolOracleLink_ResolvesPriceAtLedger(t *testing.T) {
 		aggregatorPriceRec(100, "12500000"),
 		linkedPoolRec(100, "CPOOLLINKED", yieldBloxAggregator),
 		linkedPoolRec(100, "CPOOLUNLINKED", ""),
+		absentOraclePoolRec(100, "CPOOLABSENT"),
 	)
 
 	var oracleRef, backstopRef string
@@ -85,12 +95,30 @@ func TestPoolOracleLink_ResolvesPriceAtLedger(t *testing.T) {
 		t.Fatalf("resolved price = %v, want ~1.25", scaled)
 	}
 
-	rows, err := store.pool.Query(ctx, joinSQL, "CPOOLUNLINKED", 100)
-	if err != nil {
-		t.Fatalf("query unlinked pool: %v", err)
+	for _, pool := range []string{"CPOOLUNLINKED", "CPOOLABSENT"} {
+		rows, err := store.pool.Query(ctx, joinSQL, pool, 100)
+		if err != nil {
+			t.Fatalf("query %s: %v", pool, err)
+		}
+		matched := rows.Next()
+		rows.Close()
+		if matched {
+			t.Fatalf("%s names no oracle and must resolve no price; it matched a price row instead", pool)
+		}
 	}
-	defer rows.Close()
-	if rows.Next() {
-		t.Fatal("a pool config with no oracle must resolve no price; it matched a price row instead")
+
+	// The two absences stay distinguishable in gold: a stated null reads as
+	// SQL NULL, the legacy empty string reads as ''. A consumer deciding on
+	// oracle_ref can tell "the fold said there is none" from "an old row that
+	// could not say" only while this holds.
+	var absentIsNull, legacyIsEmpty bool
+	if err := store.pool.QueryRow(ctx,
+		`SELECT (SELECT oracle_ref IS NULL FROM blend_pool_config WHERE entity_key='CPOOLABSENT'),
+		        (SELECT oracle_ref = '' FROM blend_pool_config WHERE entity_key='CPOOLUNLINKED')`,
+	).Scan(&absentIsNull, &legacyIsEmpty); err != nil {
+		t.Fatalf("query oracle_ref encodings: %v", err)
+	}
+	if !absentIsNull || !legacyIsEmpty {
+		t.Fatalf("oracle_ref encodings: null payload IS NULL = %v, legacy '' = '' is %v; want both true", absentIsNull, legacyIsEmpty)
 	}
 }
