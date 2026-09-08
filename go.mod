@@ -12,7 +12,7 @@ require (
 )
 
 require (
-	github.com/lightgatehq/lidapters v0.15.0
+	github.com/lightgatehq/lidapters v0.16.0
 	github.com/nats-io/nats.go v1.52.0
 )
 
