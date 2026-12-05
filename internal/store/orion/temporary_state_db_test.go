@@ -442,19 +442,19 @@ func TestTemporaryStateCorrectedReplayWithNoTransitionSweepsStaleRow(t *testing.
 }
 
 // TestTemporaryStateMigrationReplayTwice pins the migration's idempotency
-// under the glob+sort+Exec runner: applying 019 twice succeeds and leaves
+// under the glob+sort+Exec runner: applying 028 twice succeeds and leaves
 // both tables, both current views, and the latest-then-active semantics
 // intact.
 func TestTemporaryStateMigrationReplayTwice(t *testing.T) {
 	pool := newTestPool(t)
 	ctx := context.Background()
 
-	migration, err := readMigration("019_blend_temporary_state_snapshots.sql")
+	migration, err := readMigration("028_blend_temporary_state_snapshots.sql")
 	if err != nil {
 		t.Fatalf("read migration: %v", err)
 	}
 	if _, err := pool.Exec(ctx, migration); err != nil {
-		t.Fatalf("re-apply migration 019: %v", err)
+		t.Fatalf("re-apply migration 028: %v", err)
 	}
 
 	for _, object := range []string{
