@@ -1,4 +1,4 @@
--- 020_valuation_projection_inputs.sql — V1-09 additive valuation semantics
+-- 029_valuation_projection_inputs.sql — V1-09 additive valuation semantics
 -- (relay#60; packet D-05/D-09/D-13/D-16).
 --
 -- Two additive changes, no repurposed columns, no backfill of old rows:

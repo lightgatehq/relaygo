@@ -1,4 +1,4 @@
--- 019 blend_auction_snapshots + blend_queued_reserve_snapshots -- temporary-state
+-- 028 blend_auction_snapshots + blend_queued_reserve_snapshots -- temporary-state
 -- lifecycle history (relay#97, relay#98).
 --
 -- lidapters surfaces pool temporary storage as per-ledger transitions

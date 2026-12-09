@@ -40,8 +40,8 @@
 025_activity_recovery_runs.sql e5f0ab35405dcfd9
 026_price_source_pegged.sql 70a9be48dcb96a2a
 027_drop_retired_blend_state_sync_tables.sql b4314293f17d74a7
-028_blend_temporary_state_snapshots.sql 385527c4c8789933
-029_valuation_projection_inputs.sql 776a0043e6de0c42
+028_blend_temporary_state_snapshots.sql ee25313bc023bb0e
+029_valuation_projection_inputs.sql 8d208db3efd9d469
 
 ## enums
 activity_type = add_liquidity,bad_debt,borrow,burn,cancel_set_reserve,claim,claim_rewards,contract_status_change,defaulted_debt,delete_auction,deposit,fill_auction,flash_loan,gulp,gulp_emissions,liquidation,mint,new_auction,queue_set_reserve,remove_liquidity,repay,reserve_emission_update,set_admin,set_reserve,set_status,supply,supply_collateral,swap,update_pool,withdraw,withdraw_collateral
