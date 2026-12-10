@@ -17,31 +17,33 @@ import (
 )
 
 // V1-09 valuation persistence gates (relay#60; packet D-05/D-09/D-13/D-16):
-// the 020 additive migration, the atomic committed-close-time freshness
-// anchor, and the accrual_last_time projection input. DB-backed: skipped
-// unless RELAY_TEST_DATABASE_URL is set.
+// the 029 additive migration (renumbered from 020 to clear the canary
+// collision), the atomic committed-close-time freshness anchor, and the
+// accrual_last_time projection input. DB-backed: skipped unless
+// RELAY_TEST_DATABASE_URL is set.
 
-// TestMigration020_AppliesIdempotently replays the full migration sequence
-// (through 018, the V1-04 019, and this packet's 020) twice — the runner is
-// glob+re-Exec, so every file must be re-Exec safe — and asserts 020's shape:
+// TestMigration029_AppliesIdempotently replays the full migration sequence
+// (including the V1-04 028 and this packet's 029, both renumbered from
+// 019/020) twice — the runner is glob+re-Exec, so every file must be
+// re-Exec safe — and asserts 029's shape:
 // additive columns with the pinned types, the _current view carrying
 // accrual_last_time, and the old column names still served (old-Orion
 // compatibility).
-func TestMigration020_AppliesIdempotently(t *testing.T) {
+func TestMigration029_AppliesIdempotently(t *testing.T) {
 	pool := newTestPool(t) // applies every migration file once
 	ctx := context.Background()
 
-	// Second apply: 020 (and every sibling) must re-Exec cleanly.
+	// Second apply: 029 (and every sibling) must re-Exec cleanly.
 	matches, err := filepath.Glob(filepath.Join("..", "..", "..", "migrations", "*.sql"))
 	if err != nil {
 		t.Fatalf("glob migrations: %v", err)
 	}
 	sort.Strings(matches)
-	var seen020 bool
+	var seen029 bool
 	for _, path := range matches {
 		base := filepath.Base(path)
-		if strings.HasPrefix(base, "020_") {
-			seen020 = true
+		if strings.HasPrefix(base, "029_") {
+			seen029 = true
 			raw, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatalf("read %s: %v", base, err)
@@ -57,8 +59,8 @@ func TestMigration020_AppliesIdempotently(t *testing.T) {
 			t.Fatalf("re-apply migration %s: %v", base, err)
 		}
 	}
-	if !seen020 {
-		t.Fatal("no 020_*.sql migration found")
+	if !seen029 {
+		t.Fatal("no 029_*.sql migration found")
 	}
 
 	colType := func(table, column string) string {
@@ -96,7 +98,7 @@ func TestMigration020_AppliesIdempotently(t *testing.T) {
 			t.Fatalf("view lost old column %s", old)
 		}
 	}
-	// ValidateGoldSchema agrees (the D-19 freeze list was updated for 020).
+	// ValidateGoldSchema agrees (the D-19 freeze list was updated for 029).
 	if err := New(pool).ValidateGoldSchema(ctx); err != nil {
 		t.Fatalf("ValidateGoldSchema: %v", err)
 	}
@@ -393,7 +395,7 @@ func TestReserveAccrualLastTime(t *testing.T) {
 	if accrual != nil {
 		t.Fatalf("current view accrual must be NULL for the absent latest row, got %v", *accrual)
 	}
-	// Old-Orion compatibility: the pre-020 column set still selects.
+	// Old-Orion compatibility: the pre-029 column set still selects.
 	if _, err := pool.Exec(ctx, `
 		SELECT protocol, contract, asset_id, total_supplied, utilization, b_rate, d_rate, oracle_contract, reserve_config, metadata, ledger, observed_at
 		FROM blend_reserve_snapshots_current LIMIT 1
