@@ -69,7 +69,7 @@ const (
 	ReplaySourceBronze = "bronze"
 	// ReplaySourceCDP replays a bounded ledger range directly from the public
 	// CDP/S3 ledger stream (datastore + buffered storage backend), with no
-	// bronze database at all. Replay-only; see relay.cdp.example.yaml.
+	// bronze database at all. Replay-only; see examples/relay.cdp.example.yaml.
 	ReplaySourceCDP = "cdp"
 )
 

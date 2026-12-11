@@ -55,7 +55,7 @@ snapshot/config/quarantine, checkpoint, and cursor persistence; it emits only
 canonical activity candidates. Bronze gaps and CDP missing objects or sequence
 mismatches fail the run.
 
-Copy `relay.activity-recovery.example.yaml`, pin `[L_floor,L_end]`, the deployed
+Copy `examples/relay.activity-recovery.example.yaml`, pin `[L_floor,L_end]`, the deployed
 network/registry, and a dedicated `activity_recovery_*` lock/cursor. A range
 starting above ledger 1 requires an existing complete fold checkpoint at
 exactly `L_floor-1` under a separately named validated live fold cursor. The
@@ -78,7 +78,7 @@ sha256sum evidence/activity-recovery-candidates.json
 ```
 
 For a range beginning at ledger 1, omit both seed flags. For CDP, use the same
-command with a config derived from `relay.cdp.example.yaml`; CDP mode opens no
+command with a config derived from `examples/relay.cdp.example.yaml`; CDP mode opens no
 Bronze handle. The manifest records source, exact bounds, code SHA, fold-config
 fingerprint, exact seed cursor/checkpoint, deterministically sorted identities,
 and exact per-family counts. Duplicate identities, unknown families,
