@@ -1,6 +1,10 @@
-# Lightgate Relay
+# relaygo
 
-Standalone relay and Blend state-sync service.
+The Lightgate relay: a standalone relay and Blend state-sync service.
+
+```sh
+git clone https://github.com/lightgatehq/relaygo.git
+```
 
 This repo owns adapter registration, routing, live NATS consumption, replay from raw Postgres tables, Orion writes, cursors, adapter health, quarantine events, and Blend state snapshots. Blend math lives in `github.com/lightgatehq/lidapters`.
 
