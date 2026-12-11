@@ -349,12 +349,11 @@ func (v *vectorRows) collectAMMWrite(closeTime time.Time, write AdapterLedgerWri
 // read back out here into their dedicated columns. The tokens column mirrors
 // the frozen DDL's ordered-array shape:
 // [{"asset_id": ..., "reserve_raw": ...}, ...] in on-chain token order.
+// An unwritten reserve (a concentrated pool before its first deposit has no
+// Reserve0/Reserve1 key) is JSON null — absent is not zero, and "" is not a
+// decimal string. relay.rs renders the same entry identically.
 func ammPoolRow(closeTime time.Time, protocol string, p bindings.AMMPool) []any {
-	tokens := make([]map[string]string, 0, len(p.Tokens))
-	for _, t := range p.Tokens {
-		tokens = append(tokens, map[string]string{"asset_id": t.AssetID, "reserve_raw": t.ReserveRaw})
-	}
-	tokensJSON, _ := json.Marshal(tokens)
+	tokensJSON := ammTokensJSON(p.Tokens)
 
 	meta := p.Metadata
 	get := func(key string) string { return meta[key] }
@@ -1342,4 +1341,19 @@ func persistVaults(ctx context.Context, tx pgx.Tx, rows [][]any) error {
 			debt_usd = EXCLUDED.debt_usd,
 			status = EXCLUDED.status,
 			metadata = EXCLUDED.metadata`)
+}
+
+// ammTokensJSON renders the tokens column: reserve_raw is the decimal string,
+// or null when the adapter observed no reserve.
+func ammTokensJSON(ts []bindings.AMMTokenReserve) []byte {
+	tokens := make([]map[string]any, 0, len(ts))
+	for _, t := range ts {
+		var reserve any
+		if t.ReserveRaw != "" {
+			reserve = t.ReserveRaw
+		}
+		tokens = append(tokens, map[string]any{"asset_id": t.AssetID, "reserve_raw": reserve})
+	}
+	out, _ := json.Marshal(tokens)
+	return out
 }
