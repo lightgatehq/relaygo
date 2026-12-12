@@ -49,14 +49,14 @@ authority).
 
 Pipeline (deterministic; fail-closed):
 
-1. Fetch CDP close-meta with the scratch bin `cdp-proof`
-   (`scratchpad/v1-01-cdp-proof`, subcommands `ledger-json` / `scan-json`;
+1. Fetch CDP close-meta with the standalone `cdp-proof` decoder
+   (subcommands `ledger-json` / `scan-json`;
    relay.rs `chain` decode + raw-XDR variants so `LedgerEntryRestored` is
    never collapsed to `Updated`). Every ledger is fetched **twice**
    (independent network runs) and must be byte-identical (SHA-256 of the
    raw object, batch XDR, and per-ledger close-meta).
 2. For rows with no post-`L` live post-image (A-01 legs 1+2 unavailable),
-   fetch the Stellar history-archive hot archive with the same scratch bin
+   fetch the Stellar history-archive hot archive with the same tool
    (`cdp-proof hot-archive <outdir> <ledger> <pool> <wallets>`): the HAS at
    the last checkpoint before `L` and at the checkpoint containing `L`,
    plus only the hot-archive bucket files (~13 MB per checkpoint), walked

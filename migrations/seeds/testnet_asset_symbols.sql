@@ -13,8 +13,8 @@
 --   * decimals=7 for all seven: already folded into gold from each reserve's
 --     on-chain ResConfig.decimals — on-chain truth, restated here idempotently.
 --   * XLM  CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC
---       the testnet native-lumen SAC — blend-utils testnet.contracts.json "XLM"
---       (scratchpad/blend-utils/testnet.contracts.json).
+--       the testnet native-lumen SAC — blend-utils' published
+--       testnet.contracts.json "XLM" entry.
 --   * USDC CD27OKO3KMPQRSV4QCUQYGI5MF2LXZYJMGPR4YD7OY5OM5YZHEEEJIB3
 --   * wETH CDUGMSTQSBTTM6WL3TKZCUP2DIOT5ONTCDM4RS6IWETBWK7XQFM5HQJ6
 --   * wBTC CAAXHU7DCSVVY3QB6LXUDRHJXUA26SOISXYS3FEI2Y2V3NESSETOUOOI
@@ -24,7 +24,7 @@
 --   * wETH CDPTCZLFOHXEXNWT7NV7HYTAAJZJJK74A3FEHJMYJ5KXURU7YBCIE74O
 --   * wBTC CDW3FDE5E3SDLUVVDE2MMJLSLCJ7Q3O7JQYJDRVFRAWCZRRVB5RTUJGP
 --       the operator's own standard-fixture token deploys (2026-06-26) —
---       scratchpad/fixtures/blend/standard/deployments.yaml `tokens:` block,
+--       the fixture's recorded deployment data (`tokens:` block),
 --       the reserves of the served fixture pool below.
 --   Names are set to the deploy symbols (these are mock tokens; the deploy
 --   artifacts define no richer display name — inventing one would be a guess).
@@ -47,7 +47,7 @@ ON CONFLICT (contract_id) DO UPDATE SET
 
 -- Fixture pool display name. contracts.name feeds Orion's pool_name
 -- (orion.lightgate.xyz src/repo/blend_pg.rs: c.name AS contract_name ->
--- pool_name). Source: scratchpad/fixtures/blend/standard/deployments.yaml
+-- pool_name). Source: the fixture's recorded deployment data
 -- (`pool: TestnetV2`, pool_v2 = CANNO5…) — the on-chain pool instance's
 -- sym:Name for stock fixture deploys. UPDATE only: the fold creates the row;
 -- this never inserts a contracts row with fabricated registry fields.

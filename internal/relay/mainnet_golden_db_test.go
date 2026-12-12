@@ -19,7 +19,7 @@ package relay
 //     real all-empty Positions write at 63636721 folds — the row must close.
 //
 // Expected constants are hand-derived from the fixture XDR (see the lidapters
-// golden tests and scratchpad/blend-fixture/data/derivations.txt).
+// golden tests and the fixture's recorded derivations).
 
 import (
 	"context"
