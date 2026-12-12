@@ -1,152 +1,178 @@
 # relaygo
 
-The Lightgate relay: a standalone relay and Blend state-sync service.
+The Lightgate streaming engine for Stellar DeFi state. It reads Stellar ledgers,
+folds protocol state through in-memory adapters, and maintains a
+Postgres/TimescaleDB read-model ("gold") that the Orion API serves. Protocol
+decoding and state math come from the
+[lidapters](https://github.com/lightgatehq/lidapters) module, pinned as a
+semantic release; this repo owns the pipeline — sources, routing, the ordered
+fold, contract discovery, gold writes, cursors, and observability.
+
+## Pipeline
+
+```
+bronze ledger log (Postgres, raw_ledgers) ──┐
+                                            ├─► decode ─► fold (in-memory state) ─► gold (Postgres/Timescale)
+public CDP ledger datastore (S3)          ──┘
+```
+
+Every run is the same ordered fold: decode a ledger's close-meta into contract
+events and contract-data changes, route them to the registered protocol
+adapters, apply state in ledger order, and emit gold rows (positions,
+activities, snapshots, protocol config). A named gold cursor records progress,
+and an advisory lock guarantees a single writer per cursor. Long replays
+persist fold checkpoints so a restart resumes instead of refolding from the
+floor.
+
+Three ways to run it, all config — a scenario is a config file, not a
+different binary:
+
+| Mode | Config | What it does |
+|------|--------|--------------|
+| live tail | `mode: live` | follows the bronze log as the ingest writes it; NATS only signals new ledgers — ledger bytes always come from bronze |
+| bounded replay | `mode: replay`, `replay.source: bronze` (default) | refolds a pinned `[start_ledger, end_ledger]` window from bronze, overwriting gold for that range |
+| CDP replay | `mode: replay`, `replay.source: cdp` | same bounded fold, reading straight from the public Stellar ledger datastore on S3 — no bronze database at all, gold DSN required explicitly |
+
+Bronze (`raw_ledgers`) is written and migrated by the Lightgate ingest, not by
+this repo. The relay only reads it. In single-database setups the gold DSN can
+be left unset and falls back to the bronze connection.
+
+## Protocol coverage
+
+One registry block per protocol in the config; each is independently
+enableable.
+
+| Wing | Protocol | What it tracks |
+|------|----------|----------------|
+| `blend` | Blend V2 lending | pools, reserves, oracle prices (Reflector feed rounds replayed through each pool's aggregator), backstop and its Comet LP valuation, user positions and health factors, emissions, activity feed |
+| `aquarius` | Aquarius AMM (constant-product, stable, and concentrated-liquidity pools, classified by WASM hash) | pools, LP positions via share-token balances, swap/deposit/withdraw/claim activities, reward snapshots |
+| `soroswap` | Soroswap (Uniswap-V2-style pairs) | factory-discovered pairs, LP positions (each pair is its own SEP-41 LP token), pair activity feed |
+| `fxdao` | FxDAO CDP vaults | vault state folded from contract-data deltas; the contract emits no events by design, so this wing is snapshot-only with no activity feed |
+
+## Quickstart
+
+Requirements: Go 1.26+, Postgres with TimescaleDB (the gold schema uses
+hypertables), and NATS when running the live tail. Replays need no NATS; a CDP
+replay needs no bronze database either.
 
 ```sh
 git clone https://github.com/lightgatehq/relaygo.git
+cd relaygo
+make build        # produces bin/relay.lightgate.bin
+make test         # unit tests; DB-backed suites need RELAY_TEST_DATABASE_URL (TimescaleDB)
 ```
 
-This repo owns adapter registration, routing, live NATS consumption, replay from raw Postgres tables, Orion writes, cursors, adapter health, quarantine events, and Blend state snapshots. Blend math lives in `github.com/lightgatehq/lidapters`.
-
-## Commands
+Set the connection environment the config interpolates:
 
 ```sh
-make test
-make build
-make docker-build
+export LIGHTGATE_POSTGRES_DSN="postgres://..."   # bronze: the ledger log
+export LIGHTGATE_GOLD_DSN="postgres://..."       # gold: the served read-model
+export LIGHTGATE_NATS_URL="nats://..."           # live mode only
+export LIGHTGATE_NATS_STREAM="..."               # live mode only
 ```
 
-Run relay locally:
+Apply the gold schema migrations (from `migrations/`, applied in order):
 
 ```sh
-go run ./cmd/lightgate-relay -config relay.yaml
+go run ./cmd/lightgate-relay migrate -config relay.yaml
 ```
 
-Run Blend state sync locally:
+Run the fold:
 
 ```sh
-go run ./cmd/lightgate-blend-state-sync run -config blend-state-sync.yaml
+go run ./cmd/lightgate-relay run -config relay.yaml
 ```
 
-Relay pins a semantic release of `github.com/lightgatehq/lidapters`. The root workspace `go.work` selects the sibling checkout during local cross-repository development without committing a relative `replace`.
+`relay.yaml` at the repo root is an annotated mainnet config (bronze replay of
+a pinned window, Blend wing enabled) — start there and adjust the mode, window,
+and registry. `/metrics` and `/healthz` listen on the ports under
+`observability` (defaults 9092 and 8082). Setting `LIGHTGATE_RPC_URL` lets the
+gold writer resolve token decimals from the token contract itself; without it,
+an asset whose decimals cannot be established stays out of the registry rather
+than being registered at a guessed scale.
 
-This repository does not start the full infrastructure stack. Run it independently against existing Postgres and NATS services, or use `docker compose up --build` from `lightgate-runtime`.
+`make docker-build` builds the same binary into a container image.
 
-## Reserve index metadata contract
+## Pinned vs discovered contracts
 
-Position legs written to Blend activity rows carry `metadata.reserve_index` under an explicit nullable contract. For newly folded rows:
+The registry is honest about what it can find on its own and what it cannot:
 
-- a Blend pool position leg whose `(pool, asset)` matches a folded reserve guarantees `metadata.reserve_index`;
-- zero is a valid matched index and is never used as an unknown sentinel;
-- backstop and other unmatched legs omit the key rather than inventing zero;
-- historical rows do not gain the field until replayed.
+- **Pools are discoverable.** Each ledger's close-meta is scanned for factory
+  deploy events (Blend PoolFactory `deploy`, Aquarius router `add_pool`,
+  Soroswap factory `new_pair`). You can also pin pools up front under
+  `contract_ids`, each with an optional `deploy_ledger_pin`.
+- **Everything else is pinned.** Oracles, price feeds, backstops, and Comet LPs
+  (Blend), share tokens (Aquarius), routers and factories themselves — all are
+  static, up-front config. The projector filters contract data through adapter
+  ownership *before* decode, so a contract learned mid-fold would silently miss
+  its earlier writes; oracles additionally deploy before their pools and
+  outside the factories, so they are never auto-discovered.
 
-If consumer behavior requires the field on historical rows, that is a separately bounded replay task, not part of this contract.
+### Discovery → ratification
 
-See [relay_control_flow.md](relay_control_flow.md) for the relay and adapter execution flow.
+A discovered pool is recorded in the gold `discovered_contracts` table with
+`live = false` and `first_seen_ledger` set to its deploy ledger. It is tracked
+from that moment, but it is not served until **ratified** (`live = true`):
 
-## V1 bounded activity recovery (#99)
-
-`recover-activities` first generates, then consumes, an immutable decoder
-manifest for one exact inclusive Bronze or CDP range. Generation uses the
-relay's existing ordered source → raw-meta decoder → fold → transform path.
-Activity-manifest mode bypasses protocol/discovery/adapter-health/freshness,
-snapshot/config/quarantine, checkpoint, and cursor persistence; it emits only
-canonical activity candidates. Bronze gaps and CDP missing objects or sequence
-mismatches fail the run.
-
-Copy `examples/relay.activity-recovery.example.yaml`, pin `[L_floor,L_end]`, the deployed
-network/registry, and a dedicated `activity_recovery_*` lock/cursor. A range
-starting above ledger 1 requires an existing complete fold checkpoint at
-exactly `L_floor-1` under a separately named validated live fold cursor. The
-generator refuses the recovery cursor as a seed source, an absent/earlier
-checkpoint, silent range widening, or empty prior state.
-
-Generate the candidate manifest:
-
-```sh
-export RELAY_SHA="$(git rev-parse HEAD)"
-GOWORK=off go run ./cmd/recover-activities \
-  --generate-config relay.activity-recovery.yaml \
-  --seed-checkpoint $((L_floor - 1)) \
-  --seed-cursor relay_blend_mainnet \
-  --run-id v1-06-mainnet-YYYYMMDD \
-  --code-sha "$RELAY_SHA" \
-  --families supply,supply_collateral,withdraw_collateral,claim,new_auction,fill_auction,delete_auction,set_status,set_reserve,queue_set_reserve,cancel_set_reserve,update_pool,set_admin,gulp,gulp_emissions,reserve_emission_update,defaulted_debt \
-  --output evidence/activity-recovery-candidates.json
-sha256sum evidence/activity-recovery-candidates.json
+```sql
+UPDATE discovered_contracts
+SET live = true, ratified_by = '<operator>', ratified_at = now()
+WHERE contract_id = 'C...';
 ```
 
-For a range beginning at ledger 1, omit both seed flags. For CDP, use the same
-command with a config derived from `examples/relay.cdp.example.yaml`; CDP mode opens no
-Bronze handle. The manifest records source, exact bounds, code SHA, fold-config
-fingerprint, exact seed cursor/checkpoint, deterministically sorted identities,
-and exact per-family counts. Duplicate identities, unknown families,
-quarantined events, and incomplete coverage are fatal.
+Setting `discovery.auto_ratify: true` ratifies discoveries without a human,
+but only once the protocol's admission floor holds — for Blend, the pool's
+folded config must name an oracle and that oracle must already be
+adapter-owned, so valuations can never fold null prices. Until then the
+discovery stays pending and is re-evaluated after every folded ledger.
 
-Migration `025_activity_recovery_runs.sql` provides dedicated run/rollback
-metadata. Apply rejects rows outside the range, duplicate identities, unknown
-families, live cursor names, and immutable-identity content conflicts.
+## Adding a protocol or a pool
 
-Always dry-run first:
+- **A pool of an existing protocol**: append it to the wing's `contract_ids`
+  (pin the deploy ledger if you know it exactly) or let factory discovery pick
+  it up and ratify it. Remember the pinned-contract rule above for anything the
+  pool depends on (its oracle, share token, …).
+- **A new protocol**: the decoder and state fold are implemented as an adapter
+  in [lidapters](https://github.com/lightgatehq/lidapters); this repo then adds
+  a registry config block, routing registration, and gold migrations for the
+  wing's tables. The four existing wings are the reference implementations.
 
-```sh
-GOWORK=off go run ./cmd/recover-activities \
-  --gold-dsn "$LIGHTGATE_GOLD_DSN" \
-  --manifest evidence/activity-recovery-candidates.json \
-  --output evidence/activity-recovery-dry-run.json \
-  --cursor activity_recovery_v1_06 \
-  --dry-run
-```
+## Configuration reference
 
-Apply uses the same command without `--dry-run` and with the generated manifest.
-Before any mutation it preflights every manifest identity. Writes then commit in
-durable bounded batches; rerunning the identical command resumes at the recorded
-`next_index`. `--batch-size` is fixed per run, `--max-batches` pauses an
-invocation at a batch boundary, and `--max-inserted` stops exactly at the
-cumulative insertion threshold. Raise a threshold and rerun to continue. Apply
-writes only
-`blend_activities`, `activity_recovery_runs`, `activity_recovery_rows`, and the
-dedicated cursor. It never invokes the normal gold writer. The report records
-every full activity identity, content hash, pre-existing row, and newly inserted
-row. A completed rerun is idempotent. Rollback locks both recovery metadata and
-target activity rows, content-gates each deletion, and requires exactly one
-deleted row per recorded insertion. The same transaction marks the run
-`rolled_back`, timestamps it, and preserves its manifest/progress/row audit;
-that terminal run ID can never resume:
+- [`relay.yaml`](relay.yaml) — annotated mainnet config: replay window, storage
+  DSNs, queue, cursor, the full Blend registry block, observability ports.
+- [`examples/`](examples/README.md) — reference configs for non-default modes:
+  CDP replay and bounded activity recovery.
+- [`blend-state-sync.yaml`](blend-state-sync.yaml) — input for the
+  `discover-pools` subcommand (factory contracts + RPC endpoint).
+- [`env.example`](env.example) — the full environment surface as deployed.
+- [`relay_control_flow.md`](relay_control_flow.md) — the relay and adapter
+  execution flow, end to end.
 
-```sh
-GOWORK=off go run ./cmd/recover-activities \
-  --gold-dsn "$LIGHTGATE_GOLD_DSN" \
-  --cursor activity_recovery_v1_06 \
-  --rollback <run-id>
-```
+## Operational tools
 
-Stop on a manifest/range/family error, duplicate identity, existing-row
-conflict, lock refusal, or rollback content drift. Keep the `Closes #99`
-disposition gated on the production apply and Orion serving evidence.
+`cmd/lightgate-relay` has three subcommands: `run` (default), `migrate`, and
+`discover-pools` (one-shot factory enumeration via a ledger-pinned
+`GetLedgerEntries` endpoint; prints a `contract_ids` snippet to paste into the
+config). The sibling commands are operational, not part of the serving path:
 
-## V1 full-tuple position census (#64)
+| Command | Purpose |
+|---------|---------|
+| `recover-activities` | bounded, manifest-driven activity backfill: generate an immutable candidate manifest for an exact ledger range, dry-run it, apply it in resumable batches, roll it back — see `examples/relay.activity-recovery.example.yaml` |
+| `reconcile-positions` | read-only census comparing an on-chain position export against a gold export at one pinned ledger; exits non-zero on residuals |
+| `backfill-entries` | one-shot history repair for `blend_position_entries` holders whose writes predate the live-fold fix |
+| `schema-drift` | read-only check that a live database has the schema these migrations build (`-strict` also fails on extras) |
+| `seed-gold` | folds the committed synthetic bronze fixture through the real pipeline into a target database (static testnet seeding) |
+| `testsummary` | test-output filter that makes DB-gated skipped tests visible instead of silently green |
 
-`reconcile-positions` compares immutable on-chain and candidate-gold JSON
-exports at one common positive ledger. Each leg identity is exactly
-`(address, contract, asset, position_type)`; every row also carries exact amount,
-active status, and the common boundary. Both inputs require immutable
-provenance. Output is identity-sorted JSON with `matched`,
-`missing_from_gold`, `stale_in_gold`, `amount_mismatch`, and `unresolved`.
-Rows with a missing, non-positive, or mismatched per-row boundary are rejected
-as `unresolved`; the tool never overwrites them with the input boundary.
+## Data contract notes
 
-```sh
-GOWORK=off go run ./cmd/reconcile-positions \
-  --on-chain evidence/on-chain-legs-L.json \
-  --gold evidence/candidate-gold-legs-L.json \
-  --output evidence/position-census-L.json \
-  --fail-on-residual=true
-```
+Blend activity rows carry `metadata.reserve_index` under an explicit nullable
+contract: a pool position leg whose `(pool, asset)` matches a folded reserve
+always carries the index (zero is a valid index, never an unknown sentinel);
+backstop and other unmatched legs omit the key rather than inventing zero; and
+historical rows only gain the field when their range is replayed.
 
-Exit `0` means every active leg matched and `unresolved=0`; exit `2` means the
-report was written but contains a residual. The command is read-only and emits
-no SQL. The historical 320/316 cohort is investigation-only and must not be
-used as either input or as an insertion manifest. Keep `Closes #64` gated on a
-fresh production-scale zero census at the approved boundary.
+## License
+
+Apache-2.0 — see [LICENSE](LICENSE).
