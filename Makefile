@@ -5,7 +5,7 @@ GO ?= go
 build:
 	$(GO) build -o bin/relay.lightgate.bin ./cmd/lightgate-relay
 
-# Dev run: relay in the mode set by relay.yaml (replay). Source ~/orion/dev.env first.
+# Dev run: relay in the mode set by relay.yaml (replay). Source your local env file first (see env.example).
 run:
 	$(GO) run ./cmd/lightgate-relay run -config relay.yaml
 

@@ -65,12 +65,12 @@ registry:
     # Real mainnet Blend V2 pools (D-07). discover-pools could not enumerate the
     # PoolFactoryV2 instance storage (its deployed-pool registry uses a layout the
     # Plan III decoder does not handle — logged as a deviation); these canonical
-    # pool/backstop addresses come from scratchpad/blend-utils/mainnet.contracts.json
-    # and are confirmed by the demo wallet's on-chain transfer with YieldBloxV2.
+    # pool/backstop addresses are curated from blend-utils' published
+    # mainnet.contracts.json and confirmed by an on-chain transfer with YieldBloxV2.
     # Entries take the object form {id, deploy_ledger_pin}; deploy_ledger_pin is
-    # optional and left unset here. The mainnet deploy ledgers in
-    # MAINNET-BACKFILL-PLAN.md are interpolated (≈), not exact, for the pools/oracles
-    # below — pinning an approximate ledger could derive a floor that misses an
+    # optional and left unset here. The operator-recorded mainnet deploy ledgers
+    # for the pools/oracles below are interpolated (≈), not exact —
+    # pinning an approximate ledger could derive a floor that misses an
     # earlier oracle bootstrap, so they stay unpinned until an exact ledger is
     # sourced. (Plain strings still parse — the schema is back-compatible.)
     contract_ids:
