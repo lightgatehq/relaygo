@@ -335,3 +335,81 @@ func stripSQLLineComments(sql string) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// filenameMigrationNumber pulls the leading three-digit number off a filename.
+var filenameMigrationNumber = regexp.MustCompile(`^(\d{3})_`)
+
+// headerMigrationNumber matches a migration's opening self-reference: a line
+// comment beginning with a three-digit number, as in "-- 028 ...", "-- 013: ..."
+// or "-- 029_name.sql ...". It stops at the first non-digit (an underscore is a
+// word character, so a \b boundary would miss the "029_" form), and refuses to
+// read a four-digit number as three. Headers that open with prose carry no
+// number to check and do not match.
+var headerMigrationNumber = regexp.MustCompile(`^--\s*(\d{3})(?:[^0-9]|$)`)
+
+// goldDDLHeaderOrigin records the migrations whose header number is, by design,
+// not their filename number. 021/022/023 are kept byte-identical to relay.rs
+// docs/gold-ddl/019–021 — a sha256 identity the schema-apply proof pins — so
+// their first-line comments still name the relay.rs origin number. These are the
+// only files allowed to disagree, and they must disagree by exactly this map, so
+// an accidental edit to one of them is caught too.
+var goldDDLHeaderOrigin = map[string]string{
+	"021_aquarius_gold.sql": "019",
+	"022_soroswap_gold.sql": "020",
+	"023_fxdao_gold.sql":    "021",
+}
+
+// TestMigrationHeaderSelfReference asserts that when a migration's opening
+// comment names a migration number, that number matches the file's own number.
+//
+// PR #163 renumbered two migrations (019->028, 020->029) across filenames, the
+// DB tests and the schema snapshot, but left each file's first-line header
+// naming the old number. Nothing caught it: every other check keys off the
+// filename and cannot see inside the header it is listing. This holds the in-file
+// self-reference to the filename as well, so a future renumber cannot silently
+// leave a stale header behind.
+//
+// It is DB-free, like the manifest section above, so it runs on every build.
+func TestMigrationHeaderSelfReference(t *testing.T) {
+	paths, err := filepath.Glob(filepath.Join("..", "..", "..", "migrations", "*.sql"))
+	if err != nil {
+		t.Fatalf("glob migrations: %v", err)
+	}
+	if len(paths) == 0 {
+		t.Fatal("no migrations found")
+	}
+	sort.Strings(paths)
+
+	for _, path := range paths {
+		name := filepath.Base(path)
+		t.Run(name, func(t *testing.T) {
+			fileMatch := filenameMigrationNumber.FindStringSubmatch(name)
+			if fileMatch == nil {
+				t.Fatalf("migration filename %q does not start with a three-digit number", name)
+			}
+
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read %s: %v", name, err)
+			}
+			header, _, _ := strings.Cut(string(data), "\n")
+
+			headerMatch := headerMigrationNumber.FindStringSubmatch(header)
+			if headerMatch == nil {
+				// Prose header (001, 002, 003, 012): no self-reference to check.
+				return
+			}
+
+			want := fileMatch[1]
+			if origin, ok := goldDDLHeaderOrigin[name]; ok {
+				want = origin
+			}
+			if headerMatch[1] != want {
+				t.Fatalf("migration %s opens with number %s but its self-reference should be %s.\n"+
+					"  header: %s\n"+
+					"A renumber moved the filename but left the header behind; update the first-line comment to match.",
+					name, headerMatch[1], want, header)
+			}
+		})
+	}
+}
