@@ -836,8 +836,14 @@ func upsertContracts(ctx context.Context, tx pgx.Tx, ledgerSeq int64, contracts 
 				END,
 				version = CASE WHEN EXCLUDED.last_write_ledger >= COALESCE(contracts.last_write_ledger, 0)
 					THEN EXCLUDED.version ELSE contracts.version END,
-				wasm_hash = CASE WHEN EXCLUDED.last_write_ledger >= COALESCE(contracts.last_write_ledger, 0)
-					THEN EXCLUDED.wasm_hash ELSE contracts.wasm_hash END,
+				-- Provenance never erodes (relay.rs CONTRACTS_UPSERT, #134): a
+				-- write that carries no wasm hash keeps the stored one; a newer
+				-- hash wins; a stale write only fills a missing one.
+				wasm_hash = CASE
+					WHEN EXCLUDED.wasm_hash IS NULL THEN contracts.wasm_hash
+					WHEN EXCLUDED.last_write_ledger >= COALESCE(contracts.last_write_ledger, 0) THEN EXCLUDED.wasm_hash
+					ELSE COALESCE(contracts.wasm_hash, EXCLUDED.wasm_hash)
+				END,
 				status = CASE WHEN EXCLUDED.last_write_ledger >= COALESCE(contracts.last_write_ledger, 0)
 					THEN EXCLUDED.status ELSE contracts.status END,
 				status_updated_at = CASE WHEN EXCLUDED.last_write_ledger >= COALESCE(contracts.last_write_ledger, 0)
@@ -845,8 +851,14 @@ func upsertContracts(ctx context.Context, tx pgx.Tx, ledgerSeq int64, contracts 
 				position_types = CASE WHEN EXCLUDED.last_write_ledger >= COALESCE(contracts.last_write_ledger, 0)
 					THEN EXCLUDED.position_types ELSE contracts.position_types END,
 				discovered_at_ledger = LEAST(contracts.discovered_at_ledger, EXCLUDED.discovered_at_ledger),
+				-- metadata is a key MERGE, not an overwrite: a newer write's keys
+				-- win, a stale write only fills keys the row lacks. Catalogue
+				-- provenance (factory, deployment_ledger, deployment_time,
+				-- share_token) written by the relay.rs catalogue pass survives a
+				-- fold that does not carry it.
 				metadata = CASE WHEN EXCLUDED.last_write_ledger >= COALESCE(contracts.last_write_ledger, 0)
-					THEN EXCLUDED.metadata ELSE contracts.metadata END,
+					THEN COALESCE(contracts.metadata, '{}'::jsonb) || EXCLUDED.metadata
+					ELSE EXCLUDED.metadata || COALESCE(contracts.metadata, '{}'::jsonb) END,
 				last_write_ledger = GREATEST(contracts.last_write_ledger, EXCLUDED.last_write_ledger)
 		`, c.Address, c.Protocol, normalizeContractType(c.ContractType), name, version, c.WasmHash, normalizeContractStatus(c.Status), c.FirstSeenLedger, mapJSON(c.Metadata), ledgerSeq)
 		if err != nil {
