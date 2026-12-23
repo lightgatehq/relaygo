@@ -401,7 +401,9 @@ func newEnforcementRun(t *testing.T, regs []*AdapterRegistration, bundles []*db.
 		advanceCursor: func(ctx context.Context, name, kind string, ledger int64, closeTime time.Time) error {
 			*cursors = append(*cursors, cursorWrite{name: name, ledger: ledger})
 			return nil
-		},
+		}, // Gold folded by an enforcing relay throughout: stored builds are
+		// trusted at any resume point (tests of the other case override it).
+		buildsMarkerReader: func(context.Context, string) (int64, bool, error) { return 1 << 40, true, nil },
 	}
 	return &enforcementRun{svc: svc, persisted: persisted, cursors: cursors, metrics: metrics}
 }

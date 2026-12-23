@@ -202,6 +202,12 @@ func (s *Service) runReplayChunked(ctx context.Context, startLedger, endLedger i
 		if refusals := child.HeldRefusals(); len(refusals) > 0 {
 			return fmt.Errorf("chunk [%d, %d]: %w; main cursor not reconciled", plans[i].Start, plans[i].End, refusals[0])
 		}
+		// A chunk that excluded a pool folded the chunks after it without
+		// the exclusion (they started from checkpoints taken before it): the
+		// range must be folded serially to carry it.
+		if child.newExclusions > 0 {
+			return fmt.Errorf("chunk [%d, %d]: excluded %d contract(s) from the fold; main cursor not reconciled: re-fold the range serially (replay.parallel_chunks <= 1)", plans[i].Start, plans[i].End, child.newExclusions)
+		}
 	}
 
 	// Boundary repair: every chunk's writes are committed, so the true
@@ -282,6 +288,7 @@ func (s *Service) buildChunkChild(p chunkPlan) (*Service, error) {
 		handleBundlePre:      s.handleBundlePre,
 		decodeLedgerAhead:    s.decodeLedgerAhead,
 		persistBatchFn:       s.persistBatchFn,
+		buildsMarkerReader:   s.buildsMarkerReader,
 	}, nil
 }
 

@@ -344,6 +344,9 @@ func (s *Store) persistLedgersBoundedFresh(
 	if err := upsertCursor(ctx, tx, cursorName, cursorKind, cursorLedger); err != nil {
 		return err
 	}
+	if err := upsertCursor(ctx, tx, BuildsMarkerName(cursorName), cursorKind, cursorLedger); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }
 
@@ -377,6 +380,47 @@ func (s *Store) AdvanceCursor(ctx context.Context, cursorName, cursorKind string
 		return err
 	}
 	if err := upsertCursor(ctx, tx, cursorName, cursorKind, ledgerSeq); err != nil {
+		return err
+	}
+	if err := upsertCursor(ctx, tx, BuildsMarkerName(cursorName), cursorKind, ledgerSeq); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// BuildsMarkerName is the cursor row an enforcing relay advances with its
+// cursor, in the same transaction: the ledger through which every instance
+// write it folded is in relay_contract_builds. A relay without enforcement
+// advances the cursor but not this row, so after it ran the row is behind
+// the cursor and the stored builds are not trusted at the cursor.
+func BuildsMarkerName(cursorName string) string { return cursorName + ":contract_builds" }
+
+// BuildsVerifiedThrough reads the builds marker of a cursor.
+func (s *Store) BuildsVerifiedThrough(ctx context.Context, cursorName string) (int64, bool, error) {
+	var ledger int64
+	err := s.pool.QueryRow(ctx, `SELECT ledger FROM cursors WHERE name = $1`, BuildsMarkerName(cursorName)).Scan(&ledger)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return ledger, true, nil
+}
+
+// WriteVerifiedBuilds is the contract-build migration step's write: the
+// builds verified at ledger (records at that ledger) and the builds marker
+// at ledger, in one transaction. It does not move the cursor.
+func (s *Store) WriteVerifiedBuilds(ctx context.Context, cursorName, cursorKind string, ledger int64, records []bindings.ConfigRecord) error {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := s.putConfig(ctx, tx, records); err != nil {
+		return err
+	}
+	if err := upsertCursor(ctx, tx, BuildsMarkerName(cursorName), cursorKind, ledger); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -837,16 +881,18 @@ func (s *Store) RecordVersionHold(ctx context.Context, hold VersionHold) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if err := upsertFoldFreshnessIndexedAt(ctx, tx, hold.CursorName, hold.Frontier, hold.CloseTime); err != nil {
 		return err
 	}
 	if err := upsertCursor(ctx, tx, hold.CursorName, hold.CursorKind, hold.Frontier); err != nil {
 		return err
 	}
-	var meta any
-	if len(hold.Metadata) > 0 {
-		meta = hold.Metadata
+	// A binding the protocol already has for this purpose (not this hold's)
+	// is kept inside the hold's metadata, and put back when the hold clears.
+	meta, err := holdBindingMetadata(ctx, tx, hold)
+	if err != nil {
+		return err
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO protocol_cursor_bindings (protocol, purpose, cursor_name, metadata)
@@ -858,17 +904,100 @@ func (s *Store) RecordVersionHold(ctx context.Context, hold VersionHold) error {
 	return tx.Commit(ctx)
 }
 
-// ClearVersionHold deletes a resolved hold: its binding (only if it still
-// names the hold cursor), its freshness row and its cursor row, in one
-// transaction.
+// heldBindingKey is the key of a hold's binding metadata that keeps the
+// binding the hold replaced.
+const heldBindingKey = "replaced_binding"
+
+type replacedBinding struct {
+	CursorName string          `json:"cursor_name"`
+	Metadata   json.RawMessage `json:"metadata,omitempty"`
+}
+
+// holdBindingMetadata is the hold's binding metadata: the refusal, plus the
+// binding the hold replaces, if the protocol has one for this purpose that is
+// not the hold's own. A hold re-recorded over itself keeps what the first
+// recording saved.
+func holdBindingMetadata(ctx context.Context, tx pgx.Tx, hold VersionHold) (any, error) {
+	doc := map[string]json.RawMessage{}
+	if len(hold.Metadata) > 0 {
+		if err := json.Unmarshal(hold.Metadata, &doc); err != nil {
+			return nil, fmt.Errorf("version hold metadata: %w", err)
+		}
+	}
+	var cursorName string
+	var existing []byte
+	err := tx.QueryRow(ctx, `SELECT cursor_name, metadata FROM protocol_cursor_bindings WHERE protocol = $1 AND purpose = $2`,
+		hold.Protocol, HoldBindingPurpose).Scan(&cursorName, &existing)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+	case err != nil:
+		return nil, err
+	case cursorName != hold.CursorName:
+		raw, err := json.Marshal(replacedBinding{CursorName: cursorName, Metadata: existing})
+		if err != nil {
+			return nil, err
+		}
+		doc[heldBindingKey] = raw
+	default:
+		var prev map[string]json.RawMessage
+		if len(existing) > 0 && json.Unmarshal(existing, &prev) == nil {
+			if saved, ok := prev[heldBindingKey]; ok {
+				doc[heldBindingKey] = saved
+			}
+		}
+	}
+	if len(doc) == 0 {
+		return nil, nil
+	}
+	return json.Marshal(doc)
+}
+
+// restoreHoldBinding puts back the binding a hold replaced, or deletes the
+// hold's binding when it replaced none. A binding that no longer names the
+// hold cursor is left alone.
+func restoreHoldBinding(ctx context.Context, tx pgx.Tx, protocol, cursorName string) error {
+	var meta []byte
+	err := tx.QueryRow(ctx, `SELECT metadata FROM protocol_cursor_bindings WHERE protocol = $1 AND purpose = $2 AND cursor_name = $3`,
+		protocol, HoldBindingPurpose, cursorName).Scan(&meta)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var doc map[string]json.RawMessage
+	if len(meta) > 0 {
+		_ = json.Unmarshal(meta, &doc)
+	}
+	if saved, ok := doc[heldBindingKey]; ok {
+		var prev replacedBinding
+		if err := json.Unmarshal(saved, &prev); err != nil {
+			return fmt.Errorf("version hold replaced binding: %w", err)
+		}
+		var prevMeta any
+		if len(prev.Metadata) > 0 && string(prev.Metadata) != "null" {
+			prevMeta = []byte(prev.Metadata)
+		}
+		_, err := tx.Exec(ctx, `UPDATE protocol_cursor_bindings SET cursor_name = $4, metadata = $5::jsonb WHERE protocol = $1 AND purpose = $2 AND cursor_name = $3`,
+			protocol, HoldBindingPurpose, cursorName, prev.CursorName, prevMeta)
+		return err
+	}
+	_, err = tx.Exec(ctx, `DELETE FROM protocol_cursor_bindings WHERE protocol = $1 AND purpose = $2 AND cursor_name = $3`,
+		protocol, HoldBindingPurpose, cursorName)
+	return err
+}
+
+// ClearVersionHold deletes a resolved hold, in one transaction: its binding
+// (only if it still names the hold cursor) goes back to the binding the hold
+// replaced, or is deleted when it replaced none; its freshness row and its
+// cursor row are deleted.
 func (s *Store) ClearVersionHold(ctx context.Context, protocol, cursorName string) error {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `DELETE FROM protocol_cursor_bindings WHERE protocol = $1 AND purpose = $2 AND cursor_name = $3`,
-		protocol, HoldBindingPurpose, cursorName); err != nil {
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := restoreHoldBinding(ctx, tx, protocol, cursorName); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM relay_fold_freshness WHERE cursor_name = $1`, cursorName); err != nil {

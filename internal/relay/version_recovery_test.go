@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -207,9 +208,17 @@ func TestVersionHoldOverrunIsNotCaughtUp(t *testing.T) {
 	for _, row := range []orion.AdapterHealthRow{
 		{Status: "healthy", LastSyncLedger: 12},
 		{Status: "degraded", LastSyncLedger: 11, Error: "contract version refused: protocol=x reason=" + string(reasonHoldOverrun)},
+		// The row an overrun hold itself writes (announceHold at frontier+1,
+		// with the hold marker): it looks like a hold's own row, and only its
+		// reason keeps the overrun on the next start.
+		{Status: "degraded", LastSyncLedger: 11, Error: holdMarker(10) + ": " + (&versions.RefusedError{Protocol: pc.protocol, Ledger: 11, Reason: reasonHoldOverrun}).Error()},
+		// A relay without the hold folded past the frontier and failed
+		// there: its row is degraded too, but it is not the hold's.
+		{Status: "degraded", LastSyncLedger: 12, Error: "project state: rpc timeout"},
+		{Status: "degraded", LastSyncLedger: 11, Error: "project state: rpc timeout"},
 	} {
 		row := row
-		t.Run(row.Status, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s_%d_%s", row.Status, row.LastSyncLedger, strings.Fields(row.Error + " -")[0]), func(t *testing.T) {
 			t.Parallel()
 			allow := allowFor(enforcementCases, nil)
 			r := newEnforcementRun(t, []*AdapterRegistration{pc.registration(t, allow)}, bundlesFor(t, 10, 13, heldScript(t, pc)))
@@ -323,5 +332,21 @@ func TestVersionDiscoveryRecordedOnlyAfterGatePasses(t *testing.T) {
 				t.Fatalf("discovery of a refused contract reached gold: %v", recorded)
 			}
 		})
+	}
+}
+
+// The row a hold writes (its marker, at the refused ledger) is the one row
+// past the frontier that is not an overrun.
+func TestOverranRecognisesOnlyTheHoldsOwnRow(t *testing.T) {
+	t.Parallel()
+	own := orion.AdapterHealthRow{Status: "degraded", LastSyncLedger: 11, Error: holdMarker(10) + ": contract version refused"}
+	if overran(own, 10) {
+		t.Fatal("the hold's own row read as an overrun")
+	}
+	if !overran(orion.AdapterHealthRow{Status: "degraded", LastSyncLedger: 11, Error: holdMarker(9) + ": x"}, 10) {
+		t.Fatal("another hold's marker passed")
+	}
+	if overran(orion.AdapterHealthRow{Status: "healthy", LastSyncLedger: 10}, 10) {
+		t.Fatal("a row at the frontier read as an overrun")
 	}
 }

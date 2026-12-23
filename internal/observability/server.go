@@ -38,6 +38,12 @@ type HealthState struct {
 	// ledger it folded. Its data is as of that ledger, however far
 	// latest_ledger and last_committed_ledger have moved for the others.
 	HeldFrontiers map[string]int64 `json:"held_frontiers,omitempty"`
+	// ExcludedContracts maps a protocol to the contracts excluded from its
+	// fold (a pool whose own build, or whose reserve asset's build, the
+	// version gate refused), each with the refusal. The protocol keeps
+	// folding its other contracts; an excluded pool's data is as of the
+	// ledger before its exclusion.
+	ExcludedContracts map[string]map[string]string `json:"excluded_contracts,omitempty"`
 }
 
 // HealthSnapshot is an immutable copy of HealthState, safe to serialize
@@ -62,6 +68,9 @@ type HealthSnapshot struct {
 	// HeldFrontiers maps a held protocol to its hold frontier: the last
 	// ledger it folded.
 	HeldFrontiers map[string]int64 `json:"held_frontiers,omitempty"`
+	// ExcludedContracts maps a protocol to its excluded contracts and the
+	// refusal of each.
+	ExcludedContracts map[string]map[string]string `json:"excluded_contracts,omitempty"`
 	// Status is "degraded" while any protocol is held, and absent otherwise
 	// (a healthy snapshot is unchanged).
 	Status string `json:"status,omitempty"`
@@ -98,6 +107,7 @@ func (h *HealthState) Snapshot() HealthSnapshot {
 		RawGapLedgers:       h.RawGapLedgers,
 		LastUpdatedAt:       h.LastUpdatedAt,
 		VersionRefusals:     copyRefusals(h.VersionRefusals),
+		ExcludedContracts:   copyExcluded(h.ExcludedContracts),
 	}
 }
 
@@ -183,4 +193,19 @@ func fmtInt(n int) string {
 		b[i] = '-'
 	}
 	return string(b[i:])
+}
+
+func copyExcluded(in map[string]map[string]string) map[string]map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]map[string]string, len(in))
+	for p, m := range in {
+		c := make(map[string]string, len(m))
+		for k, v := range m {
+			c[k] = v
+		}
+		out[p] = c
+	}
+	return out
 }

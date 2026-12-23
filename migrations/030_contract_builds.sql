@@ -26,3 +26,20 @@ ALTER TABLE relay_contract_builds ADD COLUMN IF NOT EXISTS contract_id text GENE
 ALTER TABLE relay_contract_builds ADD COLUMN IF NOT EXISTS executable text GENERATED ALWAYS AS (payload->>'executable') STORED;
 CREATE INDEX IF NOT EXISTS relay_contract_builds_reload ON relay_contract_builds (entity_key, ledger DESC);
 CREATE INDEX IF NOT EXISTS relay_contract_builds_protocol ON relay_contract_builds (protocol);
+
+CREATE TABLE IF NOT EXISTS relay_contract_exclusions (
+    entity_key TEXT NOT NULL,
+    ledger BIGINT NOT NULL,
+    removed BOOLEAN NOT NULL DEFAULT FALSE,
+    payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+    observed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    protocol text GENERATED ALWAYS AS (payload->>'protocol') STORED,
+    contract_id text GENERATED ALWAYS AS (payload->>'contract') STORED,
+    reason text GENERATED ALWAYS AS (payload->>'reason') STORED,
+    PRIMARY KEY (entity_key, ledger)
+);
+ALTER TABLE relay_contract_exclusions ADD COLUMN IF NOT EXISTS protocol text GENERATED ALWAYS AS (payload->>'protocol') STORED;
+ALTER TABLE relay_contract_exclusions ADD COLUMN IF NOT EXISTS contract_id text GENERATED ALWAYS AS (payload->>'contract') STORED;
+ALTER TABLE relay_contract_exclusions ADD COLUMN IF NOT EXISTS reason text GENERATED ALWAYS AS (payload->>'reason') STORED;
+CREATE INDEX IF NOT EXISTS relay_contract_exclusions_reload ON relay_contract_exclusions (entity_key, ledger DESC);
+CREATE INDEX IF NOT EXISTS relay_contract_exclusions_protocol ON relay_contract_exclusions (protocol);

@@ -92,3 +92,43 @@ func TestAdapterHealthReadBack(t *testing.T) {
 		t.Fatalf("row = %+v", row)
 	}
 }
+
+// A protocol's existing live_tail binding survives a hold: the hold replaces
+// it while it stands (recorded again over itself, it keeps the original), and
+// clearing the hold puts the original back, cursor and metadata.
+func TestVersionHoldPreservesExistingBinding(t *testing.T) {
+	pool := newTestPool(t)
+	ctx := context.Background()
+	s := New(pool)
+	const cursor = "main:version_hold:aquarius"
+	close := time.Date(2026, 11, 23, 17, 0, 11, 0, time.UTC)
+	if _, err := pool.Exec(ctx, `DELETE FROM protocol_cursor_bindings`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO protocol_cursor_bindings (protocol, purpose, cursor_name, metadata) VALUES ('aquarius', $1, 'aquarius_live', '{"source":"operator"}')`, HoldBindingPurpose); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := s.RecordVersionHold(ctx, VersionHold{Protocol: "aquarius", CursorName: cursor, CursorKind: "event_backfill",
+			Frontier: int64(100 + i), CloseTime: close, Metadata: []byte(`{"held":true,"reason":"unknown_version"}`)}); err != nil {
+			t.Fatalf("record %d: %v", i, err)
+		}
+	}
+	var bound, reason string
+	if err := pool.QueryRow(ctx, `SELECT cursor_name, metadata->>'reason' FROM protocol_cursor_bindings WHERE protocol = 'aquarius' AND purpose = $1`, HoldBindingPurpose).Scan(&bound, &reason); err != nil {
+		t.Fatalf("binding while held: %v", err)
+	}
+	if bound != cursor || reason != "unknown_version" {
+		t.Fatalf("binding while held = %s %s", bound, reason)
+	}
+	if err := s.ClearVersionHold(ctx, "aquarius", cursor); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+	var source string
+	if err := pool.QueryRow(ctx, `SELECT cursor_name, metadata->>'source' FROM protocol_cursor_bindings WHERE protocol = 'aquarius' AND purpose = $1`, HoldBindingPurpose).Scan(&bound, &source); err != nil {
+		t.Fatalf("binding after clear: %v (the original binding was deleted)", err)
+	}
+	if bound != "aquarius_live" || source != "operator" {
+		t.Fatalf("binding after clear = %s %q, want the original aquarius_live/operator", bound, source)
+	}
+}

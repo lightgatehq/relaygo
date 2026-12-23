@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/lightgatehq/lidapters/bindings"
+	"github.com/lightgatehq/lidapters/versions"
 	"github.com/orion/lightgate-relay/internal/config"
 	"github.com/orion/lightgate-relay/internal/store/orion"
 )
@@ -146,8 +147,37 @@ func (s *Service) restoreFoldCheckpointNamed(ctx context.Context, cursorName str
 		// A restored accumulator carries the builds it was folded with; they
 		// pass the same version gate as a gold hydrate. A refusal holds the
 		// protocol from the ledger after the checkpoint.
+		registerStateAssets(reg, state)
 		if reg.Versions != nil {
-			if err := reg.Versions.CheckBuilds(state.Builds, ledger); err != nil {
+			// The checkpoint's builds are trusted on the same terms as stored
+			// builds: only when an enforcing relay folded through its ledger
+			// (a checkpoint written by a non-enforcing image carries none).
+			// Otherwise every watched contract is read again at the ledger.
+			stored, err := s.storedBuildsAsOf(ctx, reg.Versions.Protocol(), nil, ledger)
+			if err != nil {
+				return 0, false, fmt.Errorf("hydrate verified builds %s: %w", reg.AdapterID, err)
+			}
+			if stored == nil {
+				stored = versions.Builds{}
+			}
+			for id, b := range state.Builds {
+				stored[id] = b
+			}
+			marker, found, err := s.buildsVerifiedThrough(ctx)
+			if err != nil {
+				return 0, false, fmt.Errorf("read builds marker: %w", err)
+			}
+			builds, recs, report, err := s.verifyBuildsAt(ctx, reg, state, stored, ledger, found && marker >= ledger, marker)
+			if err != nil {
+				return 0, false, err
+			}
+			state.Builds = builds
+			reg.startBuildRecords = recs
+			s.logBuildReport(report)
+			excludedState, exclRecs, err := s.excludeRefusedAtRestore(ctx, reg, state, ledger)
+			state = excludedState
+			reg.startBuildRecords = append(reg.startBuildRecords, exclRecs...)
+			if err != nil {
 				refused, ok := asRefusal(err)
 				if !ok {
 					return 0, false, fmt.Errorf("check checkpoint versions %s: %w", reg.AdapterID, err)

@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/lightgatehq/lidapters/bindings"
 	"github.com/lightgatehq/lidapters/versions"
@@ -52,6 +53,10 @@ const maxLedgerEntryKeys = 200
 
 func (s *ledgerEntryBuildSeeder) SeedBuilds(ctx context.Context, contracts []string, ledger int64) (versions.Builds, error) {
 	out := versions.Builds{}
+	asked := make(map[string]struct{}, len(contracts))
+	for _, id := range contracts {
+		asked[id] = struct{}{}
+	}
 	for start := 0; start < len(contracts); start += maxLedgerEntryKeys {
 		end := min(start+maxLedgerEntryKeys, len(contracts))
 		keys := make([]string, 0, end-start)
@@ -65,6 +70,12 @@ func (s *ledgerEntryBuildSeeder) SeedBuilds(ctx context.Context, contracts []str
 		resp, err := s.client.GetLedgerEntries(ctx, protocol.GetLedgerEntriesRequest{Keys: keys})
 		if err != nil {
 			return nil, fmt.Errorf("read contract instances: %w", err)
+		}
+		// The entries are as of the endpoint's latest ledger. Behind the
+		// ledger being folded, they say nothing about it: an instance may
+		// have changed in between.
+		if int64(resp.LatestLedger) < ledger {
+			return nil, fmt.Errorf("read contract instances: endpoint latest ledger %d is behind ledger %d", resp.LatestLedger, ledger)
 		}
 		for _, entry := range resp.Entries {
 			if entry.DataXDR == "" || int64(entry.LastModifiedLedger) > ledger {
@@ -85,6 +96,11 @@ func (s *ledgerEntryBuildSeeder) SeedBuilds(ctx context.Context, contracts []str
 			id, err := strkey.Encode(strkey.VersionByteContract, cid[:])
 			if err != nil {
 				return nil, err
+			}
+			if _, ok := asked[id]; !ok {
+				// Only the contracts asked for: an entry the endpoint
+				// returns for any other key says nothing here.
+				continue
 			}
 			raw, err := xdr.MarshalBase64(cd.Val)
 			if err != nil {
@@ -112,9 +128,17 @@ func (s *Service) seedUnverifiedBuilds(ctx context.Context, reg *AdapterRegistra
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	seeded, err := s.BuildSeeder.SeedBuilds(ctx, ids, ledger)
+	seeded, err := s.seedWithRetry(ctx, ids, ledger)
 	if err != nil {
-		return nil, fmt.Errorf("seed contract builds %s ledger %d: %w", reg.AdapterID, ledger, err)
+		// The endpoint is down or behind. Nothing is seeded: the writes
+		// refuse as missing builds and hold this protocol alone; the other
+		// protocols keep folding, and the catch-up on the next start seeds
+		// again.
+		if s.Logger != nil {
+			s.Logger.Warn("contract build seeding failed; the writes refuse as missing builds",
+				"adapter", reg.AdapterID, "ledger", ledger, "contracts", len(ids), "error", err)
+		}
+		return nil, nil
 	}
 	if len(seeded) == 0 {
 		return nil, nil
@@ -138,4 +162,24 @@ func (s *Service) seedUnverifiedBuilds(ctx context.Context, reg *AdapterRegistra
 		s.Logger.Info("seeded contract builds from ledger entries", "adapter", reg.AdapterID, "ledger", ledger, "contracts", len(seeded))
 	}
 	return state.BuildRecords(reg.Projector.Gate().Protocol(), prior, merged, ledger), nil
+}
+
+// seedRetryDelays are the waits between seeding attempts: a transient
+// endpoint error is retried before the protocol is left to refuse.
+var seedRetryDelays = []time.Duration{200 * time.Millisecond, time.Second, 3 * time.Second}
+
+// seedWithRetry calls the seeder, retrying a failed call after each of
+// seedRetryDelays.
+func (s *Service) seedWithRetry(ctx context.Context, ids []string, ledger int64) (versions.Builds, error) {
+	seeded, err := s.BuildSeeder.SeedBuilds(ctx, ids, ledger)
+	for _, d := range seedRetryDelays {
+		if err == nil || ctx.Err() != nil {
+			break
+		}
+		if serr := sleepContext(ctx, d); serr != nil {
+			return nil, err
+		}
+		seeded, err = s.BuildSeeder.SeedBuilds(ctx, ids, ledger)
+	}
+	return seeded, err
 }

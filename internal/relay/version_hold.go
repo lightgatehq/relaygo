@@ -215,7 +215,7 @@ func (s *Service) announceHold(ctx context.Context, reg *AdapterRegistration, re
 			h.HeldFrontiers[reg.ProtocolID] = ledger - 1
 		})
 	}
-	s.markAdapterFailure(ctx, reg.AdapterID, reg.ContractsTracked(), ledger, refused)
+	s.markAdapterFailure(ctx, reg.AdapterID, reg.ContractsTracked(), ledger, fmt.Errorf("%s: %w", holdMarker(ledger-1), refused))
 }
 
 // asRefusal unwraps a contract-version refusal.
@@ -294,6 +294,9 @@ func (s *Service) adoptHoldsForPinnedRefold(ctx context.Context, startLedger int
 	if s.Registry == nil || s.catchUpFor != "" || s.holdBase != "" || s.ActivityManifestMode {
 		return nil
 	}
+	if err := s.liftExclusionsForRefold(ctx, startLedger); err != nil {
+		return err
+	}
 	if s.holdFrontierReader == nil && s.Store == nil {
 		return nil
 	}
@@ -347,16 +350,28 @@ func (s *Service) adapterHealth(ctx context.Context, adapterID string) (orion.Ad
 	return s.Store.AdapterHealth(ctx, adapterID)
 }
 
+// holdMarker is the text a hold writes into the protocol's adapter_health
+// error, naming its frontier. The row a hold writes is exactly: that marker,
+// at the refused ledger (frontier+1).
+func holdMarker(frontier int64) string {
+	return fmt.Sprintf("version_hold frontier=%d", frontier)
+}
+
 // overran reports whether an adapter's health row shows the protocol was
 // folded past its hold frontier by something that did not honour the hold:
-// a row that is not the degraded one a hold writes, at a later ledger. A hold
-// already recorded as an overrun stays one (its row names the reason), so
-// the next start does not catch up over that gold either.
+// any row at a later ledger than the refused one, or at the refused ledger
+// without this hold's marker. A degraded row is not enough to pass: a relay
+// without the hold writes degraded rows too. A hold already recorded as an
+// overrun stays one (its row names the reason), so the next start does not
+// catch up over that gold either.
 func overran(row orion.AdapterHealthRow, frontier int64) bool {
 	if strings.Contains(row.Error, "reason="+string(reasonHoldOverrun)) {
 		return true
 	}
-	return row.Status != "degraded" && row.LastSyncLedger > frontier
+	if row.LastSyncLedger <= frontier {
+		return false
+	}
+	return row.LastSyncLedger != frontier+1 || !strings.Contains(row.Error, holdMarker(frontier))
 }
 
 // resumeHeldProtocols runs before the first fold of a resume that hydrated
@@ -364,8 +379,8 @@ func overran(row orion.AdapterHealthRow, frontier int64) bool {
 //
 //   - frontier at or past the cursor: the hold is resolved (nothing to catch
 //     up); the row is deleted unless the protocol is held again right now.
-//   - its adapter_health row is not the degraded row the hold wrote and
-//     names a ledger past the frontier: something folded the protocol while
+//   - its adapter_health row is not the row the hold wrote (its marker, at
+//     the refused ledger) and names a ledger past the frontier: something folded the protocol while
 //     it was held (a rollback to a relay without the hold). It stays held
 //     (hold_overrun) and is not caught up: the held range must be rebuilt by
 //     a pinned re-fold.
@@ -474,6 +489,7 @@ func (s *Service) catchUp(ctx context.Context, adapterID string, frontier, curso
 		persistBatchFn:       s.persistBatchFn,
 		advanceCursor:        s.advanceCursor,
 		loadConfigFn:         s.loadConfigFn,
+		buildsMarkerReader:   s.buildsMarkerReader,
 		holdBase:             s.holdBaseName(),
 		catchUpFor:           adapterID,
 	}

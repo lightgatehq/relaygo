@@ -91,7 +91,7 @@ func (p *Projector) Extract(rawMeta []byte) ([]bindings.ContractDataChange, time
 // the single fold thread.
 func (p *Projector) ProjectExtractedWithConfig(prior *bindings.LedgerState, changes []bindings.ContractDataChange, closeTime time.Time, ledgerSeq int64) (*bindings.LedgerState, []bindings.ConfigRecord, error) {
 	var err error
-	owned, gated := p.split(changes)
+	owned, gated := p.split(prior, changes)
 
 	// The version gate runs BEFORE the adapter sees anything. Every instance
 	// write must carry a build approved for the contract's role, and every
@@ -126,11 +126,15 @@ func (p *Projector) ProjectExtractedWithConfig(prior *bindings.LedgerState, chan
 	}
 	// The verified builds are host-carried: whatever the adapter returned in
 	// the field is replaced by what the gate verified.
-	if next == nil && len(builds) > 0 {
+	if next == nil && (len(builds) > 0 || (prior != nil && len(prior.Excluded) > 0)) {
 		next = &bindings.LedgerState{}
 	}
 	if next != nil {
 		next.Builds = builds
+		// Exclusions are host-carried like builds.
+		if prior != nil {
+			next.Excluded = prior.Excluded
+		}
 	}
 
 	var records []bindings.ConfigRecord
@@ -147,10 +151,19 @@ func (p *Projector) ProjectExtractedWithConfig(prior *bindings.LedgerState, chan
 // what the version gate inspects (gated): every owned change, plus changes to
 // contracts the host bound to a role without the adapter owning their
 // storage (a factory whose events drive discovery).
-func (p *Projector) split(changes []bindings.ContractDataChange) (owned, gated []bindings.ContractDataChange) {
+func (p *Projector) split(prior *bindings.LedgerState, changes []bindings.ContractDataChange) (owned, gated []bindings.ContractDataChange) {
 	owned = make([]bindings.ContractDataChange, 0, len(changes))
 	gated = make([]bindings.ContractDataChange, 0, len(changes))
+	var excluded map[string]string
+	if prior != nil {
+		excluded = prior.Excluded
+	}
 	for _, change := range changes {
+		// An excluded contract is out of this protocol's fold: neither the
+		// gate nor the adapter sees its changes.
+		if _, ok := excluded[change.ContractID]; ok {
+			continue
+		}
 		if p.adapter.OwnsContract(change.ContractID) {
 			owned = append(owned, change)
 			gated = append(gated, change)
@@ -170,7 +183,7 @@ func (p *Projector) split(changes []bindings.ContractDataChange) (owned, gated [
 // contract's build from outside the fold (a ledger-entry read of its
 // instance) asks here which contracts to look up before projecting.
 func (p *Projector) UnverifiedContracts(prior *bindings.LedgerState, changes []bindings.ContractDataChange) []string {
-	_, gated := p.split(changes)
+	_, gated := p.split(prior, changes)
 	instance := map[string]struct{}{}
 	for _, c := range gated {
 		if versions.IsInstanceWrite(c) {

@@ -104,7 +104,17 @@ type AdapterRegistration struct {
 	// gate (a discovery of a contract running an unapproved build is never
 	// recorded).
 	pendingDiscoveries []orion.DiscoveredContractWrite
-	Adapter            ProtocolAdapter
+	// unratified are the discovered contracts not (yet) ratified: their
+	// refusals exclude them instead of holding the protocol.
+	unratified map[string]struct{}
+	// startBuildRecords are the builds verified at the resume point (seeded
+	// before folding); they persist with the first ledger folded.
+	startBuildRecords []bindings.ConfigRecord
+	// liftedExclusions tombstone, with the first ledger a pinned re-fold
+	// folds, the exclusions recorded inside its range: the re-fold decides
+	// them again (see liftExclusionsForRefold).
+	liftedExclusions []bindings.ConfigRecord
+	Adapter          ProtocolAdapter
 	// Projector is the relay-owned, protocol-agnostic state core that folds each
 	// ledger's bronze raw_meta into typed state via the injected adapter's
 	// DecodeState. It replaces the retired cross-process DB round-trip state reader.
@@ -922,7 +932,7 @@ func (r *Registry) Get(adapterID string) (*AdapterRegistration, bool) {
 // package.
 func (r *Registry) ConfigSchemas() []bindings.ConfigTableSchema {
 	// The host's own verified-build records persist through the same engine.
-	out := []bindings.ConfigTableSchema{state.BuildSchema}
+	out := []bindings.ConfigTableSchema{state.BuildSchema, state.ExclusionSchema}
 	for _, reg := range r.all {
 		if reg.Projector == nil {
 			continue

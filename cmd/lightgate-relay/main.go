@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -51,6 +52,8 @@ func runRelay(args []string) {
 	var configPath string
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	fs.StringVar(&configPath, "config", "relay.yaml", "path to relay config")
+	fs.BoolVar(&seedContractBuildsOnly, "seed-contract-builds", false,
+		"contract-build migration step: verify every watched contract's build at the committed cursor through LIGHTGATE_RPC_URL, write them with the builds marker, print the report and exit (run with the relay stopped)")
 	fs.Parse(args)
 
 	if err := runRelayComposition(configPath, defaultRelayComposition()); err != nil {
@@ -208,7 +211,7 @@ func buildAndRunService(ctx context.Context, cfg *config.RelayConfig, bronze, go
 	var buildSeeder relay.BuildSeeder
 	if buildRPC := strings.TrimSpace(os.Getenv("LIGHTGATE_RPC_URL")); buildRPC != "" {
 		entries := relay.NewLedgerEntriesClient(buildRPC)
-		defer entries.Close()
+		defer func() { _ = entries.Close() }()
 		buildSeeder = relay.NewLedgerEntryBuildSeeder(entries)
 	}
 	svc := &relay.Service{
@@ -229,11 +232,30 @@ func buildAndRunService(ctx context.Context, cfg *config.RelayConfig, bronze, go
 			return relay.NewRegistry(cfg.Registry, gold.Pool(), cfg.NetworkPassphrase)
 		},
 	}
+	if seedContractBuildsOnly {
+		reports, err := svc.SeedContractBuilds(ctx)
+		if err != nil {
+			return fmt.Errorf("seed contract builds: %w", err)
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(reports); err != nil {
+			return err
+		}
+		if bad := relay.BuildReportProblems(reports); bad > 0 {
+			return fmt.Errorf("seed contract builds: %d contract(s) refused or unverified; their protocols hold at start (see the report)", bad)
+		}
+		return nil
+	}
 	if err := svc.Run(ctx); err != nil {
 		return fmt.Errorf("run relay: %w", err)
 	}
 	return nil
 }
+
+// seedContractBuildsOnly runs the contract-build migration step instead of
+// the relay (-seed-contract-builds).
+var seedContractBuildsOnly bool
 
 // runDiscoverPools is the one-shot PoolFactory enumeration path: read the
 // configured factory contracts' storage via a ledger-pinned GetLedgerEntries

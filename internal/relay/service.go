@@ -19,7 +19,6 @@ import (
 	"github.com/orion/lightgate-relay/internal/db"
 	"github.com/orion/lightgate-relay/internal/observability"
 	"github.com/orion/lightgate-relay/internal/outbox"
-	"github.com/orion/lightgate-relay/internal/relay/state"
 	"github.com/orion/lightgate-relay/internal/store/orion"
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
@@ -167,6 +166,13 @@ type Service struct {
 	// clearCursorFn overrides the gold delete of a resolved hold (tests): it
 	// gets the hold cursor name.
 	clearCursorFn func(ctx context.Context, name string) error
+	// newExclusions counts the contracts this service excluded from a fold
+	// (a chunk child's are not reconciled by its parent; see
+	// chunked_replay.go).
+	newExclusions int
+	// buildsMarkerReader overrides the gold read of the builds marker
+	// (tests): it gets the main cursor name.
+	buildsMarkerReader func(ctx context.Context, cursorName string) (int64, bool, error)
 	// adapterHealthReader overrides the gold read of an adapter's health row
 	// (tests).
 	adapterHealthReader func(ctx context.Context, adapterID string) (orion.AdapterHealthRow, bool, error)
@@ -697,26 +703,59 @@ func (s *Service) seedConfigState(ctx context.Context, cursor int64) error {
 		// The verified builds come back with the state: a write after the
 		// restart to a contract with no persisted build refuses as a missing
 		// build, exactly as it would have before the restart.
+		// The reserve assets the restored state names are registered (and
+		// bound to the asset role) before their stored builds are checked,
+		// exactly as the fold registers them before each ledger: a stored
+		// asset build is otherwise checked against no role.
+		registerStateAssets(reg, seed)
 		var builds versions.Builds
-		if reg.Versions != nil {
-			b, err := state.HydrateBuilds(reg.Versions.Protocol(), records)
+		if reg.Versions != nil && cursor > 0 {
+			// The builds in force at the resume point, trusted only when an
+			// enforcing relay folded through it; otherwise read again (see
+			// build_verify.go).
+			stored, err := s.storedBuildsAsOf(ctx, reg.Versions.Protocol(), records, cursor)
 			if err != nil {
 				return fmt.Errorf("hydrate verified builds %s: %w", reg.AdapterID, err)
 			}
+			marker, found, err := s.buildsVerifiedThrough(ctx)
+			if err != nil {
+				return fmt.Errorf("read builds marker: %w", err)
+			}
+			b, recs, report, err := s.verifyBuildsAt(ctx, reg, seed, stored, cursor, found && marker >= cursor, marker)
+			if err != nil {
+				return err
+			}
 			builds = b
+			reg.startBuildRecords = recs
+			s.logBuildReport(report)
 		}
-		if seed == nil && len(builds) == 0 {
+		if seed == nil && len(builds) == 0 && !s.hasStoredExclusions(reg, records) {
 			continue
 		}
 		if seed == nil {
 			seed = &bindings.LedgerState{}
 		}
 		seed.Builds = builds
+		if reg.Versions != nil {
+			// Exclusions in force at the resume point come back with the
+			// builds.
+			excluded, err := s.storedExclusionsAsOf(ctx, reg.Versions.Protocol(), records, cursor)
+			if err != nil {
+				return fmt.Errorf("hydrate excluded contracts %s: %w", reg.AdapterID, err)
+			}
+			seed.Excluded = excluded
+			s.announceExclusions(reg, excluded)
+		}
 		// After a restart the builds come from gold, not from instance writes:
 		// they pass the same gate. A refusal holds the protocol at the ledger
 		// after the cursor it resumed from.
 		if reg.Versions != nil {
-			if err := reg.Versions.CheckBuilds(seed.Builds, cursor); err != nil {
+			// A restored build the list now refuses is decided like a fold's
+			// refusal: one pool's alone excludes that pool, else it holds.
+			excludedSeed, exclRecs, err := s.excludeRefusedAtRestore(ctx, reg, seed, cursor)
+			seed = excludedSeed
+			reg.startBuildRecords = append(reg.startBuildRecords, exclRecs...)
+			if err != nil {
 				refused, ok := asRefusal(err)
 				if !ok {
 					return fmt.Errorf("check hydrated versions %s: %w", reg.AdapterID, err)
@@ -846,10 +885,12 @@ func (s *Service) seedDiscoveredContracts(ctx context.Context) error {
 			return fmt.Errorf("load pending discovered contracts %s: %w", reg.ProtocolID, err)
 		}
 		if len(pending) > 0 {
+			freshPending := unboundContracts(reg, pending)
 			if err := bindDiscovered(reg, pending); err != nil {
 				return fmt.Errorf("seed pending discoveries %s: %w", reg.ProtocolID, err)
 			}
 			reg.RegisterOwned(pending...)
+			reg.markUnratified(freshPending...)
 			if reg.DiscoveryAutoRatify {
 				if reg.PendingRatification == nil {
 					reg.PendingRatification = map[string]struct{}{}
@@ -973,9 +1014,14 @@ func (s *Service) applyDiscoveries(ctx context.Context, ledgerSeq int64, foundBy
 		// later ratification would need a replay from first_seen_ledger to
 		// recover the history. Owned is not served: routing still only sees
 		// ratified (live=true) contracts.
+		// Unratified until ratified: a refusal of its build, or of a reserve
+		// asset only it lists, excludes the pool, never the protocol. A
+		// discovered contract that config already names is not.
+		fresh := unboundContracts(reg, ids)
 		if err := bindDiscovered(reg, ids); err != nil {
 			return fmt.Errorf("discovered contracts %s ledger %d: %w", reg.AdapterID, ledgerSeq, err)
 		}
+		reg.markUnratified(fresh...)
 		if reg.RegisterOwned != nil {
 			reg.RegisterOwned(ids...)
 		}
@@ -1060,6 +1106,9 @@ func (s *Service) ratifyEligibleDiscoveries(ctx context.Context, ledgerSeq int64
 		}
 		if len(flipped) > 0 {
 			reg.AddPools(flipped)
+			for _, id := range flipped {
+				delete(reg.unratified, id)
+			}
 		}
 		for _, id := range eligible {
 			delete(reg.PendingRatification, id)
@@ -1237,8 +1286,22 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 			if projErr != nil {
 				return projErr
 			}
-			next, records, projErr = reg.Projector.ProjectExtractedWithConfig(reg.priorState, changes, closeTime, bundle.LedgerSeq)
+			next, records, projErr = s.projectWithExclusions(ctx, reg, changes, bundle.LedgerSeq, func() (*bindings.LedgerState, []bindings.ConfigRecord, error) {
+				return reg.Projector.ProjectExtractedWithConfig(reg.priorState, changes, closeTime, bundle.LedgerSeq)
+			})
 			records = append(seededRecords, records...)
+			if projErr == nil && len(reg.startBuildRecords) > 0 {
+				// Builds verified at the resume point persist with the first
+				// ledger folded after it.
+				records = append(reg.startBuildRecords, records...)
+				reg.startBuildRecords = nil
+			}
+			if projErr == nil && len(reg.liftedExclusions) > 0 {
+				// Tombstones first: an exclusion this re-fold makes again
+				// overwrites its own.
+				records = append(reg.liftedExclusions, records...)
+				reg.liftedExclusions = nil
+			}
 		}
 		if projErr != nil {
 			if refused, ok := asRefusal(projErr); ok {

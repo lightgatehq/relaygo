@@ -638,23 +638,69 @@ only per named token (`stellar_asset: true` with `contract:`).
   contract's role) and every other write (its contract must have a verified
   build: an instance write in the same ledger, or one carried from earlier).
   Verified builds ride the fold state, fold checkpoints and chunk seeds, and
-  are persisted per ledger in `relay_contract_builds`, which a restart
-  hydrates and re-checks. A write to a contract with no verified build
-  refuses as `missing_version`.
+  are persisted per ledger in `relay_contract_builds`. A write to a contract
+  with no verified build refuses as `missing_version`.
+- **Builds tied to the ledger.** Every advance of the main cursor also moves
+  the builds marker `<cursor>:contract_builds` to the same ledger, in the
+  same transaction. A restart (or a checkpoint restore) loads the builds in
+  force at its resume point (`relay_contract_builds` as of that ledger) and
+  trusts them only if the marker is at or past it: an enforcing relay folded
+  through it. Otherwise (gold advanced by a relay without enforcement, a
+  checkpoint from one, a pinned start past an upgrade) every watched
+  contract is read again as a ledger entry at the resume point; with no
+  endpoint the start fails and names the migration step below.
+- **Contract-build migration step.** `lightgate-relay -seed-contract-builds`
+  (relay stopped; `LIGHTGATE_RPC_URL` required) reads every watched
+  contract's instance at the committed cursor, checks it against the list,
+  writes the builds with the marker at the cursor in one transaction, and
+  prints a JSON report (`stored`, `seeded`, `unverified` or `refused` per
+  contract). It exits non-zero if any contract is refused or unverified;
+  those protocols hold at start. It does not fold or move the cursor. Run it
+  once before the first enforcing start on existing gold.
 - **Seeding.** With `LIGHTGATE_RPC_URL` set, a contract seen without a
   verified build has its instance read as a ledger entry; the build is
-  accepted only if the entry was last modified at or before the ledger being
-  folded, and it passes the same gate.
+  accepted only if the endpoint's latest ledger is at or past the ledger
+  being folded, the entry was last modified at or before it, and it passes
+  the same gate. A failed read is retried (0.2 s, 1 s, 3 s); if it still
+  fails, nothing is seeded, the writes refuse as `missing_version` and only
+  the protocols that needed the read are held.
+- **Pool exclusion.** A refusal that is one pool's alone excludes that pool
+  instead of holding the protocol: a discovered pool not yet ratified
+  (its own build, or any write of it), the share token of such an AMM pool,
+  and a reserve asset refused as unknown or wrong role (every pool listing
+  it is excluded, configured pools included, with the assets only excluded
+  pools list). A missing asset build excludes only if every pool listing it
+  is unratified. Any other refusal holds the protocol: the shared contracts
+  (factory, router, manager, backstop, oracle and feeds, vault, stake,
+  comet) and a configured or ratified pool's own build. The excluded
+  contracts' changes are dropped before the gate and the adapter see them,
+  and the ledger is folded again without them; the exclusion persists in
+  `relay_contract_exclusions` at its ledger, rides the fold state and
+  checkpoints, and is hydrated as of the resume point. Visible as
+  `excluded_contracts` in `/healthz`, `lightgate_relay_contract_excluded{adapter_id,contract}`
+  and a warning. An excluded pool's gold stays as of the ledger before the
+  exclusion: no row is written for it after that ledger, so nothing
+  unverified reaches gold, and its earlier rows were folded under an
+  approved build. A chunk that excludes a contract does not reconcile the
+  main cursor (later chunks started without it); fold that range serially.
+- **Backfill after approval.** Approve the build or asset in a reviewed
+  release, then run a pinned re-fold of the protocol from at or before the
+  exclusion ledger. The re-fold tombstones the exclusions recorded inside
+  its range and folds the pool's writes under the new list; anything the new
+  list still refuses is excluded again at the same ledger.
 - **Hold.** A refusal holds that protocol only. Before the hold takes
   effect, every folded ledger is committed and the frontier (the last ledger
   the protocol folded) is recorded in one transaction: cursor
   `<cursor>:version_hold:<adapter>`, its `relay_fold_freshness` row, and a
-  `protocol_cursor_bindings` row (`live_tail`) naming that cursor. If that
+  `protocol_cursor_bindings` row (`live_tail`) naming that cursor (a
+  binding it replaces is kept in the hold's metadata and restored when the
+  hold clears). If that
   fails, nothing is marked, the fold stops, and the ledger is re-folded and
   refused again. Discoveries of the refused ledger are not recorded.
 - **Visibility.** `/healthz` reads `status: degraded` with
   `version_refusals` and `held_frontiers` (200; `?held=fail` answers 503),
-  the protocol's `adapter_health` row is degraded and names the refusal, and
+  the protocol's `adapter_health` row is degraded and names the refusal
+  behind the marker `version_hold frontier=<F>`, and
   `lightgate_relay_contract_version_refused{adapter_id}` is 1. When every protocol is held the
   main cursor stops at the last ledger anything folded. Readers that want a
   protocol's own freshness resolve it through `protocol_cursor_bindings`.
@@ -668,7 +714,9 @@ only per named token (`stellar_asset: true` with `contract:`).
   hold: it folds the protocol past the frontier, and the gold it writes over
   (frontier, then] may be incomplete or come from an unchecked build. The
   next enforcing start detects this (the protocol's `adapter_health` row is
-  healthy past the frontier), holds the protocol as `hold_overrun`, and does
+  past the frontier and is not the hold's own row, which is at frontier+1
+  and carries `version_hold frontier=<F>`; any status, degraded included),
+  holds the protocol as `hold_overrun`, and does
   not catch it up. Rebuild the range with a pinned re-fold from the
   frontier.
 
