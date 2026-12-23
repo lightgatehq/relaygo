@@ -22,9 +22,13 @@ func mustProjector(adapter bindings.ProtocolAdapter, passphrase string) *state.P
 
 // seededFixturePool is the prior state of a synthetic-bronze fold: the pool,
 // whose storage the synthetic bronze writes without its contract instance,
-// carries the fixture build as a hydrated pool would.
+// carries the fixture build as a hydrated pool would, with the verified
+// build a hydrated restart carries for it.
 func seededFixturePool(pool string) *bindings.LedgerState {
-	return &bindings.LedgerState{Pools: []contracts.PoolState{{ContractID: pool, WasmHash: cvtest.FixtureBuild}}}
+	return &bindings.LedgerState{
+		Pools:  []contracts.PoolState{{ContractID: pool, WasmHash: cvtest.FixtureBuild}},
+		Builds: map[string]bindings.ContractBuild{pool: {Executable: cvtest.FixtureBuild}},
+	}
 }
 
 // withPoolInstance adds the pool's contract-instance write, running build, to

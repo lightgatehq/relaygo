@@ -775,6 +775,111 @@ func (s *Store) MarkAdapterFailure(ctx context.Context, adapterID, version strin
 	return err
 }
 
+// AdapterHealthRow is the part of an adapter_health row the relay reads back.
+type AdapterHealthRow struct {
+	Status         string
+	LastSyncLedger int64
+	Error          string
+}
+
+// AdapterHealth reads one adapter's health row.
+func (s *Store) AdapterHealth(ctx context.Context, adapterID string) (AdapterHealthRow, bool, error) {
+	var row AdapterHealthRow
+	var ledger *int64
+	var errText *string
+	err := s.pool.QueryRow(ctx, `
+		SELECT status::text, last_sync_ledger, error FROM adapter_health WHERE adapter_id = $1
+	`, adapterID).Scan(&row.Status, &ledger, &errText)
+	if err == pgx.ErrNoRows {
+		return AdapterHealthRow{}, false, nil
+	}
+	if err != nil {
+		return AdapterHealthRow{}, false, err
+	}
+	if ledger != nil {
+		row.LastSyncLedger = *ledger
+	}
+	if errText != nil {
+		row.Error = *errText
+	}
+	return row, true, nil
+}
+
+// VersionHold is a protocol held by a contract-version refusal, as the relay
+// records it in gold: its frontier cursor row (the last ledger it folded) and
+// fold-freshness row, and a protocol_cursor_bindings row binding the
+// protocol's live_tail freshness to that frontier cursor, so a reader that
+// resolves a protocol's freshness through the bindings sees the frontier, not
+// the main cursor the other protocols keep advancing.
+type VersionHold struct {
+	Protocol   string
+	CursorName string
+	CursorKind string
+	Frontier   int64
+	CloseTime  time.Time
+	// Metadata is the binding row's metadata (JSON): the refusal.
+	Metadata []byte
+}
+
+// HoldBindingPurpose is the protocol_cursor_bindings purpose a hold binds.
+const HoldBindingPurpose = "live_tail"
+
+// RecordVersionHold writes a hold's frontier cursor, its freshness row and
+// its binding in one transaction.
+func (s *Store) RecordVersionHold(ctx context.Context, hold VersionHold) error {
+	if hold.Frontier <= 0 {
+		return fmt.Errorf("version hold frontier must be > 0")
+	}
+	if hold.CloseTime.IsZero() {
+		return fmt.Errorf("version hold frontier %d requires its committed close time", hold.Frontier)
+	}
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := upsertFoldFreshnessIndexedAt(ctx, tx, hold.CursorName, hold.Frontier, hold.CloseTime); err != nil {
+		return err
+	}
+	if err := upsertCursor(ctx, tx, hold.CursorName, hold.CursorKind, hold.Frontier); err != nil {
+		return err
+	}
+	var meta any
+	if len(hold.Metadata) > 0 {
+		meta = hold.Metadata
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO protocol_cursor_bindings (protocol, purpose, cursor_name, metadata)
+		VALUES ($1, $2, $3, $4::jsonb)
+		ON CONFLICT (protocol, purpose) DO UPDATE SET cursor_name = EXCLUDED.cursor_name, metadata = EXCLUDED.metadata
+	`, hold.Protocol, HoldBindingPurpose, hold.CursorName, meta); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// ClearVersionHold deletes a resolved hold: its binding (only if it still
+// names the hold cursor), its freshness row and its cursor row, in one
+// transaction.
+func (s *Store) ClearVersionHold(ctx context.Context, protocol, cursorName string) error {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `DELETE FROM protocol_cursor_bindings WHERE protocol = $1 AND purpose = $2 AND cursor_name = $3`,
+		protocol, HoldBindingPurpose, cursorName); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM relay_fold_freshness WHERE cursor_name = $1`, cursorName); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM cursors WHERE name = $1`, cursorName); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func upsertProtocol(ctx context.Context, tx pgx.Tx, write AdapterLedgerWrite) error {
 	display := write.ProtocolDisplayName
 	if strings.TrimSpace(display) == "" {

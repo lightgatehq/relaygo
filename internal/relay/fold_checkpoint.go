@@ -12,7 +12,10 @@ import (
 	"github.com/orion/lightgate-relay/internal/store/orion"
 )
 
-const foldStateSchemaVersion = 1
+// foldStateSchemaVersion 2: the state carries the verified contract builds
+// (LedgerState.Builds). A version-1 checkpoint has none, so every write after
+// restoring it would refuse as a missing build: it is not resumable.
+const foldStateSchemaVersion = 2
 
 // RelayStateConfigFingerprint hashes the config identity a fold checkpoint
 // depends on — schema version, network passphrase, and the registry block.
@@ -144,7 +147,7 @@ func (s *Service) restoreFoldCheckpointNamed(ctx context.Context, cursorName str
 		// pass the same version gate as a gold hydrate. A refusal holds the
 		// protocol from the ledger after the checkpoint.
 		if reg.Versions != nil {
-			if err := reg.Versions.CheckState(state, ledger); err != nil {
+			if err := reg.Versions.CheckBuilds(state.Builds, ledger); err != nil {
 				refused, ok := asRefusal(err)
 				if !ok {
 					return 0, false, fmt.Errorf("check checkpoint versions %s: %w", reg.AdapterID, err)

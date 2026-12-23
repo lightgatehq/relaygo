@@ -511,7 +511,10 @@ func syntheticFixtureGate(rawMeta []byte, poolContract, oracleContract string) (
 	if err := gate.Bind(versions.RoleOracle, oracleContract); err != nil {
 		return nil, nil, err
 	}
-	prior := &bindings.LedgerState{Pools: []contracts.PoolState{{ContractID: poolContract, WasmHash: syntheticPoolBuild}}}
+	prior := &bindings.LedgerState{
+		Pools:  []contracts.PoolState{{ContractID: poolContract, WasmHash: syntheticPoolBuild}},
+		Builds: map[string]bindings.ContractBuild{poolContract: {Executable: syntheticPoolBuild}},
+	}
 	return gate, prior, nil
 }
 

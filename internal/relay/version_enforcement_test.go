@@ -201,6 +201,16 @@ func (pc protocolCase) registrationWith(t *testing.T, allow *contractversions.Al
 	return &AdapterRegistration{ProtocolID: pc.protocol, AdapterID: pc.protocol, Adapter: adapter, Projector: projector, Versions: gate}
 }
 
+// buildRecord is the persisted verified-build row a restart hydrates.
+func (pc protocolCase) buildRecord(t *testing.T, build string) bindings.ConfigRecord {
+	t.Helper()
+	recs := state.BuildRecords(pc.protocol, nil, versions.Builds{pc.contract(t): {Executable: build, Ledger: 5}}, 5)
+	if len(recs) != 1 {
+		t.Fatalf("build records = %v", recs)
+	}
+	return recs[0]
+}
+
 func allowFor(cases []protocolCase, extra map[string][]string) *contractversions.Allowlist {
 	m := map[string][]versions.Allowance{}
 	for _, pc := range cases {
@@ -575,7 +585,7 @@ func TestVersionWrongRoleRefuses(t *testing.T) {
 			t.Run(pc.protocol+"/"+build[:8], func(t *testing.T) {
 				t.Parallel()
 				m := map[string][]versions.Allowance{pc.protocol: append(pc.allowances(),
-					versions.Allowance{Role: versions.RoleAsset, StellarAsset: true, Name: "reserve asset", Evidence: "test"})}
+					versions.Allowance{Role: versions.RoleAsset, StellarAsset: true, Contract: pc.contract(t), Name: "reserve asset", Evidence: "test"})}
 				script := ledgerScript{10: {pc.protocol: pc.create(t, build)}}
 				r := newEnforcementRun(t, []*AdapterRegistration{pc.registration(t, contractversions.FromAllowances(m))}, bundlesFor(t, 9, 10, script))
 				r.fold(t, 9, 10)
@@ -595,12 +605,9 @@ func TestVersionHydrateThenUnknownRefuses(t *testing.T) {
 	t.Parallel()
 	for _, pc := range enforcementCases {
 		pc := pc
-		// Hydrated builds ride the pool slices of state; a protocol whose
-		// watched role is not a pool (FXDAO vaults) carries none, and its
-		// vaults are verified on their instance writes only.
-		if pc.role == versions.RolePool {
-			hydrateUnknownAndMissing(t, pc)
-		}
+		// Verified builds persist for every role (relay_contract_builds),
+		// not only for contracts an adapter keeps a pool record of.
+		hydrateUnknownAndMissing(t, pc)
 		t.Run(pc.protocol+"/hydrated_known_then_unknown", func(t *testing.T) {
 			t.Parallel()
 			script := ledgerScript{
@@ -609,7 +616,7 @@ func TestVersionHydrateThenUnknownRefuses(t *testing.T) {
 			}
 			r := newEnforcementRun(t, []*AdapterRegistration{pc.registration(t, allowFor(enforcementCases, nil))}, bundlesFor(t, 20, 22, script))
 			r.svc.loadConfigFn = func(context.Context) ([]bindings.ConfigRecord, error) {
-				return []bindings.ConfigRecord{{Kind: pc.protocol + "_build", EntityKey: pc.contract(t), Payload: []byte(buildApproved)}}, nil
+				return []bindings.ConfigRecord{pc.buildRecord(t, buildApproved)}, nil
 			}
 			if err := r.svc.seedConfigState(context.Background(), 20); err != nil {
 				t.Fatal(err)
@@ -631,7 +638,7 @@ func hydrateUnknownAndMissing(t *testing.T, pc protocolCase) {
 		script := ledgerScript{21: {pc.protocol: pc.write(t)}}
 		r := newEnforcementRun(t, []*AdapterRegistration{pc.registration(t, allowFor(enforcementCases, nil))}, bundlesFor(t, 20, 21, script))
 		r.svc.loadConfigFn = func(context.Context) ([]bindings.ConfigRecord, error) {
-			return []bindings.ConfigRecord{{Kind: pc.protocol + "_build", EntityKey: pc.contract(t), Payload: []byte(buildUnknown)}}, nil
+			return []bindings.ConfigRecord{pc.buildRecord(t, buildUnknown)}, nil
 		}
 		if err := r.svc.seedConfigState(context.Background(), 20); err != nil {
 			t.Fatal(err)
@@ -649,7 +656,7 @@ func hydrateUnknownAndMissing(t *testing.T, pc protocolCase) {
 		t.Parallel()
 		r := newEnforcementRun(t, []*AdapterRegistration{pc.registration(t, allowFor(enforcementCases, nil))}, bundlesFor(t, 20, 21, nil))
 		r.svc.loadConfigFn = func(context.Context) ([]bindings.ConfigRecord, error) {
-			return []bindings.ConfigRecord{{Kind: pc.protocol + "_build", EntityKey: pc.contract(t), Payload: nil}}, nil
+			return []bindings.ConfigRecord{pc.buildRecord(t, "")}, nil
 		}
 		if err := r.svc.seedConfigState(context.Background(), 20); err != nil {
 			t.Fatal(err)
@@ -745,12 +752,17 @@ func TestVersionHeldProtocolRecoversOnceApproved(t *testing.T) {
 					return 0, false, nil
 				}
 				r.svc.loadConfigFn = func(context.Context) ([]bindings.ConfigRecord, error) {
-					return []bindings.ConfigRecord{{Kind: pc.protocol + "_build", EntityKey: pc.contract(t), Payload: []byte(buildApproved)}}, nil
+					return []bindings.ConfigRecord{pc.buildRecord(t, buildApproved)}, nil
 				}
 				r.svc.RegistryFactory = func() (*Registry, error) {
 					reg := &Registry{byAdapterID: map[string]*AdapterRegistration{}}
 					reg.add(pc.registration(t, allow))
 					return reg, nil
+				}
+				var cleared []string
+				r.svc.clearCursorFn = func(_ context.Context, name string) error {
+					cleared = append(cleared, name)
+					return nil
 				}
 				// The main cursor resumed at 13; the protocol's frontier is 10.
 				if err := r.svc.resumeHeldProtocols(context.Background(), 13); err != nil {
@@ -764,10 +776,15 @@ func TestVersionHeldProtocolRecoversOnceApproved(t *testing.T) {
 					if got := r.goldLedgers(pc.protocol); !equalLedgers(got, []int64{11, 12, 13}) {
 						t.Fatalf("catch-up gold ledgers = %v, want [11 12 13]", got)
 					}
-					if reg.holdFrontier == nil || *reg.holdFrontier != 13 {
-						t.Fatalf("recovered frontier = %v, want 13", reg.holdFrontier)
+					// Caught up to the cursor: the hold row is deleted, so the
+					// next start has nothing to catch up.
+					if reg.holdFrontier != nil || !equalStrings(cleared, []string{holdCursorName("main", pc.protocol)}) {
+						t.Fatalf("recovered hold not cleared: frontier=%v cleared=%v", reg.holdFrontier, cleared)
 					}
 					return
+				}
+				if len(cleared) != 0 {
+					t.Fatalf("still-held protocol's hold row was deleted: %v", cleared)
 				}
 				if reg.hold == nil || reg.hold.Refusal.Ledger != 11 || reg.hold.Refusal.Reason != versions.ReasonUnknown {
 					t.Fatalf("unapproved build must stay held at 11, got %+v", reg.hold)
@@ -892,14 +909,10 @@ func TestVersionCarriedStateBuildIsChecked(t *testing.T) {
 	t.Parallel()
 	for _, pc := range enforcementCases {
 		pc := pc
-		if pc.role != versions.RolePool {
-			// State carries builds for pools only (see hydrateUnknownAndMissing).
-			continue
-		}
 		t.Run(pc.protocol, func(t *testing.T) {
 			t.Parallel()
 			reg := pc.registration(t, allowFor(enforcementCases, nil))
-			reg.priorState = &bindings.LedgerState{Pools: []contracts.PoolState{{ContractID: pc.contract(t), WasmHash: buildUnknown}}}
+			reg.priorState = &bindings.LedgerState{Builds: versions.Builds{pc.contract(t): {Executable: buildUnknown}}}
 			r := newEnforcementRun(t, []*AdapterRegistration{reg}, bundlesFor(t, 30, 31, ledgerScript{31: {pc.protocol: pc.write(t)}}))
 			r.fold(t, 30, 31)
 			requireRefusal(t, r, pc, versions.ReasonUnknown, buildUnknown, 31)
@@ -923,7 +936,7 @@ func TestVersionCheckpointRestoreIsChecked(t *testing.T) {
 		t.Fatal(err)
 	}
 	enc := func(pc protocolCase, build string) orion.LoadedFoldCheckpoint {
-		cp, err := encodeLedgerState(pc.protocol, 40, fp, &bindings.LedgerState{Pools: []contracts.PoolState{{ContractID: pc.contract(t), WasmHash: build}}})
+		cp, err := encodeLedgerState(pc.protocol, 40, fp, &bindings.LedgerState{Builds: versions.Builds{pc.contract(t): {Executable: build}}})
 		if err != nil {
 			t.Fatal(err)
 		}

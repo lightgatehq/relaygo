@@ -199,6 +199,18 @@ func buildAndRunService(ctx context.Context, cfg *config.RelayConfig, bronze, go
 	if bronze != nil {
 		repo = bronze
 	}
+	// A watched contract whose instance was last written before the relay
+	// started folding it has no verified build, and its first write holds the
+	// protocol (missing_version). With a GetLedgerEntries endpoint the relay
+	// reads such a contract's instance instead, and accepts the build only
+	// when the entry is no newer than the ledger being folded. The endpoint
+	// is LIGHTGATE_RPC_URL; without one, nothing is seeded.
+	var buildSeeder relay.BuildSeeder
+	if buildRPC := strings.TrimSpace(os.Getenv("LIGHTGATE_RPC_URL")); buildRPC != "" {
+		entries := relay.NewLedgerEntriesClient(buildRPC)
+		defer entries.Close()
+		buildSeeder = relay.NewLedgerEntryBuildSeeder(entries)
+	}
 	svc := &relay.Service{
 		Config:               cfg,
 		Repo:                 repo,
@@ -209,6 +221,7 @@ func buildAndRunService(ctx context.Context, cfg *config.RelayConfig, bronze, go
 		Health:               health,
 		Logger:               slog.Default(),
 		RPCURL:               os.Getenv("LIGHTGATE_RPC_URL"),
+		BuildSeeder:          buildSeeder,
 		CoverageRefreshEvery: 30 * time.Second,
 		// Chunked replay builds one fresh registry per chunk child (adapters
 		// carry mutable owned-sets) — same inputs as the registry above.

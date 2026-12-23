@@ -130,6 +130,11 @@ func TestAutoRatifyGatedOnAdmissionFloor(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("discover: %v", err)
 	}
+	// The discovery row is recorded once the ledger's fold of the protocol
+	// passes the version gate (the fold itself is not run here).
+	if err := svc.recordPendingDiscoveries(ctx, registration, 500); err != nil {
+		t.Fatalf("record discovery: %v", err)
+	}
 	registration.priorState = &bindings.LedgerState{Pools: []contracts.PoolState{{ContractID: poolID, OracleContract: oracleID}}}
 	if err := svc.ratifyEligibleDiscoveries(ctx, 500); err != nil {
 		t.Fatalf("ratify eval at 500: %v", err)

@@ -34,6 +34,10 @@ type HealthState struct {
 	// that holds it (protocol, contract, role, hash, ledger). Absent when no
 	// protocol is held, so a healthy snapshot is unchanged.
 	VersionRefusals map[string]string `json:"version_refusals,omitempty"`
+	// HeldFrontiers maps a held protocol to its hold frontier: the last
+	// ledger it folded. Its data is as of that ledger, however far
+	// latest_ledger and last_committed_ledger have moved for the others.
+	HeldFrontiers map[string]int64 `json:"held_frontiers,omitempty"`
 }
 
 // HealthSnapshot is an immutable copy of HealthState, safe to serialize
@@ -55,6 +59,12 @@ type HealthSnapshot struct {
 	// that holds it (protocol, contract, role, hash, ledger). Absent when no
 	// protocol is held, so a healthy snapshot is unchanged.
 	VersionRefusals map[string]string `json:"version_refusals,omitempty"`
+	// HeldFrontiers maps a held protocol to its hold frontier: the last
+	// ledger it folded.
+	HeldFrontiers map[string]int64 `json:"held_frontiers,omitempty"`
+	// Status is "degraded" while any protocol is held, and absent otherwise
+	// (a healthy snapshot is unchanged).
+	Status string `json:"status,omitempty"`
 }
 
 // Update runs fn under the write lock; fn must not retain the pointer.
@@ -68,7 +78,13 @@ func (h *HealthState) Update(fn func(*HealthState)) {
 func (h *HealthState) Snapshot() HealthSnapshot {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
+	status := ""
+	if len(h.VersionRefusals) > 0 {
+		status = "degraded"
+	}
 	return HealthSnapshot{
+		Status:              status,
+		HeldFrontiers:       copyFrontiers(h.HeldFrontiers),
 		Pipeline:            h.Pipeline,
 		Source:              h.Source,
 		ResolvedSourceType:  h.ResolvedSourceType,
@@ -83,6 +99,17 @@ func (h *HealthState) Snapshot() HealthSnapshot {
 		LastUpdatedAt:       h.LastUpdatedAt,
 		VersionRefusals:     copyRefusals(h.VersionRefusals),
 	}
+}
+
+func copyFrontiers(in map[string]int64) map[string]int64 {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]int64, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 func copyRefusals(in map[string]string) map[string]string {
@@ -107,8 +134,11 @@ func StartMetricsServer(port int, reg *prometheus.Registry) *http.Server {
 }
 
 // StartHealthServer serves /healthz: 503 when the database ping fails,
-// otherwise the JSON health snapshot. Runs in a background goroutine;
-// returns the server for shutdown.
+// otherwise the JSON health snapshot. A held protocol reads as status
+// "degraded" with its refusal and frontier, at 200 so a liveness probe does
+// not restart a relay that is correctly holding one protocol; /healthz?held=fail
+// answers 503 while any protocol is held, for a check that must page on it.
+// Runs in a background goroutine; returns the server for shutdown.
 func StartHealthServer(port int, db *pgxpool.Pool, state *HealthState) *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -119,7 +149,11 @@ func StartHealthServer(port int, db *pgxpool.Pool, state *HealthState) *http.Ser
 			return
 		}
 		w.Header().Set("content-type", "application/json")
-		_ = json.NewEncoder(w).Encode(state.Snapshot())
+		snap := state.Snapshot()
+		if snap.Status == "degraded" && r.URL.Query().Get("held") == "fail" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+		_ = json.NewEncoder(w).Encode(snap)
 	})
 	srv := &http.Server{Addr: addr(port), Handler: mux}
 	go func() { _ = srv.ListenAndServe() }()

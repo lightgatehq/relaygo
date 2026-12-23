@@ -626,6 +626,52 @@ keys `allow_unknown_v2`, `v2_wasm_hashes`, `aquarius.pool_wasm_hashes`,
 `aquarius.allow_unknown_wasm` and `soroswap.pair_wasm_hashes` are startup
 errors.
 
+#### Contract-version enforcement
+
+Every contract a protocol folds is bound to a role (pool, oracle, feed,
+backstop, comet, factory, router, share token, asset, vault) and the
+allow-list approves builds per role. A Stellar Asset Contract is approved
+only per named token (`stellar_asset: true` with `contract:`).
+
+- **Verified builds.** Each ledger, before the adapter decodes anything, the
+  projector checks every instance write (its build must be approved for the
+  contract's role) and every other write (its contract must have a verified
+  build: an instance write in the same ledger, or one carried from earlier).
+  Verified builds ride the fold state, fold checkpoints and chunk seeds, and
+  are persisted per ledger in `relay_contract_builds`, which a restart
+  hydrates and re-checks. A write to a contract with no verified build
+  refuses as `missing_version`.
+- **Seeding.** With `LIGHTGATE_RPC_URL` set, a contract seen without a
+  verified build has its instance read as a ledger entry; the build is
+  accepted only if the entry was last modified at or before the ledger being
+  folded, and it passes the same gate.
+- **Hold.** A refusal holds that protocol only. Before the hold takes
+  effect, every folded ledger is committed and the frontier (the last ledger
+  the protocol folded) is recorded in one transaction: cursor
+  `<cursor>:version_hold:<adapter>`, its `relay_fold_freshness` row, and a
+  `protocol_cursor_bindings` row (`live_tail`) naming that cursor. If that
+  fails, nothing is marked, the fold stops, and the ledger is re-folded and
+  refused again. Discoveries of the refused ledger are not recorded.
+- **Visibility.** `/healthz` reads `status: degraded` with
+  `version_refusals` and `held_frontiers` (200; `?held=fail` answers 503),
+  the protocol's `adapter_health` row is degraded and names the refusal, and
+  `lightgate_relay_contract_version_refused{adapter_id}` is 1. When every protocol is held the
+  main cursor stops at the last ledger anything folded. Readers that want a
+  protocol's own freshness resolve it through `protocol_cursor_bindings`.
+- **Recovery.** On resume, a held protocol is caught up alone over
+  (frontier, cursor] once its build is approved, then rejoins and its hold
+  rows are deleted; refused again, it stays held. A catch-up that fails for
+  another reason holds only that protocol (`catch_up_failed`). A pinned
+  re-fold (`replay.start_ledger` at or before frontier+1) deletes the hold
+  rows once it commits past the frontier with the protocol healthy.
+- **Rollback during a hold.** A relay without enforcement does not honour the
+  hold: it folds the protocol past the frontier, and the gold it writes over
+  (frontier, then] may be incomplete or come from an unchecked build. The
+  next enforcing start detects this (the protocol's `adapter_health` row is
+  healthy past the frontier), holds the protocol as `hold_overrun`, and does
+  not catch it up. Rebuild the range with a pinned re-fold from the
+  frontier.
+
 Defaults matter:
 
 - `Registry.Blend.Enabled` defaults to `true`

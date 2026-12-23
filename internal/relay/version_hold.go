@@ -2,12 +2,15 @@ package relay
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/lightgatehq/lidapters/versions"
 	"github.com/orion/lightgate-relay/internal/observability"
+	"github.com/orion/lightgate-relay/internal/store/orion"
 )
 
 // Contract-version holds.
@@ -80,6 +83,23 @@ func (s *Service) anyHeld() bool {
 	return false
 }
 
+// allHeld reports whether every registration that folds state is held: the
+// relay then folds nothing, and its main cursor must not advance.
+func (s *Service) allHeld() bool {
+	if s.Registry == nil {
+		return false
+	}
+	all := s.Registry.All()
+	for _, reg := range all {
+		// A registration without a projector writes without a gate; it is
+		// never held, so the cursor keeps moving for it.
+		if reg.Projector == nil || reg.hold == nil {
+			return false
+		}
+	}
+	return len(all) > 0
+}
+
 // HeldRefusals lists the refusals of every held protocol, in registration
 // order.
 func (s *Service) HeldRefusals() []*versions.RefusedError {
@@ -102,11 +122,77 @@ func (s *Service) HeldRefusals() []*versions.RefusedError {
 // one, else the refused ledger's (the first ledger of a run whose predecessor
 // is not in bronze, e.g. a lake-sourced replay) — the freshness of the hold
 // row only, never of the main cursor.
+//
+// The hold is durable before it takes effect: every ledger folded before the
+// frontier is committed and the frontier row is written FIRST, and only then
+// is the protocol marked held. If either write fails nothing is marked, the
+// error stops the fold, and the refused ledger is re-folded (and refused
+// again) from the last committed cursor — a transient database error can
+// neither lose the hold nor let the main cursor carry the protocol past the
+// refusal.
 func (s *Service) holdRegistration(ctx context.Context, reg *AdapterRegistration, refused *versions.RefusedError, ledger int64, frontierClose, refusedClose time.Time) error {
 	if reg.hold != nil {
 		return nil
 	}
+	frontier := ledger - 1
+	persisted := false
+	if frontier > 0 && (s.Store != nil || s.advanceCursor != nil) && !s.ActivityManifestMode {
+		// Commit every ledger already folded before the frontier is recorded,
+		// so the frontier never claims a ledger whose rows are still in memory.
+		if err := s.flushPersist(ctx); err != nil {
+			return fmt.Errorf("hold %s at ledger %d: commit folded ledgers: %w", reg.AdapterID, ledger, err)
+		}
+		if frontierClose.IsZero() && s.Repo != nil {
+			if b, err := s.Repo.GetRawLedgerBundle(ctx, frontier); err == nil && b != nil {
+				frontierClose = b.CloseTime
+			}
+		}
+		if frontierClose.IsZero() {
+			frontierClose = refusedClose
+		}
+		if frontierClose.IsZero() {
+			return fmt.Errorf("hold %s at ledger %d: no close time for frontier ledger %d", reg.AdapterID, ledger, frontier)
+		}
+		if err := s.recordHold(ctx, reg, refused, frontier, frontierClose); err != nil {
+			return fmt.Errorf("record version hold frontier %s at ledger %d: %w", reg.AdapterID, frontier, err)
+		}
+		persisted = true
+	}
 	reg.hold = &versionHold{Ledger: ledger, Refusal: refused}
+	if persisted {
+		f := frontier
+		reg.holdFrontier = &f
+	}
+	reg.clearHoldAfter = nil
+	s.announceHold(ctx, reg, refused, ledger)
+	return nil
+}
+
+// recordHold writes the hold's frontier row, its freshness row and its
+// protocol_cursor_bindings row in one gold transaction. With the test seam
+// advanceCursor set, the frontier goes through it alone.
+func (s *Service) recordHold(ctx context.Context, reg *AdapterRegistration, refused *versions.RefusedError, frontier int64, closeTime time.Time) error {
+	name := holdCursorName(s.holdBaseName(), reg.AdapterID)
+	if s.advanceCursor != nil || s.Store == nil {
+		return s.cursorAdvancer()(ctx, name, s.Config.Cursor.Kind, frontier, closeTime)
+	}
+	meta, err := json.Marshal(map[string]any{
+		"held": true, "reason": string(refused.Reason), "refused_ledger": refused.Ledger,
+		"contract": refused.Contract, "role": string(refused.Role), "executable": string(refused.Executable),
+	})
+	if err != nil {
+		return err
+	}
+	return s.Store.RecordVersionHold(ctx, orion.VersionHold{
+		Protocol: reg.ProtocolID, CursorName: name, CursorKind: s.Config.Cursor.Kind,
+		Frontier: frontier, CloseTime: closeTime, Metadata: meta,
+	})
+}
+
+// announceHold makes a hold visible: the error log, the failure counter and
+// the version-refused gauge, the health snapshot's version_refusals, and the
+// protocol's adapter_health row (degraded, naming the refusal).
+func (s *Service) announceHold(ctx context.Context, reg *AdapterRegistration, refused *versions.RefusedError, ledger int64) {
 	if s.Logger != nil {
 		s.Logger.Error("contract version refused: protocol held; other protocols continue",
 			"adapter", reg.AdapterID, "protocol", refused.Protocol, "contract", refused.Contract,
@@ -123,35 +209,13 @@ func (s *Service) holdRegistration(ctx context.Context, reg *AdapterRegistration
 				h.VersionRefusals = map[string]string{}
 			}
 			h.VersionRefusals[reg.ProtocolID] = refused.Error()
+			if h.HeldFrontiers == nil {
+				h.HeldFrontiers = map[string]int64{}
+			}
+			h.HeldFrontiers[reg.ProtocolID] = ledger - 1
 		})
 	}
 	s.markAdapterFailure(ctx, reg.AdapterID, reg.ContractsTracked(), ledger, refused)
-	frontier := ledger - 1
-	if frontier <= 0 || (s.Store == nil && s.advanceCursor == nil) || s.ActivityManifestMode {
-		return nil
-	}
-	// Commit every ledger already folded before the frontier is recorded, so
-	// the frontier never claims a ledger whose rows are still in memory.
-	if err := s.flushPersist(ctx); err != nil {
-		return err
-	}
-	if frontierClose.IsZero() && s.Repo != nil {
-		if b, err := s.Repo.GetRawLedgerBundle(ctx, frontier); err == nil && b != nil {
-			frontierClose = b.CloseTime
-		}
-	}
-	if frontierClose.IsZero() {
-		frontierClose = refusedClose
-	}
-	if frontierClose.IsZero() {
-		return fmt.Errorf("hold %s at ledger %d: no close time for frontier ledger %d", reg.AdapterID, ledger, frontier)
-	}
-	if err := s.cursorAdvancer()(ctx, holdCursorName(s.holdBaseName(), reg.AdapterID), s.Config.Cursor.Kind, frontier, frontierClose); err != nil {
-		return fmt.Errorf("record version hold frontier %s at ledger %d: %w", reg.AdapterID, frontier, err)
-	}
-	f := frontier
-	reg.holdFrontier = &f
-	return nil
 }
 
 // asRefusal unwraps a contract-version refusal.
@@ -163,30 +227,152 @@ func asRefusal(err error) (*versions.RefusedError, bool) {
 	return nil, false
 }
 
-// advanceResolvedHoldFrontiers moves a recovered protocol's persisted hold
-// frontier up with the main cursor, so a later resume does not catch it up
-// over ledgers it has already folded.
-func (s *Service) advanceResolvedHoldFrontiers(ctx context.Context, cursor int64, closeTime time.Time) error {
-	if s.Registry == nil || (s.Store == nil && s.advanceCursor == nil) || closeTime.IsZero() {
-		return nil
+// Hold reasons the relay records itself, beside the gate's refusals.
+const (
+	// reasonCatchUpFailed: the catch-up over the held range failed for a
+	// reason other than a refusal (bronze or lake unavailable, a database
+	// error). The protocol stays held at its frontier; the next start retries.
+	reasonCatchUpFailed versions.Reason = "catch_up_failed"
+	// reasonHoldOverrun: the protocol's gold moved past its hold frontier
+	// while the hold row says it is held — a relay that does not honour the
+	// hold (a rollback to a build without enforcement) folded it in the
+	// meantime. Its gold over (frontier, now] may have gaps and may have come
+	// from an unchecked build, so it is not caught up automatically: run a
+	// pinned re-fold from the frontier.
+	reasonHoldOverrun versions.Reason = "hold_overrun"
+)
+
+// relayHold holds a protocol for a reason the relay itself found, without
+// writing a new frontier (the persisted one stands).
+func (s *Service) relayHold(ctx context.Context, reg *AdapterRegistration, reason versions.Reason, frontier int64, detail error) {
+	refused := &versions.RefusedError{Protocol: reg.ProtocolID, Ledger: frontier + 1, Reason: reason}
+	reg.hold = &versionHold{Ledger: frontier + 1, Refusal: refused}
+	f := frontier
+	reg.holdFrontier = &f
+	if s.Logger != nil {
+		s.Logger.Error("protocol stays held at its version-hold frontier", "adapter", reg.AdapterID, "reason", string(reason), "frontier", frontier, "error", detail)
 	}
-	for _, reg := range s.Registry.All() {
-		if reg.hold != nil || reg.holdFrontier == nil || *reg.holdFrontier >= cursor {
-			continue
+	s.announceHold(ctx, reg, refused, frontier+1)
+}
+
+// clearHold deletes a resolved hold row (and its freshness row).
+func (s *Service) clearHold(ctx context.Context, reg *AdapterRegistration) error {
+	name := holdCursorName(s.holdBaseName(), reg.AdapterID)
+	clear := s.clearCursorFn
+	if clear == nil {
+		if s.Store == nil {
+			return nil
 		}
-		if err := s.cursorAdvancer()(ctx, holdCursorName(s.holdBaseName(), reg.AdapterID), s.Config.Cursor.Kind, cursor, closeTime); err != nil {
-			return fmt.Errorf("advance resolved version hold %s: %w", reg.AdapterID, err)
+		clear = func(ctx context.Context, name string) error {
+			return s.Store.ClearVersionHold(ctx, reg.ProtocolID, name)
 		}
-		c := cursor
-		reg.holdFrontier = &c
+	}
+	if err := clear(ctx, name); err != nil {
+		return fmt.Errorf("clear resolved version hold %s: %w", reg.AdapterID, err)
+	}
+	reg.holdFrontier = nil
+	reg.clearHoldAfter = nil
+	if s.Metrics != nil {
+		s.Metrics.VersionRefused.WithLabelValues(reg.AdapterID).Set(0)
+	}
+	if s.Health != nil {
+		s.Health.Update(func(h *observability.HealthState) {
+			delete(h.VersionRefusals, reg.ProtocolID)
+			delete(h.HeldFrontiers, reg.ProtocolID)
+		})
 	}
 	return nil
 }
 
+// adoptHoldsForPinnedRefold runs before a pinned re-fold (replay with an
+// explicit start ledger). A protocol whose hold frontier is at or after the
+// ledger before the start is re-folded over its whole held range by this run;
+// once the run commits past the frontier with the protocol healthy, its hold
+// row is deleted (clearRefoldedHolds). A frontier before start-1 is left
+// alone: the run does not cover (frontier, start).
+func (s *Service) adoptHoldsForPinnedRefold(ctx context.Context, startLedger int64) error {
+	if s.Registry == nil || s.catchUpFor != "" || s.holdBase != "" || s.ActivityManifestMode {
+		return nil
+	}
+	if s.holdFrontierReader == nil && s.Store == nil {
+		return nil
+	}
+	for _, reg := range s.Registry.All() {
+		frontier, found, err := s.holdFrontier(ctx, reg)
+		if err != nil {
+			return fmt.Errorf("read version hold frontier %s: %w", reg.AdapterID, err)
+		}
+		if !found {
+			continue
+		}
+		if frontier+1 < startLedger {
+			if s.Logger != nil {
+				s.Logger.Warn("pinned re-fold starts after a held protocol's frontier; its hold row is kept",
+					"adapter", reg.AdapterID, "frontier", frontier, "start_ledger", startLedger)
+			}
+			continue
+		}
+		f := frontier
+		reg.clearHoldAfter = &f
+	}
+	return nil
+}
+
+// clearRefoldedHolds deletes the hold rows a pinned re-fold has resolved: the
+// relay just committed cursor, past the protocol's frontier, with the
+// protocol healthy.
+func (s *Service) clearRefoldedHolds(ctx context.Context, cursor int64) error {
+	if s.Registry == nil {
+		return nil
+	}
+	for _, reg := range s.Registry.All() {
+		if reg.hold != nil || reg.clearHoldAfter == nil || cursor <= *reg.clearHoldAfter {
+			continue
+		}
+		if err := s.clearHold(ctx, reg); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// adapterHealth reads an adapter's health row from gold.
+func (s *Service) adapterHealth(ctx context.Context, adapterID string) (orion.AdapterHealthRow, bool, error) {
+	if s.adapterHealthReader != nil {
+		return s.adapterHealthReader(ctx, adapterID)
+	}
+	if s.Store == nil {
+		return orion.AdapterHealthRow{}, false, nil
+	}
+	return s.Store.AdapterHealth(ctx, adapterID)
+}
+
+// overran reports whether an adapter's health row shows the protocol was
+// folded past its hold frontier by something that did not honour the hold:
+// a row that is not the degraded one a hold writes, at a later ledger. A hold
+// already recorded as an overrun stays one (its row names the reason), so
+// the next start does not catch up over that gold either.
+func overran(row orion.AdapterHealthRow, frontier int64) bool {
+	if strings.Contains(row.Error, "reason="+string(reasonHoldOverrun)) {
+		return true
+	}
+	return row.Status != "degraded" && row.LastSyncLedger > frontier
+}
+
 // resumeHeldProtocols runs before the first fold of a resume that hydrated
-// from gold at cursor. Each protocol whose persisted hold frontier is behind
-// the cursor is caught up alone over (frontier, cursor] and then rejoins; one
-// that is refused again stays held.
+// from gold at cursor. For each protocol with a hold row:
+//
+//   - frontier at or past the cursor: the hold is resolved (nothing to catch
+//     up); the row is deleted unless the protocol is held again right now.
+//   - its adapter_health row is not the degraded row the hold wrote and
+//     names a ledger past the frontier: something folded the protocol while
+//     it was held (a rollback to a relay without the hold). It stays held
+//     (hold_overrun) and is not caught up: the held range must be rebuilt by
+//     a pinned re-fold.
+//   - otherwise it is caught up alone over (frontier, cursor] and rejoins,
+//     and its row is deleted. Refused again, it stays held at the refusal.
+//     A catch-up that fails for any other reason holds only this protocol
+//     (catch_up_failed); the other protocols start.
 func (s *Service) resumeHeldProtocols(ctx context.Context, cursor int64) error {
 	if s.Registry == nil || s.ActivityManifestMode || s.catchUpFor != "" {
 		return nil
@@ -204,34 +390,40 @@ func (s *Service) resumeHeldProtocols(ctx context.Context, cursor int64) error {
 		}
 		f := frontier
 		reg.holdFrontier = &f
-		if reg.hold != nil || frontier >= cursor {
+		if reg.hold != nil {
+			continue
+		}
+		if frontier >= cursor {
+			if err := s.clearHold(ctx, reg); err != nil {
+				return err
+			}
+			continue
+		}
+		row, healthFound, err := s.adapterHealth(ctx, reg.AdapterID)
+		if err != nil {
+			return fmt.Errorf("read adapter health %s: %w", reg.AdapterID, err)
+		}
+		if healthFound && overran(row, frontier) {
+			s.relayHold(ctx, reg, reasonHoldOverrun, frontier, fmt.Errorf("adapter_health is %s at ledger %d, past the hold frontier %d", row.Status, row.LastSyncLedger, frontier))
 			continue
 		}
 		s.Logger.Info("catching up a protocol held by a contract-version refusal",
 			"adapter", reg.AdapterID, "from_ledger", frontier+1, "to_ledger", cursor)
 		caught, err := s.catchUp(ctx, reg.AdapterID, frontier, cursor)
 		if err != nil {
-			return err
+			s.relayHold(ctx, reg, reasonCatchUpFailed, frontier, err)
+			continue
 		}
 		if caught.hold != nil {
 			// Still refused: adopt the hold; the main fold skips it.
 			reg.hold = caught.hold
-			if s.Metrics != nil {
-				s.Metrics.VersionRefused.WithLabelValues(reg.AdapterID).Set(1)
-			}
-			if s.Health != nil {
-				s.Health.Update(func(h *observability.HealthState) {
-					if h.VersionRefusals == nil {
-						h.VersionRefusals = map[string]string{}
-					}
-					h.VersionRefusals[reg.ProtocolID] = caught.hold.Refusal.Error()
-				})
-			}
+			s.announceHold(ctx, reg, caught.hold.Refusal, caught.hold.Ledger)
 			continue
 		}
-		c := cursor
-		caught.holdFrontier = &c
 		s.Registry.replace(caught)
+		if err := s.clearHold(ctx, caught); err != nil {
+			return err
+		}
 		s.Logger.Info("protocol caught up; rejoining the shared fold", "adapter", reg.AdapterID, "ledger", cursor)
 	}
 	return nil
@@ -272,6 +464,7 @@ func (s *Service) catchUp(ctx context.Context, adapterID string, frontier, curso
 		Health:               &observability.HealthState{},
 		Logger:               s.Logger.With("catch_up", adapterID),
 		RPCURL:               s.RPCURL,
+		BuildSeeder:          s.BuildSeeder,
 		CoverageRefreshEvery: 24 * time.Hour,
 		RegistryFactory:      s.RegistryFactory,
 		OpenCDPSource:        s.OpenCDPSource,

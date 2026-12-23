@@ -94,7 +94,17 @@ type AdapterRegistration struct {
 	// holdFrontier is the persisted hold frontier loaded at startup (nil when
 	// none): the last ledger this protocol folded healthily before a refusal.
 	holdFrontier *int64
-	Adapter      ProtocolAdapter
+	// clearHoldAfter is set by a pinned re-fold that starts at or before the
+	// ledger after this protocol's hold frontier: once the relay commits past
+	// that frontier with the protocol healthy, the hold row is deleted (the
+	// re-fold has rebuilt the held range, so there is nothing to catch up).
+	clearHoldAfter *int64
+	// pendingDiscoveries are this ledger's factory discoveries, recorded in
+	// gold only after the protocol's fold of the ledger passes the version
+	// gate (a discovery of a contract running an unapproved build is never
+	// recorded).
+	pendingDiscoveries []orion.DiscoveredContractWrite
+	Adapter            ProtocolAdapter
 	// Projector is the relay-owned, protocol-agnostic state core that folds each
 	// ledger's bronze raw_meta into typed state via the injected adapter's
 	// DecodeState. It replaces the retired cross-process DB round-trip state reader.
@@ -911,7 +921,8 @@ func (r *Registry) Get(adapterID string) (*AdapterRegistration, bool) {
 // routing) and renders the config migration from them, importing no protocol
 // package.
 func (r *Registry) ConfigSchemas() []bindings.ConfigTableSchema {
-	var out []bindings.ConfigTableSchema
+	// The host's own verified-build records persist through the same engine.
+	out := []bindings.ConfigTableSchema{state.BuildSchema}
 	for _, reg := range r.all {
 		if reg.Projector == nil {
 			continue

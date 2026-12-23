@@ -233,7 +233,9 @@ func (s *Service) runReplayChunked(ctx context.Context, startLedger, endLedger i
 		return fmt.Errorf("reconcile main cursor after chunked replay: %w", err)
 	}
 	s.Logger.Info("chunked replay complete: cursor reconciled", "cursor", s.Config.Cursor.Name, "ledger", endLedger)
-	return nil
+	// No chunk held a protocol (checked above), so a pinned re-fold over a
+	// held protocol's frontier has rebuilt its range: delete its hold row.
+	return s.clearRefoldedHolds(ctx, endLedger)
 }
 
 // buildChunkChild wires one chunk's child Service: the parent's Config copied
@@ -271,6 +273,7 @@ func (s *Service) buildChunkChild(p chunkPlan) (*Service, error) {
 		Health:          s.Health,
 		Logger:          s.Logger.With("chunk_start", p.Start, "chunk_end", p.End),
 		RPCURL:          s.RPCURL,
+		BuildSeeder:     s.BuildSeeder,
 		// Children also start a watchCoverage ticker in runReplay; park theirs
 		// effectively forever so the parent's stays the only refresher — K
 		// tickers would multiply the COUNT(*) coverage scans for no signal.

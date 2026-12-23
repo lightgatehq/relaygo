@@ -223,6 +223,12 @@ func goldenPrior() *bindings.LedgerState {
 			{ContractID: goldenFixedPool, BackstopContract: goldenBackstop, PoolStatus: "active", Reserves: fixed, WasmHash: cvtest.MainnetBlendPoolBuild},
 			{ContractID: goldenYBXPool, BackstopContract: goldenBackstop, PoolStatus: "admin_active", Reserves: ybx, WasmHash: cvtest.MainnetBlendPoolBuild},
 		},
+		// The verified pool builds, as a restart hydrates them. Every other
+		// contract the window writes is seeded (svc.BuildSeeder).
+		Builds: versions.Builds{
+			goldenFixedPool: {Executable: cvtest.MainnetBlendPoolBuild},
+			goldenYBXPool:   {Executable: cvtest.MainnetBlendPoolBuild},
+		},
 	}
 }
 
@@ -268,6 +274,9 @@ func newGoldenService(t *testing.T, store *orion.Store) *Service {
 		Metrics:  observability.NewRelayMetrics(prometheus.NewRegistry()),
 		Health:   &observability.HealthState{},
 		Logger:   slog.New(slog.DiscardHandler),
+		// The window starts mid-history, after the backstop's and the
+		// tokens' instances were last written.
+		BuildSeeder: cvtest.Seeder{},
 	}
 	svc.persistBatchFn = func(ctx context.Context, cursorLedger int64, batch []orion.LedgerPersist) error {
 		return store.PersistLedgers(ctx, svc.Config.Cursor.Name, svc.Config.Cursor.Kind, cursorLedger, batch)

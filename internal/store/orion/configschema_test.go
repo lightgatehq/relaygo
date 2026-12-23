@@ -2,6 +2,7 @@ package orion
 
 import (
 	"github.com/orion/lightgate-relay/internal/contractversions/cvtest"
+	"github.com/orion/lightgate-relay/internal/relay/state"
 	"os"
 	"path/filepath"
 	"testing"
@@ -69,5 +70,19 @@ func TestAquariusConfigDDLMatchesCommittedMigration(t *testing.T) {
 	if string(got) != want {
 		t.Fatalf("committed 024_aquarius_config.sql has drifted from the adapter ConfigSchema manifest.\n"+
 			"Regenerate it from orion.RenderConfigDDL(reg.ConfigSchemas()).\n--- want (manifest) ---\n%s\n--- got (committed) ---\n%s", want, string(got))
+	}
+}
+
+// TestContractBuildDDLMatchesCommittedMigration is the drift guard for the
+// relay's own verified-build table (030).
+func TestContractBuildDDLMatchesCommittedMigration(t *testing.T) {
+	want := RenderConfigDDL("030", []bindings.ConfigTableSchema{state.BuildSchema})
+	path := filepath.Join("..", "..", "..", "migrations", "030_contract_builds.sql")
+	got, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		t.Fatalf("read committed migration: %v", err)
+	}
+	if string(got) != want {
+		t.Fatalf("committed 030_contract_builds.sql has drifted from state.BuildSchema.\n--- want ---\n%s\n--- got ---\n%s", want, string(got))
 	}
 }

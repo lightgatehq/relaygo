@@ -268,7 +268,8 @@ func (s *Service) runReplayCDP(ctx context.Context) error {
 }
 
 // resolveCDPRange fixes the replay window. A nonzero start_ledger is a first
-// run and never consults gold. A zero start_ledger is resume-only: the named
+// run and never resumes from gold (it reads only the version-hold rows it may
+// resolve). A zero start_ledger is resume-only: the named
 // gold cursor must exist, the latest complete checkpoint at/before it is
 // restored, and the source reopens at checkpoint+1 — never re-fetching or
 // re-folding committed ledgers, and never resolving an end from bronze or a
@@ -280,6 +281,11 @@ func (s *Service) resolveCDPRange(ctx context.Context) (int64, int64, error) {
 	}
 	startLedger := s.Config.Replay.StartLedger
 	if startLedger > 0 {
+		// The one gold read of a first run: hold rows a pinned re-fold
+		// resolves (see adoptHoldsForPinnedRefold).
+		if err := s.adoptHoldsForPinnedRefold(ctx, startLedger); err != nil {
+			return 0, 0, err
+		}
 		return startLedger, endLedger, nil
 	}
 

@@ -110,6 +110,9 @@ func TestRelayRestart_ConfigReloadResolvesValuation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hydrate config: %v", err)
 	}
+	// The relay hydrates the verified builds alongside the config (they
+	// persist in relay_contract_builds): the pool's build as of the floor.
+	seed.Builds = floorState.Builds
 	greenProjector := mustProjector(greenAdapter, networkPassphrase())
 	greenState, err := greenProjector.Project(seed, activityMeta, restartSeq)
 	if err != nil {
@@ -180,7 +183,7 @@ func TestRelayRestart_PriceUnavailableSuppressesSummary(t *testing.T) {
 
 	// Floor fold → the full config records (map + prices + pool + reserve).
 	floorProjector := mustProjector(newAdapter(), networkPassphrase())
-	_, configRecords, err := floorProjector.ProjectWithConfig(seededFixturePool(bronze.PoolContract), bronze.RawMeta, floorSeq)
+	floorState, configRecords, err := floorProjector.ProjectWithConfig(seededFixturePool(bronze.PoolContract), bronze.RawMeta, floorSeq)
 	if err != nil {
 		t.Fatalf("project floor: %v", err)
 	}
@@ -202,6 +205,7 @@ func TestRelayRestart_PriceUnavailableSuppressesSummary(t *testing.T) {
 		if err != nil {
 			t.Fatalf("hydrate: %v", err)
 		}
+		seed.Builds = floorState.Builds // hydrated with the config, as the relay does
 		state, err := mustProjector(adapter, networkPassphrase()).Project(seed, activityMeta, restartSeq)
 		if err != nil {
 			t.Fatalf("project activity: %v", err)
