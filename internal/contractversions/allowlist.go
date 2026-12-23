@@ -4,10 +4,11 @@
 //
 // The gate itself (roles, refusal, the per-ledger check) lives in the
 // adapter library's versions package and ships no hashes; approving a build
-// is this deployment's decision, taken on review evidence, so the list lives
+// is this relay's decision, taken on review evidence, so the list lives
 // here. Each entry approves one WASM hash (or the built-in Stellar Asset
-// Contract) for one role of one protocol and cites the review that approved
-// it. A hash that has only been seen on chain is not approved.
+// Contract, for one named token) for one role of one protocol and cites the
+// review that approved it. A hash that has only been seen on chain is not
+// approved.
 //
 // There is no runtime override: no config key, environment variable or flag
 // adds a hash or turns the check off. Approving a build is a reviewed change
@@ -32,6 +33,7 @@ type Entry struct {
 	Role         string `yaml:"role"`
 	Hash         string `yaml:"hash"`
 	StellarAsset bool   `yaml:"stellar_asset"`
+	Contract     string `yaml:"contract"`
 	Name         string `yaml:"name"`
 	Class        string `yaml:"class"`
 	Evidence     string `yaml:"evidence"`
@@ -69,6 +71,7 @@ func Parse(b []byte) (*Allowlist, error) {
 				Role:         versions.Role(strings.TrimSpace(e.Role)),
 				Hash:         strings.TrimSpace(e.Hash),
 				StellarAsset: e.StellarAsset,
+				Contract:     strings.TrimSpace(e.Contract),
 				Name:         strings.TrimSpace(e.Name),
 				Class:        strings.TrimSpace(e.Class),
 				Evidence:     strings.TrimSpace(e.Evidence),

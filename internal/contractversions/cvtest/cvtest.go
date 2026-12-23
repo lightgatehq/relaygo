@@ -10,6 +10,9 @@
 package cvtest
 
 import (
+	"context"
+
+	"github.com/lightgatehq/lidapters/bindings"
 	"github.com/lightgatehq/lidapters/versions"
 	"github.com/orion/lightgate-relay/internal/contractversions"
 )
@@ -41,14 +44,46 @@ func allowances(builds []string) []versions.Allowance {
 			out = append(out, versions.Allowance{Role: role, Hash: b, Name: "fixture build", Class: "constant_product", Evidence: "test fixture"})
 		}
 	}
-	for _, role := range versions.KnownRoles() {
-		out = append(out, versions.Allowance{Role: role, StellarAsset: true, Name: "stellar asset contract (fixture)", Evidence: "test fixture"})
+	for _, token := range FixtureTokens {
+		for _, role := range versions.KnownRoles() {
+			out = append(out, versions.Allowance{Role: role, StellarAsset: true, Contract: token, Name: "stellar asset contract (fixture)", Evidence: "test fixture"})
+		}
 	}
 	return out
 }
 
-// Allowlist approves builds (plus FixtureBuild and the Stellar Asset
-// Contract) for every role of every relay protocol.
+// FixtureTokens are the Stellar Asset Contracts whose instance writes the
+// repository's fixtures carry. A Stellar Asset allowance names its token, so
+// fixture gates approve exactly these.
+var FixtureTokens = []string{
+	"CAL6ER2TI6CTRAY6BFXWNWA7WTYXUXTQCHUBCIBU5O6KM3HJFG6Z6VXV",
+	"CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA",
+	"CAUIKL3IYGMERDRUN6YSCLWVAKIFG5Q4YJHUKM4S4NJZQIA3BAS6OJPK",
+	"CB226ZOEYXTBPD3QEGABTJYSKZVBP2PASEISLG3SBMTN5CE4QZUVZ3CE",
+	"CBLV4ATSIWU67CFSQU2NVRKINQIKUZ2ODSZBUJTJ43VJVRSBTZYOPNUR",
+	"CCCRWH6Q3FNP3I2I57BDLM5AFAT7O6OF6GKQOC6SSJNDAVRZ57SPHGU2",
+	"CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+	"CDTKPWPLOURQA2SGTKTUQOWRCBZEORB4BWBOMJ3D3ZTQQSGE5F6JBQLV",
+}
+
+// Seeder establishes FixtureBuild for every contract a fixture writes to
+// before its instance, as a ledger-entry read would establish the real
+// build. Fixture ranges start mid-history, after most instances were last
+// written; this stands in for that read. Tests about the version gate itself
+// do not use it.
+type Seeder struct{}
+
+// SeedBuilds returns FixtureBuild for every contract.
+func (Seeder) SeedBuilds(_ context.Context, contracts []string, ledger int64) (versions.Builds, error) {
+	out := versions.Builds{}
+	for _, id := range contracts {
+		out[id] = bindings.ContractBuild{Executable: FixtureBuild, Ledger: ledger}
+	}
+	return out, nil
+}
+
+// Allowlist approves builds (plus FixtureBuild and the fixture tokens'
+// Stellar Asset Contract) for every role of every relay protocol.
 func Allowlist(builds ...string) *contractversions.Allowlist {
 	m := map[string][]versions.Allowance{}
 	for _, p := range Protocols {
