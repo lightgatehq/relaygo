@@ -30,6 +30,10 @@ type HealthState struct {
 	SpanGapLedgers      int64     `json:"span_gap_ledgers"`
 	RawGapLedgers       int64     `json:"raw_gap_ledgers"`
 	LastUpdatedAt       time.Time `json:"last_updated_at"`
+	// VersionRefusals maps a held protocol to the contract-version refusal
+	// that holds it (protocol, contract, role, hash, ledger). Absent when no
+	// protocol is held, so a healthy snapshot is unchanged.
+	VersionRefusals map[string]string `json:"version_refusals,omitempty"`
 }
 
 // HealthSnapshot is an immutable copy of HealthState, safe to serialize
@@ -47,6 +51,10 @@ type HealthSnapshot struct {
 	SpanGapLedgers      int64     `json:"span_gap_ledgers"`
 	RawGapLedgers       int64     `json:"raw_gap_ledgers"`
 	LastUpdatedAt       time.Time `json:"last_updated_at"`
+	// VersionRefusals maps a held protocol to the contract-version refusal
+	// that holds it (protocol, contract, role, hash, ledger). Absent when no
+	// protocol is held, so a healthy snapshot is unchanged.
+	VersionRefusals map[string]string `json:"version_refusals,omitempty"`
 }
 
 // Update runs fn under the write lock; fn must not retain the pointer.
@@ -73,7 +81,19 @@ func (h *HealthState) Snapshot() HealthSnapshot {
 		SpanGapLedgers:      h.SpanGapLedgers,
 		RawGapLedgers:       h.RawGapLedgers,
 		LastUpdatedAt:       h.LastUpdatedAt,
+		VersionRefusals:     copyRefusals(h.VersionRefusals),
 	}
+}
+
+func copyRefusals(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 // StartMetricsServer serves the Prometheus registry on /metrics in a

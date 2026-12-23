@@ -10,6 +10,8 @@ import (
 
 	"github.com/lightgatehq/lidapters/bindings"
 	"github.com/lightgatehq/lidapters/blend"
+	"github.com/lightgatehq/lidapters/blend/contracts"
+	"github.com/lightgatehq/lidapters/versions"
 	"github.com/stellar/go-stellar-sdk/strkey"
 	"github.com/stellar/go-stellar-sdk/xdr"
 
@@ -440,14 +442,21 @@ func wrapInCloseMeta(changes xdr.LedgerEntryChanges, ledgerSeq int64, closeUnix 
 // registered as owned so the oracle's price entries reach the decoder, which is
 // what the live registry does once it discovers the pool's oracle binding.
 func FoldBronzeToSummaries(rawMeta []byte, poolContract, oracleContract string, ledgerSeq int64) ([]bindings.PositionSummary, error) {
-	adapter, err := blend.New(blend.Config{AllowUnknownV2: true})
+	gate, prior, err := syntheticFixtureGate(rawMeta, poolContract, oracleContract)
+	if err != nil {
+		return nil, err
+	}
+	adapter, err := blend.New(blend.Config{V2WasmHashes: map[string]struct{}{syntheticPoolBuild: {}}})
 	if err != nil {
 		return nil, fmt.Errorf("new blend adapter: %w", err)
 	}
 	adapter.RegisterContracts(poolContract, oracleContract)
 
-	projector := relaystate.NewProjector(adapter, networkPassphrase())
-	ledgerState, err := projector.Project(nil, rawMeta, ledgerSeq)
+	projector, err := relaystate.NewProjector(adapter, gate, networkPassphrase())
+	if err != nil {
+		return nil, err
+	}
+	ledgerState, err := projector.Project(prior, rawMeta, ledgerSeq)
 	if err != nil {
 		return nil, fmt.Errorf("project synthetic bronze: %w", err)
 	}
@@ -464,6 +473,48 @@ func FoldBronzeToSummaries(rawMeta []byte, poolContract, oracleContract string, 
 // networkPassphrase is the testnet passphrase. The fixture carries no
 // transactions, so it is never used to hash anything; it only satisfies the
 // change reader's signature.
+// syntheticPoolBuild stands in for the pool build of the synthetic bronze,
+// which writes the pool's storage but not its contract instance.
+const syntheticPoolBuild = "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+
+// syntheticFixtureGate is the version gate for folding the SYNTHETIC bronze
+// only (it is never used by the relay): it approves exactly the fixture's
+// builds — the stand-in pool build, carried in by a prior state as a hydrated
+// pool would carry it, and the oracle build the fixture's oracle instance
+// names.
+func syntheticFixtureGate(rawMeta []byte, poolContract, oracleContract string) (*versions.Gate, *bindings.LedgerState, error) {
+	changes, _, err := relaystate.ExtractContractDataChanges(networkPassphrase(), rawMeta)
+	if err != nil {
+		return nil, nil, err
+	}
+	allowances := []versions.Allowance{{Role: versions.RolePool, Hash: syntheticPoolBuild, Name: "synthetic pool", Evidence: "synthetic test fixture"}}
+	for _, c := range changes {
+		if c.ContractID != oracleContract || c.ValueXDR == nil {
+			continue
+		}
+		if exec := versions.ExecutableOf(*c.ValueXDR); exec != "" && exec != versions.StellarAsset {
+			allowances = append(allowances, versions.Allowance{Role: versions.RoleOracle, Hash: string(exec), Name: "fixture oracle", Evidence: "synthetic test fixture"})
+			break
+		}
+	}
+	policy, err := versions.NewPolicy("blend", allowances)
+	if err != nil {
+		return nil, nil, err
+	}
+	gate, err := versions.NewGate(policy)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := gate.Bind(versions.RolePool, poolContract); err != nil {
+		return nil, nil, err
+	}
+	if err := gate.Bind(versions.RoleOracle, oracleContract); err != nil {
+		return nil, nil, err
+	}
+	prior := &bindings.LedgerState{Pools: []contracts.PoolState{{ContractID: poolContract, WasmHash: syntheticPoolBuild}}}
+	return gate, prior, nil
+}
+
 func networkPassphrase() string {
 	return "Test SDF Network ; September 2015"
 }

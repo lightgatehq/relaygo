@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"github.com/orion/lightgate-relay/internal/contractversions/cvtest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -227,13 +228,14 @@ func TestI4_EventRoutedNonemptyReplicas(t *testing.T) {
 	defer cancel()
 
 	h, err := NewHarness(ctx, HarnessConfig{
+		Versions:          cvtest.Allowlist(),
 		Image:             TimescaleImage,
 		Replicas:          replicas,
 		StartLedger:       start,
 		EndLedger:         end,
 		NetworkPassphrase: networkPassphrase(),
 		PoolContractIDs:   fx.OwnedContracts,
-		Bronze:            fx.Bronze,
+		Bronze:            withFloorPoolInstance(t, fx.Bronze, fx.OwnedContracts[0]),
 	})
 	if err != nil {
 		t.Fatalf("stand up D7 harness: %v", err)
@@ -335,4 +337,20 @@ func TestEventFixtureMatchesBuilder(t *testing.T) {
 	if len(fx.OwnedContracts) != 2 || fx.OwnedContracts[0] != w.PoolContract || fx.OwnedContracts[1] != w.OracleContract {
 		t.Fatalf("committed event fixture owned contracts %v, want [%s %s]", fx.OwnedContracts, w.PoolContract, w.OracleContract)
 	}
+}
+
+// withFloorPoolInstance adds the pool's instance write to the first ledger of
+// the window (see withPoolInstance); the committed fixture is unchanged.
+func withFloorPoolInstance(t *testing.T, bronze []BronzeLedger, pool string) []BronzeLedger {
+	t.Helper()
+	out := append([]BronzeLedger(nil), bronze...)
+	if len(out) == 0 {
+		return out
+	}
+	raw, err := base64.StdEncoding.DecodeString(out[0].RawMetaB64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out[0].RawMetaB64 = base64.StdEncoding.EncodeToString(withPoolInstance(t, raw, pool, cvtest.FixtureBuild))
+	return out
 }

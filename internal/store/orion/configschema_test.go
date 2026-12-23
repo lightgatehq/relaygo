@@ -1,6 +1,7 @@
 package orion
 
 import (
+	"github.com/orion/lightgate-relay/internal/contractversions/cvtest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,7 +15,7 @@ import (
 // source the migration is rendered from.
 func blendSchemas(t *testing.T) []bindings.ConfigTableSchema {
 	t.Helper()
-	adapter, err := blend.New(blend.Config{AllowUnknownV2: true})
+	adapter, err := blend.New(blend.Config{V2WasmHashes: cvtest.BlendV2Builds()})
 	if err != nil {
 		t.Fatalf("new blend adapter: %v", err)
 	}
@@ -45,7 +46,7 @@ func TestConfigDDLMatchesCommittedMigration(t *testing.T) {
 // aquariusSchemas returns the aquarius adapter's declared config schema.
 func aquariusSchemas(t *testing.T) []bindings.ConfigTableSchema {
 	t.Helper()
-	adapter, err := aquarius.NewWithConfig(aquarius.Config{})
+	adapter, err := aquarius.NewWithConfig(aquarius.Config{PoolWasmHashes: map[string]string{cvtest.FixtureBuild: "constant_product"}})
 	if err != nil {
 		t.Fatalf("new aquarius adapter: %v", err)
 	}

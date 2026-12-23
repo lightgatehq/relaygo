@@ -11,7 +11,6 @@ import (
 	"github.com/lightgatehq/lidapters/bindings"
 	"github.com/orion/lightgate-relay/internal/config"
 	"github.com/orion/lightgate-relay/internal/db"
-	"github.com/orion/lightgate-relay/internal/relay/state"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
@@ -158,7 +157,7 @@ func TestTemporaryStateEmission_EventlessRemovalCommitsAtRemovalLedger(t *testin
 		ProtocolID: "blend",
 		AdapterID:  "blend",
 		Adapter:    adapter,
-		Projector:  state.NewProjector(adapter, "test"),
+		Projector:  mustProjector(adapter, "test"),
 	})
 	svc.Router = NewRouter(svc.Registry)
 
@@ -282,7 +281,7 @@ func TestDecodeDiagnosticWarnAndMetric(t *testing.T) {
 		ProtocolID: "blend",
 		AdapterID:  "blend",
 		Adapter:    adapter,
-		Projector:  state.NewProjector(adapter, "test"),
+		Projector:  mustProjector(adapter, "test"),
 	})
 	svc.Router = NewRouter(svc.Registry)
 	svc.Logger = slog.New(slog.NewTextHandler(&logBuf, nil))

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/orion/lightgate-relay/internal/contractversions/cvtest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,11 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lightgatehq/lidapters/bindings"
 	"github.com/lightgatehq/lidapters/blend"
-	"github.com/jackc/pgx/v5/pgxpool"
 
-	relaystate "github.com/orion/lightgate-relay/internal/relay/state"
 	"github.com/orion/lightgate-relay/internal/store/orion"
 )
 
@@ -49,6 +49,7 @@ func TestI4_DeterminismAndConformance(t *testing.T) {
 	defer cancel()
 
 	h, err := NewHarness(ctx, HarnessConfig{
+		Versions:          cvtest.Allowlist(),
 		Image:             TimescaleImage,
 		Replicas:          settings.replicas,
 		StartLedger:       settings.start,
@@ -175,14 +176,14 @@ func logWalletHealthParity(ctx context.Context, t *testing.T, pool *pgxpool.Pool
 // because the fixture carries no contract events, so the event-routed replay path
 // never calls Transform for it.
 func foldAndPersist(ctx context.Context, pool *pgxpool.Pool, bronze *SyntheticBronze) error {
-	adapter, err := blend.New(blend.Config{AllowUnknownV2: true})
+	adapter, err := blend.New(blend.Config{V2WasmHashes: cvtest.BlendV2Builds()})
 	if err != nil {
 		return fmt.Errorf("new blend adapter: %w", err)
 	}
 	adapter.RegisterContracts(bronze.PoolContract, bronze.OracleContract)
 
-	projector := relaystate.NewProjector(adapter, networkPassphrase())
-	ledgerState, configRecords, err := projector.ProjectWithConfig(nil, bronze.RawMeta, bronze.LedgerSeq)
+	projector := mustProjector(adapter, networkPassphrase())
+	ledgerState, configRecords, err := projector.ProjectWithConfig(seededFixturePool(bronze.PoolContract), bronze.RawMeta, bronze.LedgerSeq)
 	if err != nil {
 		return fmt.Errorf("project synthetic bronze: %w", err)
 	}

@@ -22,8 +22,12 @@ type RelayMetrics struct {
 	ProcessedLedgers    prometheus.Counter
 	BatchesProcessed    prometheus.Counter
 	AdapterFailures     *prometheus.CounterVec
-	QuarantineEvents    *prometheus.CounterVec
-	QueueConsumeError   prometheus.Counter
+	// VersionRefused is 1 for an adapter whose contract-version gate refused
+	// a build: that protocol is held (folds and writes nothing) until the
+	// build is approved and the relay restarts.
+	VersionRefused    *prometheus.GaugeVec
+	QuarantineEvents  *prometheus.CounterVec
+	QueueConsumeError prometheus.Counter
 	// CDP replay source counters (replay.source=cdp only; see NewRelayMetrics).
 	CDPEndLedger      prometheus.Gauge
 	CDPLedgersFetched prometheus.Counter
@@ -108,6 +112,10 @@ func NewRelayMetrics(reg prometheus.Registerer) *RelayMetrics {
 			Name: "lightgate_relay_adapter_failures_total",
 			Help: "Total adapter transform failures in relay",
 		}, []string{"adapter_id"}),
+		VersionRefused: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "lightgate_relay_contract_version_refused",
+			Help: "1 when an adapter is held because a contract build is not on the allow-list",
+		}, []string{"adapter_id"}),
 		QuarantineEvents: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "lightgate_relay_quarantine_events_total",
 			Help: "Total quarantined events written by relay",
@@ -162,6 +170,7 @@ func NewRelayMetrics(reg prometheus.Registerer) *RelayMetrics {
 		m.ProcessedLedgers,
 		m.BatchesProcessed,
 		m.AdapterFailures,
+		m.VersionRefused,
 		m.QuarantineEvents,
 		m.QueueConsumeError,
 		m.CDPEndLedger,

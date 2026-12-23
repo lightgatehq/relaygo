@@ -1,6 +1,7 @@
 package i4
 
 import (
+	"github.com/orion/lightgate-relay/internal/contractversions/cvtest"
 	"testing"
 
 	"github.com/lightgatehq/lidapters/bindings"
@@ -38,13 +39,12 @@ func TestOracleRegistrationDrivenByRunConfig(t *testing.T) {
 			Enabled:         true,
 			AdapterID:       "blend",
 			ProtocolID:      "blend",
-			AllowUnknownV2:  true,
 			ContractIDs:     config.ContractRefs(bronze.PoolContract),
 			OracleContracts: config.ContractRefs(oracleContracts...),
 		}}
 		// A nil pool is fine: the resolver only touches it on a discovery refresh
 		// this fold never triggers.
-		reg, err := relay.NewRegistry(cfg, nil, networkPassphrase())
+		reg, err := relay.NewRegistryWithVersions(cfg, nil, networkPassphrase(), cvtest.Allowlist())
 		if err != nil {
 			t.Fatalf("new registry: %v", err)
 		}
@@ -52,7 +52,7 @@ func TestOracleRegistrationDrivenByRunConfig(t *testing.T) {
 		if !ok {
 			t.Fatal("expected a blend adapter registration")
 		}
-		ledgerState, err := registration.Projector.Project(nil, bronze.RawMeta, bronze.LedgerSeq)
+		ledgerState, err := registration.Projector.Project(seededFixturePool(bronze.PoolContract), bronze.RawMeta, bronze.LedgerSeq)
 		if err != nil {
 			t.Fatalf("project synthetic bronze: %v", err)
 		}

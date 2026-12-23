@@ -617,10 +617,14 @@ registry:
     protocol_id: blend
     state_source: db           # or "fixture_db" or "none"
     state_cache_ttl: 60s
-    allow_unknown_v2: false
-    v2_wasm_hashes: [...]
     contract_ids: [...]
 ```
+
+Contract builds are not configured here. They are approved only in the
+checked-in allow-list `internal/contractversions/allowlist.yaml`; the retired
+keys `allow_unknown_v2`, `v2_wasm_hashes`, `aquarius.pool_wasm_hashes`,
+`aquarius.allow_unknown_wasm` and `soroswap.pair_wasm_hashes` are startup
+errors.
 
 Defaults matter:
 

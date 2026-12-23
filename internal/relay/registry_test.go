@@ -1,6 +1,9 @@
 package relay
 
 import (
+	"github.com/lightgatehq/lidapters/versions"
+	"github.com/orion/lightgate-relay/internal/contractversions"
+	"github.com/orion/lightgate-relay/internal/contractversions/cvtest"
 	"strings"
 	"testing"
 
@@ -31,7 +34,7 @@ func TestOracleContractsRegisteredAsOwned(t *testing.T) {
 
 	// A nil pool is fine here: the resolver only touches it on discovery refresh,
 	// which this ownership assertion never triggers.
-	reg, err := NewRegistry(cfg, nil, "Test SDF Network ; September 2015")
+	reg, err := NewRegistryWithVersions(cfg, nil, "Test SDF Network ; September 2015", cvtest.Allowlist())
 	if err != nil {
 		t.Fatalf("new registry: %v", err)
 	}
@@ -59,7 +62,7 @@ func TestPriceFeedContractsRegisteredAsOwned(t *testing.T) {
 		ProtocolID: "blend",
 		PriceFeeds: config.ContractRefs(feedID),
 	}}
-	registry, err := NewRegistry(cfg, nil, "Test SDF Network ; September 2015")
+	registry, err := NewRegistryWithVersions(cfg, nil, "Test SDF Network ; September 2015", cvtest.Allowlist())
 	if err != nil {
 		t.Fatalf("new registry: %v", err)
 	}
@@ -90,7 +93,7 @@ func TestReserveAssetRegisteredViaRegisterOwnedAssets(t *testing.T) {
 		},
 	}
 
-	reg, err := NewRegistry(cfg, nil, "Test SDF Network ; September 2015")
+	reg, err := NewRegistryWithVersions(cfg, nil, "Test SDF Network ; September 2015", cvtest.Allowlist())
 	if err != nil {
 		t.Fatalf("new registry: %v", err)
 	}
@@ -138,7 +141,7 @@ func TestBackstopContractsRegisteredAsOwned(t *testing.T) {
 		},
 	}
 
-	reg, err := NewRegistry(cfg, nil, "Test SDF Network ; September 2015")
+	reg, err := NewRegistryWithVersions(cfg, nil, "Test SDF Network ; September 2015", cvtest.Allowlist())
 	if err != nil {
 		t.Fatalf("new registry: %v", err)
 	}
@@ -227,7 +230,7 @@ func TestDiscoveryWiringFromConfig(t *testing.T) {
 		},
 	}
 
-	reg, err := NewRegistry(cfg, nil, "Test SDF Network ; September 2015")
+	reg, err := NewRegistryWithVersions(cfg, nil, "Test SDF Network ; September 2015", cvtest.Allowlist())
 	if err != nil {
 		t.Fatalf("new registry: %v", err)
 	}
@@ -260,7 +263,7 @@ func TestDiscoveryWiringFromConfig(t *testing.T) {
 
 	// No factory contracts -> discovery disabled.
 	cfg.Blend.Discovery = config.RelayDiscoveryConfig{}
-	reg2, err := NewRegistry(cfg, nil, "Test SDF Network ; September 2015")
+	reg2, err := NewRegistryWithVersions(cfg, nil, "Test SDF Network ; September 2015", cvtest.Allowlist())
 	if err != nil {
 		t.Fatalf("new registry (no discovery): %v", err)
 	}
@@ -293,7 +296,7 @@ func TestAdmissionFloorSatisfied(t *testing.T) {
 			},
 		},
 	}
-	reg, err := NewRegistry(cfg, nil, "Test SDF Network ; September 2015")
+	reg, err := NewRegistryWithVersions(cfg, nil, "Test SDF Network ; September 2015", cvtest.Allowlist())
 	if err != nil {
 		t.Fatalf("new registry: %v", err)
 	}
@@ -340,7 +343,7 @@ func TestCometContractsRegisteredAsOwned(t *testing.T) {
 		},
 	}
 
-	reg, err := NewRegistry(cfg, nil, "Test SDF Network ; September 2015")
+	reg, err := NewRegistryWithVersions(cfg, nil, "Test SDF Network ; September 2015", cvtest.Allowlist())
 	if err != nil {
 		t.Fatalf("new registry: %v", err)
 	}
@@ -378,14 +381,14 @@ func TestCometContractDuplicateRejected(t *testing.T) {
 			CometContracts: config.ContractRefs(sharedID),
 		},
 	}
-	if _, err := NewRegistry(cfg, nil, "Test SDF Network ; September 2015"); err == nil {
+	if _, err := NewRegistryWithVersions(cfg, nil, "Test SDF Network ; September 2015", cvtest.Allowlist()); err == nil {
 		t.Fatal("a contract registered as both pool and comet must fail registry construction")
 	}
 
 	// A duplicate inside the comet list itself is equally ambiguous.
 	cfg.Blend.ContractIDs = nil
 	cfg.Blend.CometContracts = config.ContractRefs(sharedID, sharedID)
-	if _, err := NewRegistry(cfg, nil, "Test SDF Network ; September 2015"); err == nil {
+	if _, err := NewRegistryWithVersions(cfg, nil, "Test SDF Network ; September 2015", cvtest.Allowlist()); err == nil {
 		t.Fatal("a duplicate comet contract must fail registry construction")
 	}
 }
@@ -416,13 +419,10 @@ func TestRegistryRegistersTwoProtocols(t *testing.T) {
 			ProtocolID:  "aquarius",
 			Routers:     config.ContractRefs(aquaRouter),
 			ContractIDs: config.ContractRefs(aquaPool, aquaShareTok),
-			PoolWasmHashes: map[string]string{
-				"12fca5a7b8e0d5439f634cbe04b0d1d8ed0deaa7dcc31eddbcc9de429fdcccf9": "concentrated",
-			},
 		},
 	}
 
-	registry, err := NewRegistry(cfg, nil, "Public Global Stellar Network ; September 2015")
+	registry, err := NewRegistryWithVersions(cfg, nil, "Public Global Stellar Network ; September 2015", cvtest.Allowlist())
 	if err != nil {
 		t.Fatalf("new registry: %v", err)
 	}
@@ -512,7 +512,7 @@ func TestRegistryRegistersSoroswapAndFxdao(t *testing.T) {
 		},
 	}
 
-	registry, err := NewRegistry(cfg, nil, "Public Global Stellar Network ; September 2015")
+	registry, err := NewRegistryWithVersions(cfg, nil, "Public Global Stellar Network ; September 2015", cvtest.Allowlist())
 	if err != nil {
 		t.Fatalf("new registry: %v", err)
 	}
@@ -604,15 +604,17 @@ func TestAquariusAdmissionFloorRequiresCuratedLineage(t *testing.T) {
 
 	cfg := config.RelayRegistryConfig{
 		Aquarius: config.RelayAquariusConfig{
-			Enabled:        true,
-			AdapterID:      "aquarius",
-			ProtocolID:     "aquarius",
-			Routers:        config.ContractRefs("CBQDHNBFBZYE4MKPWBSJOPIYLW4SFSXAXUTSXJN76GNKYVYPCKWC6QUK"),
-			PoolWasmHashes: map[string]string{curatedHash: "constant_product"},
-			Discovery:      config.RelayDiscoveryConfig{AutoRatify: true},
+			Enabled:    true,
+			AdapterID:  "aquarius",
+			ProtocolID: "aquarius",
+			Routers:    config.ContractRefs("CBQDHNBFBZYE4MKPWBSJOPIYLW4SFSXAXUTSXJN76GNKYVYPCKWC6QUK"),
+			Discovery:  config.RelayDiscoveryConfig{AutoRatify: true},
 		},
 	}
-	reg, err := NewRegistry(cfg, nil, "Test SDF Network ; September 2015")
+	allow := contractversions.FromAllowances(map[string][]versions.Allowance{"aquarius": {
+		{Role: versions.RolePool, Hash: curatedHash, Class: "constant_product", Evidence: "test"},
+	}})
+	reg, err := NewRegistryWithVersions(cfg, nil, "Test SDF Network ; September 2015", allow)
 	if err != nil {
 		t.Fatalf("new registry: %v", err)
 	}

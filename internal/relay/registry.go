@@ -2,16 +2,19 @@ package relay
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lightgatehq/lidapters/aquarius"
 	"github.com/lightgatehq/lidapters/bindings"
 	"github.com/lightgatehq/lidapters/blend"
 	"github.com/lightgatehq/lidapters/blend/discovery"
 	"github.com/lightgatehq/lidapters/fxdao"
 	"github.com/lightgatehq/lidapters/soroswap"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/lightgatehq/lidapters/versions"
 	"github.com/orion/lightgate-relay/internal/config"
+	"github.com/orion/lightgate-relay/internal/contractversions"
 	"github.com/orion/lightgate-relay/internal/relay/state"
 	"github.com/orion/lightgate-relay/internal/store/orion"
 	"github.com/stellar/go-stellar-sdk/xdr"
@@ -80,7 +83,18 @@ type AdapterRegistration struct {
 	// Zero for protocols without an AMM gold surface.
 	AMMGoldTables orion.AMMGoldTables
 	V2WasmHashes  map[string]struct{}
-	Adapter       ProtocolAdapter
+	// Versions is this protocol's contract-version gate: the checked-in
+	// allow-list for the protocol plus the role every watched contract is
+	// bound to. The projector runs it on every ledger before decode.
+	Versions *versions.Gate
+	// hold is set when the gate refused this protocol: from the refused
+	// ledger on, nothing of this protocol folds or reaches gold, and the
+	// relay's committed cursor stays behind the refusal (see version_hold.go).
+	hold *versionHold
+	// holdFrontier is the persisted hold frontier loaded at startup (nil when
+	// none): the last ledger this protocol folded healthily before a refusal.
+	holdFrontier *int64
+	Adapter      ProtocolAdapter
 	// Projector is the relay-owned, protocol-agnostic state core that folds each
 	// ledger's bronze raw_meta into typed state via the injected adapter's
 	// DecodeState. It replaces the retired cross-process DB round-trip state reader.
@@ -173,18 +187,70 @@ type Registry struct {
 // adapter: blend (lending), aquarius and soroswap (AMM), fxdao (vaults).
 // The pool is gold — resolvers read discovered_contracts through it.
 func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPassphrase string) (*Registry, error) {
+	allow, err := contractversions.Embedded()
+	if err != nil {
+		return nil, err
+	}
+	return NewRegistryWithVersions(cfg, pool, networkPassphrase, allow)
+}
+
+// newGate builds one protocol's version gate from the allow-list. An enabled
+// protocol with no approvals fails here, at startup.
+func newGate(allow *contractversions.Allowlist, protocol string) (*versions.Gate, error) {
+	policy, err := allow.Policy(protocol)
+	if err != nil {
+		return nil, fmt.Errorf("contract versions for %s: %w", protocol, err)
+	}
+	return versions.NewGate(policy)
+}
+
+// bindRole binds contract ids to a role on a gate, trimming blanks.
+func bindRole(gate *versions.Gate, role versions.Role, ids ...string) error {
+	return gate.Bind(role, ids...)
+}
+
+// refIDs flattens contract refs to trimmed, non-empty ids.
+func refIDs(refs []config.ContractRef) []string {
+	out := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		if id := strings.TrimSpace(ref.ID); id != "" {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// hashSet lists an allow-list role's WASM hashes as the adapter-side lookup
+// table, so the adapters' own build tables derive from the same source.
+func hashSet(gate *versions.Gate, role versions.Role) map[string]struct{} {
+	out := map[string]struct{}{}
+	for _, a := range gate.Policy().ForRole(role) {
+		if a.Hash != "" {
+			out[a.Hash] = struct{}{}
+		}
+	}
+	return out
+}
+
+// NewRegistryWithVersions is NewRegistry with an explicit allow-list (tests
+// and tools; production uses the embedded one).
+func NewRegistryWithVersions(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPassphrase string, allow *contractversions.Allowlist) (*Registry, error) {
+	if err := cfg.ValidateNoVersionOverrides(); err != nil {
+		return nil, err
+	}
 	r := &Registry{
 		byAdapterID: map[string]*AdapterRegistration{},
 		all:         make([]*AdapterRegistration, 0, 1),
 	}
 
 	if cfg.Blend.Enabled {
-		v2Hashes := make(map[string]struct{}, len(cfg.Blend.V2WasmHashes))
-		for _, hash := range cfg.Blend.V2WasmHashes {
-			if h := strings.TrimSpace(hash); h != "" {
-				v2Hashes[h] = struct{}{}
-			}
+		gate, err := newGate(allow, cfg.Blend.ProtocolID)
+		if err != nil {
+			return nil, err
 		}
+		// The V2 valuation's build table is the allow-list's pool role: one
+		// source of truth, no separate config list.
+		v2Hashes := hashSet(gate, versions.RolePool)
 		contractIDs := make(map[string]struct{}, len(cfg.Blend.ContractIDs))
 		for _, contractRef := range cfg.Blend.ContractIDs {
 			if id := strings.TrimSpace(contractRef.ID); id != "" {
@@ -192,11 +258,23 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 			}
 		}
 
+		for role, ids := range map[versions.Role][]string{
+			versions.RolePool:       refIDs(cfg.Blend.ContractIDs),
+			versions.RoleOracle:     refIDs(cfg.Blend.OracleContracts),
+			versions.RoleOracleFeed: refIDs(cfg.Blend.PriceFeeds),
+			versions.RoleBackstop:   refIDs(cfg.Blend.BackstopContracts),
+			versions.RoleComet:      refIDs(cfg.Blend.CometContracts),
+			versions.RoleFactory:    refIDs(cfg.Blend.Discovery.FactoryContracts),
+		} {
+			if err := bindRole(gate, role, ids...); err != nil {
+				return nil, err
+			}
+		}
+
 		adapter, err := blend.New(blend.Config{
-			AdapterID:      cfg.Blend.AdapterID,
-			Protocol:       cfg.Blend.ProtocolID,
-			AllowUnknownV2: cfg.Blend.AllowUnknownV2,
-			V2WasmHashes:   v2Hashes,
+			AdapterID:    cfg.Blend.AdapterID,
+			Protocol:     cfg.Blend.ProtocolID,
+			V2WasmHashes: v2Hashes,
 			// Whole-strategy selection, once, at construction: paranoid (empty /
 			// default) keeps the stateless reference reducer; incremental opts
 			// into lidapters' persistent-builder fold (byte-identical output,
@@ -283,9 +361,13 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 		// blend-state DB round-trip reader entirely — state is now folded
 		// in-process from bronze raw_meta, so the cfg.Blend.StateSource reader path
 		// (db / fixture_db / snapshot) is gone.
-		projector := state.NewProjector(adapter, networkPassphrase)
+		projector, err := state.NewProjector(adapter, gate, networkPassphrase)
+		if err != nil {
+			return nil, err
+		}
 
 		reg := &AdapterRegistration{
+			Versions:                gate,
 			ProtocolID:              cfg.Blend.ProtocolID,
 			ProtocolDisplayName:     "Blend",
 			ProtocolIndexingMode:    "event_driven",
@@ -303,7 +385,7 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 			DiscoveryAutoRatify:     cfg.Blend.Discovery.AutoRatify,
 			PendingRatification:     map[string]struct{}{},
 			RegisterOwned:           adapter.RegisterContracts,
-			RegisterOwnedAssets:     adapter.RegisterAssetContracts,
+			RegisterOwnedAssets:     bindingAssets(gate, adapter.RegisterAssetContracts),
 		}
 		// The Blend admission floor, and the one floor that is also a genuine
 		// pricing precondition: the pool's folded config must name an oracle
@@ -367,6 +449,10 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 	}
 
 	if cfg.Aquarius.Enabled {
+		gate, err := newGate(allow, cfg.Aquarius.ProtocolID)
+		if err != nil {
+			return nil, err
+		}
 		routers := make(map[string]struct{}, len(cfg.Aquarius.Routers))
 		for _, routerRef := range cfg.Aquarius.Routers {
 			if id := strings.TrimSpace(routerRef.ID); id != "" {
@@ -396,12 +482,49 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 			contractIDs[id] = struct{}{}
 		}
 
+		// Roles: routers, share tokens (the share_tokens map keys), and every
+		// other curated contract is a pool. The reward asset is a token whose
+		// metadata may fold, so it is bound as an asset.
+		for id := range routers {
+			if err := bindRole(gate, versions.RoleRouter, id); err != nil {
+				return nil, err
+			}
+		}
+		for token := range shareTokens {
+			if err := bindRole(gate, versions.RoleShareToken, token); err != nil {
+				return nil, err
+			}
+		}
+		for id := range contractIDs {
+			if _, isRouter := routers[id]; isRouter {
+				continue
+			}
+			if _, isShare := shareTokens[id]; isShare {
+				continue
+			}
+			if err := bindRole(gate, versions.RolePool, id); err != nil {
+				return nil, err
+			}
+		}
+		if asset := strings.TrimSpace(cfg.Aquarius.RewardAsset); asset != "" {
+			if err := bindRole(gate, versions.RoleAsset, asset); err != nil {
+				return nil, err
+			}
+		}
+		// The pool build -> pool type table is the allow-list's pool role
+		// (each approval's class), so classification and approval are one list.
+		poolWasmHashes := map[string]string{}
+		for _, a := range gate.Policy().ForRole(versions.RolePool) {
+			if a.Hash != "" {
+				poolWasmHashes[a.Hash] = a.Class
+			}
+		}
+
 		adapter, err := aquarius.NewWithConfig(aquarius.Config{
-			AdapterID:        cfg.Aquarius.AdapterID,
-			Protocol:         cfg.Aquarius.ProtocolID,
-			Routers:          routers,
-			PoolWasmHashes:   cfg.Aquarius.PoolWasmHashes,
-			AllowUnknownWasm: cfg.Aquarius.AllowUnknownWasm,
+			AdapterID:      cfg.Aquarius.AdapterID,
+			Protocol:       cfg.Aquarius.ProtocolID,
+			Routers:        routers,
+			PoolWasmHashes: poolWasmHashes,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("create aquarius adapter: %w", err)
@@ -414,9 +537,13 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 			adapter.RegisterContracts(contractID)
 		}
 
-		projector := state.NewProjector(adapter, networkPassphrase)
+		projector, err := state.NewProjector(adapter, gate, networkPassphrase)
+		if err != nil {
+			return nil, err
+		}
 
 		reg := &AdapterRegistration{
+			Versions:                gate,
 			ProtocolID:              cfg.Aquarius.ProtocolID,
 			ProtocolDisplayName:     "Aquarius",
 			ProtocolIndexingMode:    "event_driven",
@@ -442,8 +569,16 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 			DiscoveryAutoRatify: cfg.Aquarius.Discovery.AutoRatify,
 			PendingRatification: map[string]struct{}{},
 			RegisterOwned:       adapter.RegisterContracts,
-			RegisterOwnedAssets: adapter.RegisterAssetContracts,
+			RegisterOwnedAssets: bindingAssets(gate, adapter.RegisterAssetContracts),
 		}
+		// A share token the adapter learns from its pool's instance (mirrored
+		// into AMMShareTokens before the fold) plays the share-token role.
+		gate.SetResolver(func(id string) (versions.Role, bool) {
+			if _, ok := reg.AMMShareTokens[id]; ok {
+				return versions.RoleShareToken, true
+			}
+			return "", false
+		})
 		// The Aquarius admission floor: the pool's instance storage has folded
 		// AND its wasm hash is one of the curated lineages, so the layout the
 		// fold just decoded is a layout we have actually verified.
@@ -457,8 +592,8 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 		// Admitting on that is a guess about an unaudited contract's internals;
 		// this refuses it, and the pool stays discovered, recorded, and unserved
 		// until its lineage is curated.
-		poolWasmLineages := make(map[string]struct{}, len(cfg.Aquarius.PoolWasmHashes))
-		for hash, poolType := range cfg.Aquarius.PoolWasmHashes {
+		poolWasmLineages := make(map[string]struct{}, len(poolWasmHashes))
+		for hash, poolType := range poolWasmHashes {
 			h := strings.ToLower(strings.TrimSpace(hash))
 			if h != "" && strings.TrimSpace(poolType) != "" {
 				poolWasmLineages[h] = struct{}{}
@@ -498,6 +633,10 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 	}
 
 	if cfg.Soroswap.Enabled {
+		gate, err := newGate(allow, cfg.Soroswap.ProtocolID)
+		if err != nil {
+			return nil, err
+		}
 		factories := make(map[string]struct{}, len(cfg.Soroswap.Factories))
 		for _, factoryRef := range cfg.Soroswap.Factories {
 			if id := strings.TrimSpace(factoryRef.ID); id != "" {
@@ -510,12 +649,7 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 				routers[id] = struct{}{}
 			}
 		}
-		pairHashes := make(map[string]struct{}, len(cfg.Soroswap.PairWasmHashes))
-		for _, hash := range cfg.Soroswap.PairWasmHashes {
-			if h := strings.ToLower(strings.TrimSpace(hash)); h != "" {
-				pairHashes[h] = struct{}{}
-			}
-		}
+		pairHashes := hashSet(gate, versions.RolePool)
 		pairs := make([]string, 0, len(cfg.Soroswap.ContractIDs))
 		contractIDs := make(map[string]struct{}, len(cfg.Soroswap.ContractIDs)+len(factories)+len(routers))
 		for _, contractRef := range cfg.Soroswap.ContractIDs {
@@ -534,6 +668,16 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 			contractIDs[id] = struct{}{}
 		}
 
+		for role, ids := range map[versions.Role][]string{
+			versions.RoleFactory: keys(factories),
+			versions.RoleRouter:  keys(routers),
+			versions.RolePool:    pairs,
+		} {
+			if err := bindRole(gate, role, ids...); err != nil {
+				return nil, err
+			}
+		}
+
 		adapter, err := soroswap.NewWithConfig(soroswap.Config{
 			AdapterID:      cfg.Soroswap.AdapterID,
 			Protocol:       cfg.Soroswap.ProtocolID,
@@ -550,7 +694,19 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 		// soroswap decoder compares against (see change_variants.go) —
 		// removal and restore variants are chain truth the fold must see.
 		wrapped := soroswapShortVariants{adapter}
-		projector := state.NewProjector(wrapped, networkPassphrase)
+		projector, err := state.NewProjector(wrapped, gate, networkPassphrase)
+		if err != nil {
+			return nil, err
+		}
+		// Pairs the adapter registers itself from the factory's pair registry
+		// are pairs: the only contracts it owns besides the bound factories
+		// and routers.
+		gate.SetResolver(func(id string) (versions.Role, bool) {
+			if adapter.OwnsContract(id) {
+				return versions.RolePool, true
+			}
+			return "", false
+		})
 
 		// Each pair IS its own SEP-41 LP token: LP position state rides
 		// Balance writes on the pair contract itself, so the share-token map
@@ -562,6 +718,7 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 		}
 
 		reg := &AdapterRegistration{
+			Versions:                gate,
 			ProtocolID:              cfg.Soroswap.ProtocolID,
 			ProtocolDisplayName:     "Soroswap",
 			ProtocolIndexingMode:    "event_driven",
@@ -583,7 +740,7 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 			FactoryContract:     map[string]struct{}{},
 			DiscoveryAutoRatify: cfg.Soroswap.Discovery.AutoRatify,
 			PendingRatification: map[string]struct{}{},
-			RegisterOwnedAssets: adapter.RegisterAssetContracts,
+			RegisterOwnedAssets: bindingAssets(gate, adapter.RegisterAssetContracts),
 		}
 		// Ownership registration doubles as the share-token identity-map
 		// update: a discovered pair's Balance writes must attribute to the
@@ -634,6 +791,10 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 	}
 
 	if cfg.Fxdao.Enabled {
+		gate, err := newGate(allow, cfg.Fxdao.ProtocolID)
+		if err != nil {
+			return nil, err
+		}
 		contractIDs := make(map[string]struct{}, len(cfg.Fxdao.ContractIDs))
 		vaultsContracts := make(map[string]struct{}, len(cfg.Fxdao.ContractIDs))
 		for _, contractRef := range cfg.Fxdao.ContractIDs {
@@ -656,8 +817,14 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 		// entries make archival and restore the COMMON case — the decoder
 		// must see LedgerEntryRestored as a restore (live, variant preserved)
 		// and only a genuine Removed as a close.
+		if err := bindRole(gate, versions.RoleVault, keys(vaultsContracts)...); err != nil {
+			return nil, err
+		}
 		wrapped := fxdaoShortVariants{adapter}
-		projector := state.NewProjector(wrapped, networkPassphrase)
+		projector, err := state.NewProjector(wrapped, gate, networkPassphrase)
+		if err != nil {
+			return nil, err
+		}
 
 		// FXDAO is a snapshot-only surface (has_activity_feed = false): the
 		// vaults contract emits zero events by design, so there is no
@@ -665,6 +832,7 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 		// contract_data deltas only, and any event that DOES arrive on the
 		// contract is quarantined by the adapter as an anomaly.
 		r.add(&AdapterRegistration{
+			Versions:                gate,
 			ProtocolID:              cfg.Fxdao.ProtocolID,
 			ProtocolDisplayName:     "FxDAO",
 			ProtocolIndexingMode:    "storage_poll",
@@ -686,9 +854,44 @@ func NewRegistry(cfg config.RelayRegistryConfig, pool *pgxpool.Pool, networkPass
 	return r, nil
 }
 
+// keys lists a set's members, sorted.
+func keys(set map[string]struct{}) []string {
+	out := make([]string, 0, len(set))
+	for k := range set {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// bindingAssets wraps an adapter's asset registration so every registered
+// token contract is also bound to the asset role on the version gate.
+func bindingAssets(gate *versions.Gate, register func(ids ...string)) func(ids ...string) {
+	return func(ids ...string) {
+		for _, id := range ids {
+			// An id already bound to another role keeps that role: its
+			// instance is checked against it. Registration with the adapter
+			// is unchanged either way, so the fold's output is too.
+			_ = gate.Bind(versions.RoleAsset, id)
+		}
+		register(ids...)
+	}
+}
+
 func (r *Registry) add(reg *AdapterRegistration) {
 	r.byAdapterID[reg.AdapterID] = reg
 	r.all = append(r.all, reg)
+}
+
+// replace swaps in a registration with the same adapter id (a protocol that
+// caught up in a child pipeline rejoins with the child's fold state).
+func (r *Registry) replace(reg *AdapterRegistration) {
+	for i, cur := range r.all {
+		if cur.AdapterID == reg.AdapterID {
+			r.all[i] = reg
+		}
+	}
+	r.byAdapterID[reg.AdapterID] = reg
 }
 
 // All returns the registrations in registration order; callers must not

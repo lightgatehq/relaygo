@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/lightgatehq/lidapters/bindings"
 	"github.com/orion/lightgate-relay/internal/config"
@@ -105,7 +106,11 @@ func (s *Service) restoreFoldCheckpointNamed(ctx context.Context, cursorName str
 	if err != nil {
 		return 0, false, err
 	}
-	checkpoints, err := s.Store.LoadLatestFoldCheckpoints(ctx, cursorName, atOrBefore)
+	load := s.loadFoldCheckpointsFn
+	if load == nil {
+		load = s.Store.LoadLatestFoldCheckpoints
+	}
+	checkpoints, err := load(ctx, cursorName, atOrBefore)
 	if err != nil {
 		return 0, false, err
 	}
@@ -134,6 +139,22 @@ func (s *Service) restoreFoldCheckpointNamed(ctx context.Context, cursorName str
 		if err != nil {
 			return 0, false, err
 		}
+		delete(expected, checkpoint.AdapterID)
+		// A restored accumulator carries the builds it was folded with; they
+		// pass the same version gate as a gold hydrate. A refusal holds the
+		// protocol from the ledger after the checkpoint.
+		if reg.Versions != nil {
+			if err := reg.Versions.CheckState(state, ledger); err != nil {
+				refused, ok := asRefusal(err)
+				if !ok {
+					return 0, false, fmt.Errorf("check checkpoint versions %s: %w", reg.AdapterID, err)
+				}
+				if err := s.holdRegistration(ctx, reg, refused, ledger+1, time.Time{}, time.Time{}); err != nil {
+					return 0, false, err
+				}
+				continue
+			}
+		}
 		reg.priorState = state
 		// Seed the tombstone diff's prior-keys cache from the restored
 		// accumulator — the one-time O(users) conversion that keeps the diff
@@ -142,7 +163,6 @@ func (s *Service) restoreFoldCheckpointNamed(ctx context.Context, cursorName str
 		// after a checkpoint restore would miss the cache and (in from-floor
 		// chunks, where the gold fallback is disarmed) silently skip closes.
 		reg.priorKeysByPair = priorKeysFromUsers(state.Users)
-		delete(expected, checkpoint.AdapterID)
 	}
 	if len(expected) != 0 {
 		return 0, false, fmt.Errorf("checkpoint set is missing %d registered adapters", len(expected))

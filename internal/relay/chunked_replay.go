@@ -195,6 +195,14 @@ func (s *Service) runReplayChunked(ctx context.Context, startLedger, endLedger i
 	if err := g.Wait(); err != nil {
 		return err
 	}
+	// A chunk that held a protocol on a contract-version refusal folded the
+	// other protocols to its end, but the range is not complete for the held
+	// one: the main cursor is not reconciled over it.
+	for i, child := range children {
+		if refusals := child.HeldRefusals(); len(refusals) > 0 {
+			return fmt.Errorf("chunk [%d, %d]: %w; main cursor not reconciled", plans[i].Start, plans[i].End, refusals[0])
+		}
+	}
 
 	// Boundary repair: every chunk's writes are committed, so the true
 	// predecessor of each chunk's first-per-key snapshot row is now visible —
@@ -248,7 +256,8 @@ func (s *Service) buildChunkChild(p chunkPlan) (*Service, error) {
 	cfg.Replay.ParallelChunks = 0 // children take the normal replay path
 	cfg.Cursor.Name = p.CursorName
 	return &Service{
-		Config: &cfg,
+		Config:   &cfg,
+		holdBase: s.holdBaseName(),
 		// The chunk's change-only baseline stops at its own range: a sibling
 		// chunk's commit state can never skew this chunk's snapshot writes.
 		// The redundant boundary rows this admits are removed by the parent's

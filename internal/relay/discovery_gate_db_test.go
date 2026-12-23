@@ -2,15 +2,16 @@ package relay
 
 import (
 	"context"
+	"github.com/orion/lightgate-relay/internal/contractversions/cvtest"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lightgatehq/lidapters/bindings"
 	"github.com/lightgatehq/lidapters/blend/contracts"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/orion/lightgate-relay/internal/config"
 	"github.com/orion/lightgate-relay/internal/db"
 	"github.com/orion/lightgate-relay/internal/store/orion"
@@ -105,7 +106,7 @@ func TestAutoRatifyGatedOnAdmissionFloor(t *testing.T) {
 				},
 			},
 		}
-		registry, err := NewRegistry(cfg, pool, "Test SDF Network ; September 2015")
+		registry, err := NewRegistryWithVersions(cfg, pool, "Test SDF Network ; September 2015", cvtest.Allowlist())
 		if err != nil {
 			t.Fatalf("new registry: %v", err)
 		}

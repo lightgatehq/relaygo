@@ -2,6 +2,7 @@ package i4
 
 import (
 	"context"
+	"github.com/orion/lightgate-relay/internal/contractversions/cvtest"
 	"io"
 	"log/slog"
 	"os/exec"
@@ -77,7 +78,6 @@ func TestI4_DSNSplit_BronzeReadGoldWrite(t *testing.T) {
 			Enabled:                  true,
 			AdapterID:                "blend",
 			ProtocolID:               "blend",
-			AllowUnknownV2:           true,
 			ContractIDs:              config.ContractRefs(gt.Meta.PoolContract),
 			DiscoveryRefreshInterval: time.Hour,
 		}},
@@ -133,7 +133,7 @@ func runSplitReplay(ctx context.Context, cfg *config.RelayConfig) error {
 	}
 	defer gold.Close()
 
-	registry, err := relay.NewRegistry(cfg.Registry, gold.Pool(), cfg.NetworkPassphrase)
+	registry, err := relay.NewRegistryWithVersions(cfg.Registry, gold.Pool(), cfg.NetworkPassphrase, cvtest.Allowlist())
 	if err != nil {
 		return err
 	}

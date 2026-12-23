@@ -321,6 +321,9 @@ func (s *Service) resolveCDPRange(ctx context.Context) (int64, int64, error) {
 			if err := s.seedPriorPositions(ctx, cursor); err != nil {
 				return fmt.Errorf("seed prior positions on cdp replay resume: %w", err)
 			}
+			if err := s.resumeHeldProtocols(ctx, cursor); err != nil {
+				return fmt.Errorf("resume version-held protocols: %w", err)
+			}
 			return nil
 		}
 	}

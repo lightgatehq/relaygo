@@ -2,6 +2,7 @@ package parity
 
 import (
 	"encoding/json"
+	"github.com/orion/lightgate-relay/internal/contractversions/cvtest"
 	"math/big"
 	"os"
 	"testing"
@@ -212,6 +213,7 @@ func transformPositions(t *testing.T, adapter *blend.Adapter, gt depositedGround
 		LedgerSeq: gt.Meta.LedgerSeq,
 		State: &bindings.LedgerState{
 			Pools: []contracts.PoolState{{
+				WasmHash:       cvtest.FixtureBuild,
 				ContractID:     gt.Meta.PoolContract,
 				OracleContract: gt.Meta.OracleContract,
 				Reserves:       reserves,

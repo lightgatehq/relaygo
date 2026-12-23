@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"github.com/orion/lightgate-relay/internal/contractversions"
 	"io"
 	"log/slog"
 	"net"
@@ -121,6 +122,9 @@ type HarnessConfig struct {
 	PoolContractIDs   []string
 	CursorName        string
 	Bronze            []BronzeLedger
+	// Versions is the contract-version allow-list the relays under test fold
+	// with; nil means the relay's checked-in allow-list.
+	Versions *contractversions.Allowlist
 }
 
 type pgNode struct {
@@ -352,6 +356,7 @@ func (h *Harness) runReplay(ctx context.Context, node *pgNode) error {
 		ContractIDs:       h.cfg.PoolContractIDs,
 		StartLedger:       h.cfg.StartLedger,
 		EndLedger:         h.cfg.EndLedger,
+		Versions:          h.cfg.Versions,
 	})
 }
 
@@ -365,6 +370,7 @@ type replayRun struct {
 	ContractIDs       []string
 	StartLedger       int64
 	EndLedger         int64
+	Versions          *contractversions.Allowlist
 }
 
 // runRelayReplay wires and runs a FRESH relay Service in mode:replay — the same
@@ -404,7 +410,6 @@ func runRelayReplay(ctx context.Context, run replayRun) error {
 			Enabled:                  true,
 			AdapterID:                "blend",
 			ProtocolID:               "blend",
-			AllowUnknownV2:           true,
 			ContractIDs:              config.ContractRefs(run.ContractIDs...),
 			DiscoveryRefreshInterval: time.Hour,
 		}},
@@ -422,7 +427,13 @@ func runRelayReplay(ctx context.Context, run replayRun) error {
 	}
 	defer gold.Close()
 
-	registry, err := relay.NewRegistry(cfg.Registry, gold.Pool(), cfg.NetworkPassphrase)
+	allow := run.Versions
+	if allow == nil {
+		if allow, err = contractversions.Embedded(); err != nil {
+			return err
+		}
+	}
+	registry, err := relay.NewRegistryWithVersions(cfg.Registry, gold.Pool(), cfg.NetworkPassphrase, allow)
 	if err != nil {
 		return fmt.Errorf("build registry: %w", err)
 	}

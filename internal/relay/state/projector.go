@@ -1,9 +1,11 @@
 package state
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/lightgatehq/lidapters/bindings"
+	"github.com/lightgatehq/lidapters/versions"
 )
 
 // Projector is the relay-owned, protocol-agnostic state core. It is the harness
@@ -23,15 +25,28 @@ import (
 // over the same range yield identical output.
 type Projector struct {
 	adapter           bindings.ProtocolAdapter
+	gate              *versions.Gate
 	networkPassphrase string
 }
 
-// NewProjector builds a projector around an injected adapter. The network
-// passphrase is config (a constant), not per-ledger state, so it does not break the
-// pure-reducer property — there is no DB, NATS, or clock here by construction.
-func NewProjector(adapter bindings.ProtocolAdapter, networkPassphrase string) *Projector {
-	return &Projector{adapter: adapter, networkPassphrase: networkPassphrase}
+// NewProjector builds a projector around an injected adapter and the
+// adapter's contract-version gate. The gate is mandatory: every ledger's
+// changes pass it before the adapter decodes anything, so there is no way to
+// fold a protocol without its allow-list. The network passphrase is config (a
+// constant), not per-ledger state, so it does not break the pure-reducer
+// property — there is no DB, NATS, or clock here by construction.
+func NewProjector(adapter bindings.ProtocolAdapter, gate *versions.Gate, networkPassphrase string) (*Projector, error) {
+	if adapter == nil {
+		return nil, fmt.Errorf("projector: adapter is required")
+	}
+	if gate == nil {
+		return nil, fmt.Errorf("projector %s: a contract-version gate is required", adapter.ID())
+	}
+	return &Projector{adapter: adapter, gate: gate, networkPassphrase: networkPassphrase}, nil
 }
+
+// Gate is the projector's contract-version gate.
+func (p *Projector) Gate() *versions.Gate { return p.gate }
 
 // Project folds one ledger's raw close-meta into typed state, threading the prior
 // accumulator into the next. rawMeta is supplied by the caller (the edge reads it
@@ -77,10 +92,29 @@ func (p *Projector) Extract(rawMeta []byte) ([]bindings.ContractDataChange, time
 func (p *Projector) ProjectExtractedWithConfig(prior *bindings.LedgerState, changes []bindings.ContractDataChange, closeTime time.Time, ledgerSeq int64) (*bindings.LedgerState, []bindings.ConfigRecord, error) {
 	var err error
 	owned := make([]bindings.ContractDataChange, 0, len(changes))
+	// gated is what the version gate inspects: every change the adapter will
+	// decode, plus changes to contracts the host bound to a role without the
+	// adapter owning their storage (a factory whose events drive discovery).
+	gated := make([]bindings.ContractDataChange, 0, len(changes))
+	touched := map[string]struct{}{}
 	for _, change := range changes {
 		if p.adapter.OwnsContract(change.ContractID) {
 			owned = append(owned, change)
+			gated = append(gated, change)
+			touched[change.ContractID] = struct{}{}
+			continue
 		}
+		if _, bound := p.gate.RoleOf(change.ContractID); bound {
+			gated = append(gated, change)
+		}
+	}
+
+	// The version gate runs BEFORE the adapter sees anything: a contract
+	// created with, or upgraded to, a build that is not approved for its role
+	// refuses the whole ledger for this protocol. Nothing is decoded, so no
+	// state, config record or gold row can derive from it.
+	if err := p.gate.CheckChanges(gated, ledgerSeq); err != nil {
+		return nil, nil, err
 	}
 
 	// Prefer the close-time-aware decode when the adapter offers it. The close
@@ -96,6 +130,13 @@ func (p *Projector) ProjectExtractedWithConfig(prior *bindings.LedgerState, chan
 		next, err = p.adapter.DecodeState(prior, owned, ledgerSeq)
 	}
 	if err != nil {
+		return nil, nil, err
+	}
+	// A contract this ledger wrote to whose folded state records no approved
+	// build (its instance was never seen in the window and nothing hydrated
+	// one) is a missing version: refuse rather than fold writes from code
+	// nobody identified.
+	if err := p.gate.CheckStateFor(next, ledgerSeq, touched); err != nil {
 		return nil, nil, err
 	}
 
