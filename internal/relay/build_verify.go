@@ -328,6 +328,36 @@ func BuildReportProblems(reports []BuildReport) int {
 	return n
 }
 
+// SeedStepOutcome is the contract-build migration step's verdict on its
+// reports. A refused build fails the step: from the start it holds its
+// protocol, or excludes the pools that list it. An unverified contract (no
+// ledger entry at or before the cursor: it was last written after it) does
+// not: its next instance write establishes its build, and only a data write
+// that comes first refuses as a missing build. It is a warning, and the step
+// succeeds.
+func SeedStepOutcome(reports []BuildReport) (warning string, err error) {
+	refused, unverified := 0, 0
+	for _, r := range reports {
+		for _, e := range r.Entries {
+			switch e.Verdict {
+			case verdictRefused:
+				refused++
+			case verdictUnverified:
+				unverified++
+			}
+		}
+	}
+	if unverified > 0 {
+		warning = fmt.Sprintf("seed contract builds: %d contract(s) unverified (last written after the cursor); "+
+			"each verifies on its next instance write, and a data write before that refuses as a missing build (see the report)", unverified)
+	}
+	if refused > 0 {
+		err = fmt.Errorf("seed contract builds: %d contract(s) refused; from the start each holds its protocol "+
+			"or excludes the pools that list it (see the report)", refused)
+	}
+	return warning, err
+}
+
 // storedExclusionsAsOf restores a protocol's excluded contracts as of
 // ledger.
 func (s *Service) storedExclusionsAsOf(ctx context.Context, protocol string, _ []bindings.ConfigRecord, ledger int64) (map[string]string, error) {

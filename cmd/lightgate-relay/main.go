@@ -53,7 +53,7 @@ func runRelay(args []string) {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	fs.StringVar(&configPath, "config", "relay.yaml", "path to relay config")
 	fs.BoolVar(&seedContractBuildsOnly, "seed-contract-builds", false,
-		"contract-build migration step: verify every watched contract's build at the committed cursor through LIGHTGATE_RPC_URL, write them with the builds marker, print the report and exit (run with the relay stopped)")
+		"contract-build migration step: verify every watched contract's build at the committed cursor through LIGHTGATE_RPC_URL, write them with the builds marker, print the report and exit (run with the relay stopped); exits 1 only when a build is refused, unverified contracts are a warning")
 	fs.Parse(args)
 
 	if err := runRelayComposition(configPath, defaultRelayComposition()); err != nil {
@@ -242,10 +242,11 @@ func buildAndRunService(ctx context.Context, cfg *config.RelayConfig, bronze, go
 		if err := enc.Encode(reports); err != nil {
 			return err
 		}
-		if bad := relay.BuildReportProblems(reports); bad > 0 {
-			return fmt.Errorf("seed contract builds: %d contract(s) refused or unverified; their protocols hold at start (see the report)", bad)
+		warning, err := relay.SeedStepOutcome(reports)
+		if warning != "" {
+			slog.Warn(warning)
 		}
-		return nil
+		return err
 	}
 	if err := svc.Run(ctx); err != nil {
 		return fmt.Errorf("run relay: %w", err)
