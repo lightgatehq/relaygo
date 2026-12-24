@@ -104,8 +104,9 @@ type AdapterRegistration struct {
 	// gate (a discovery of a contract running an unapproved build is never
 	// recorded).
 	pendingDiscoveries []orion.DiscoveredContractWrite
-	// unratified are the discovered contracts not (yet) ratified: their
-	// refusals exclude them instead of holding the protocol.
+	// unratified are the discovered contracts no operator has ratified:
+	// pending ones and those auto_ratify made live. Their refusals exclude
+	// them instead of holding the protocol.
 	unratified map[string]struct{}
 	// startBuildRecords are the builds verified at the resume point (seeded
 	// before folding); they persist with the first ledger folded.

@@ -21,8 +21,9 @@ import (
 // approve. Two refusals belong to one pool instead, and a third party can
 // cause them:
 //
-//   - a discovered pool that is not ratified (anyone can deploy one through
-//     the factory) refuses, for any reason;
+//   - a discovered pool that no operator ratified (anyone can deploy one
+//     through the factory; auto_ratify makes it live but does not review it)
+//     refuses, for any reason;
 //   - an unratified AMM pool's share token refuses: the pool and its token
 //     are excluded;
 //   - a reserve asset refuses as unapproved (unknown build or wrong role):

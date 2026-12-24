@@ -867,9 +867,18 @@ func (s *Service) seedDiscoveredContracts(ctx context.Context) error {
 			return fmt.Errorf("load discovered contracts %s: %w", reg.ProtocolID, err)
 		}
 		if len(ids) > 0 {
+			// Auto-ratified contracts are live but were never reviewed: they
+			// stay excludable, exactly as before their ratification. Contracts
+			// the config also names are reviewed and are not marked.
+			auto, err := s.Store.LoadAutoRatifiedDiscoveredContracts(ctx, reg.ProtocolID)
+			if err != nil {
+				return fmt.Errorf("load auto-ratified discovered contracts %s: %w", reg.ProtocolID, err)
+			}
+			freshAuto := unboundContracts(reg, auto)
 			if err := bindDiscovered(reg, ids); err != nil {
 				return fmt.Errorf("seed discovered contracts %s: %w", reg.ProtocolID, err)
 			}
+			reg.markUnratified(freshAuto...)
 			reg.AddPools(ids)
 			reg.RegisterOwned(ids...)
 			s.Logger.Info("seeded ratified discovered contracts as adapter-owned",
@@ -1105,10 +1114,11 @@ func (s *Service) ratifyEligibleDiscoveries(ctx context.Context, ledgerSeq int64
 			return fmt.Errorf("ratify discovered contracts %s ledger %d: %w", reg.ProtocolID, ledgerSeq, err)
 		}
 		if len(flipped) > 0 {
+			// Auto-ratification makes a pool live, not reviewed: it stays in
+			// unratified, so its own refusals still exclude it rather than
+			// hold the protocol (anyone can deploy a pool that passes the
+			// admission floor).
 			reg.AddPools(flipped)
-			for _, id := range flipped {
-				delete(reg.unratified, id)
-			}
 		}
 		for _, id := range eligible {
 			delete(reg.PendingRatification, id)
