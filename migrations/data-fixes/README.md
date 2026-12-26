@@ -153,8 +153,7 @@ any count mismatch raises, which aborts the transaction (the trailing
 Reinstatement source (D-13 approved candidate): the **pre-delete export**.
 The 52 complete rows were extracted from the 2026-07-24 full-history dump of
 the Go fold's `gold_v2`
-(`s3://lightgate-mainnet-dumps-881075700466/relaygo-gold_v2/fullhistory-56567000-63626542/`,
-taken one day before the 2026-07-25 deletion) and verified 52/52 share-exact
+(kept in private storage, taken one day before the 2026-07-25 deletion) and verified 52/52 share-exact
 against the chain adjudication (EVIDENCE-D13 in the sprint directory).
 Provenance caveat the D-13 owner accepted: the dump is the Go fold's own
 canonical artifact (audit-fold lineage), not a byte-copy of the serving
