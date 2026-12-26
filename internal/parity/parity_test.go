@@ -10,6 +10,7 @@ package parity
 
 import (
 	"encoding/json"
+	"github.com/orion/lightgate-relay/internal/contractversions/cvtest"
 	"math/big"
 	"os"
 	"testing"
@@ -76,9 +77,10 @@ func loadGroundTruth(t *testing.T) groundTruth {
 
 func newBlendAdapter(t *testing.T) *blend.Adapter {
 	t.Helper()
-	// AllowUnknownV2 lets the V2 pool resolve without pinning a wasm hash; the
-	// testnet corpus is V2-only, so the V2 rate scalar is the right normalization.
-	adapter, err := blend.New(blend.Config{AllowUnknownV2: true})
+	// The synthetic pool carries the fixture build (see cvtest), approved for
+	// the V2 valuation; the testnet corpus is V2-only, so the V2 rate scalar is
+	// the right normalization.
+	adapter, err := blend.New(blend.Config{V2WasmHashes: cvtest.BlendV2Builds()})
 	if err != nil {
 		t.Fatalf("new blend adapter: %v", err)
 	}
@@ -139,6 +141,7 @@ func buildSummary(t *testing.T, adapter *blend.Adapter, gt groundTruth, w wallet
 		LedgerSeq: gt.Meta.LedgerSeq,
 		State: &bindings.LedgerState{
 			Pools: []contracts.PoolState{{
+				WasmHash:       cvtest.FixtureBuild,
 				ContractID:     gt.Meta.PoolContract,
 				OracleContract: gt.Meta.OracleContract,
 				Reserves:       reserves,

@@ -2,6 +2,7 @@ package relay
 
 import (
 	"encoding/json"
+	"github.com/orion/lightgate-relay/internal/contractversions/cvtest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -139,7 +140,7 @@ func TestPositionEntryEnrollmentGoldenFixture(t *testing.T) {
 		evictedG = "GCBY2WMY6WUBWMG75TM5OBGVJJHABRW44CF4FIQWXG5VBCXNK4L4W2NJ"
 	)
 
-	adapter, err := blend.New(blend.Config{AllowUnknownV2: true})
+	adapter, err := blend.New(blend.Config{V2WasmHashes: cvtest.BlendV2Builds()})
 	if err != nil {
 		t.Fatalf("new blend adapter: %v", err)
 	}

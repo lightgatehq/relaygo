@@ -25,6 +25,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/lightgatehq/lidapters/versions"
+	"github.com/orion/lightgate-relay/internal/contractversions/cvtest"
+	"github.com/orion/lightgate-relay/internal/relay/state"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -32,17 +35,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lightgatehq/lidapters/bindings"
 	"github.com/lightgatehq/lidapters/blend"
 	"github.com/lightgatehq/lidapters/blend/contracts"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/orion/lightgate-relay/internal/config"
 	"github.com/orion/lightgate-relay/internal/db"
 	"github.com/orion/lightgate-relay/internal/models"
 	"github.com/orion/lightgate-relay/internal/observability"
-	"github.com/orion/lightgate-relay/internal/relay/state"
 	"github.com/orion/lightgate-relay/internal/store/orion"
 )
 
@@ -216,15 +218,34 @@ func goldenPrior() *bindings.LedgerState {
 	}
 	return &bindings.LedgerState{
 		Pools: []contracts.PoolState{
-			{ContractID: goldenFixedPool, BackstopContract: goldenBackstop, PoolStatus: "active", Reserves: fixed},
-			{ContractID: goldenYBXPool, BackstopContract: goldenBackstop, PoolStatus: "admin_active", Reserves: ybx},
+			// The pools' build, as a restart hydrates it (the window holds
+			// no instance write).
+			{ContractID: goldenFixedPool, BackstopContract: goldenBackstop, PoolStatus: "active", Reserves: fixed, WasmHash: cvtest.MainnetBlendPoolBuild},
+			{ContractID: goldenYBXPool, BackstopContract: goldenBackstop, PoolStatus: "admin_active", Reserves: ybx, WasmHash: cvtest.MainnetBlendPoolBuild},
+		},
+		// The verified pool builds, as a restart hydrates them. Every other
+		// contract the window writes is seeded (svc.BuildSeeder).
+		Builds: versions.Builds{
+			goldenFixedPool: {Executable: cvtest.MainnetBlendPoolBuild},
+			goldenYBXPool:   {Executable: cvtest.MainnetBlendPoolBuild},
 		},
 	}
 }
 
+// goldenProjector gates the fold like the registry does: the backstop is
+// bound to its own role, everything else resolves to a pool.
+func goldenProjector(t *testing.T, adapter *blend.Adapter) *state.Projector {
+	t.Helper()
+	p := mustProjector(adapter, "golden")
+	if err := p.Gate().Bind(versions.RoleBackstop, goldenBackstop); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
 func newGoldenService(t *testing.T, store *orion.Store) *Service {
 	t.Helper()
-	adapter, err := blend.New(blend.Config{AllowUnknownV2: true})
+	adapter, err := blend.New(blend.Config{V2WasmHashes: cvtest.BlendV2Builds()})
 	if err != nil {
 		t.Fatalf("new blend adapter: %v", err)
 	}
@@ -235,7 +256,7 @@ func newGoldenService(t *testing.T, store *orion.Store) *Service {
 		ProtocolID: "blend",
 		AdapterID:  "blend",
 		Adapter:    adapter,
-		Projector:  state.NewProjector(adapter, "golden"),
+		Projector:  goldenProjector(t, adapter),
 		priorState: goldenPrior(),
 		ContractIDs: map[string]struct{}{
 			goldenFixedPool: {}, goldenYBXPool: {}, goldenBackstop: {},
@@ -253,6 +274,9 @@ func newGoldenService(t *testing.T, store *orion.Store) *Service {
 		Metrics:  observability.NewRelayMetrics(prometheus.NewRegistry()),
 		Health:   &observability.HealthState{},
 		Logger:   slog.New(slog.DiscardHandler),
+		// The window starts mid-history, after the backstop's and the
+		// tokens' instances were last written.
+		BuildSeeder: cvtest.Seeder{},
 	}
 	svc.persistBatchFn = func(ctx context.Context, cursorLedger int64, batch []orion.LedgerPersist) error {
 		return store.PersistLedgers(ctx, svc.Config.Cursor.Name, svc.Config.Cursor.Kind, cursorLedger, batch)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/orion/lightgate-relay/internal/contractversions/cvtest"
 	"sort"
 	"testing"
 	"time"
@@ -37,7 +38,7 @@ func (f *fakeAdapter) DecodeState(prior *bindings.LedgerState, changes []binding
 		for _, p := range prior.Pools {
 			if !seen[p.ContractID] {
 				seen[p.ContractID] = true
-				pools = append(pools, contracts.PoolState{ContractID: p.ContractID, PoolStatus: p.PoolStatus})
+				pools = append(pools, contracts.PoolState{ContractID: p.ContractID, PoolStatus: p.PoolStatus, WasmHash: cvtest.FixtureBuild})
 			}
 		}
 	}
@@ -48,7 +49,7 @@ func (f *fakeAdapter) DecodeState(prior *bindings.LedgerState, changes []binding
 		}
 		if !seen[c.ContractID] {
 			seen[c.ContractID] = true
-			pools = append(pools, contracts.PoolState{ContractID: c.ContractID, PoolStatus: status})
+			pools = append(pools, contracts.PoolState{ContractID: c.ContractID, PoolStatus: status, WasmHash: cvtest.FixtureBuild})
 		}
 	}
 	sort.Slice(pools, func(i, j int) bool { return pools[i].ContractID < pools[j].ContractID })
@@ -73,7 +74,7 @@ func TestProjector_FiltersToOwnedContracts(t *testing.T) {
 	})
 
 	adapter := &fakeAdapter{owned: map[string]bool{idA: true}}
-	got, err := NewProjector(adapter, network.TestNetworkPassphrase).Project(nil, rawMeta, 100)
+	got, err := mustTestProjector(adapter, network.TestNetworkPassphrase).Project(nil, rawMeta, 100)
 	if err != nil {
 		t.Fatalf("project: %v", err)
 	}
@@ -96,7 +97,7 @@ func TestProjector_ThreadsPriorIntoNext(t *testing.T) {
 	})
 
 	adapter := &fakeAdapter{owned: map[string]bool{idA: true}}
-	got, err := NewProjector(adapter, network.TestNetworkPassphrase).Project(prior, rawMeta, 200)
+	got, err := mustTestProjector(adapter, network.TestNetworkPassphrase).Project(prior, rawMeta, 200)
 	if err != nil {
 		t.Fatalf("project: %v", err)
 	}
@@ -124,7 +125,7 @@ func TestProjector_RunTwiceByteIdentical(t *testing.T) {
 		t.Fatalf("decode raw meta: %v", err)
 	}
 
-	p := NewProjector(&fakeAdapter{ownAll: true}, sc.Network)
+	p := mustTestProjector(&fakeAdapter{ownAll: true}, sc.Network)
 
 	first, err := p.Project(nil, raw, sc.LedgerSeq)
 	if err != nil {
@@ -322,7 +323,7 @@ func TestProjector_PrefersCloseTimeDecoder(t *testing.T) {
 	}
 
 	adapter := &fakeCloseTimeAdapter{fakeAdapter: fakeAdapter{ownAll: true}}
-	if _, err := NewProjector(adapter, network.TestNetworkPassphrase).Project(nil, stamped, 300); err != nil {
+	if _, err := mustTestProjector(adapter, network.TestNetworkPassphrase).Project(nil, stamped, 300); err != nil {
 		t.Fatalf("project: %v", err)
 	}
 

@@ -11,7 +11,6 @@ import (
 	"github.com/orion/lightgate-relay/internal/config"
 	"github.com/orion/lightgate-relay/internal/db"
 	"github.com/orion/lightgate-relay/internal/observability"
-	"github.com/orion/lightgate-relay/internal/relay/state"
 	"github.com/orion/lightgate-relay/internal/store/orion"
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -93,7 +92,7 @@ func backstopEmissionTestService(t *testing.T, adapter *foldScriptedBackstopAdap
 		ProtocolID: "blend",
 		AdapterID:  "blend",
 		Adapter:    adapter,
-		Projector:  state.NewProjector(adapter, "test"),
+		Projector:  mustProjector(adapter, "test"),
 	})
 	persisted := &[]orion.LedgerPersist{}
 	svc := &Service{

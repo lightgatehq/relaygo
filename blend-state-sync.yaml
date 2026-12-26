@@ -24,7 +24,6 @@ storage:
 
 discovery:
   contract_ids: []
-  v2_wasm_hashes: []
   # PoolFactoryV2 — the factory whose `deploy` events enumerate Blend pools.
   # Mainnet id below; testnet PoolFactoryV2 is
   # CBM7YM4OI436AKOAFKISA5SCIXP6LX2AC2OOUSMFG6CFVNHDIVTBAJJC.

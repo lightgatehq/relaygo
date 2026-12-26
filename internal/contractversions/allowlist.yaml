@@ -1,0 +1,389 @@
+# Contract builds this relay folds. Single source of truth; embedded at build
+# time (see allowlist.go). Per protocol, each entry approves ONE build for ONE
+# role:
+#   role           root | factory | router | manager | pool | stake |
+#                  share_token | vault | oracle | oracle_feed | backstop |
+#                  comet | asset
+#   hash           64 lowercase hex WASM hash, or
+#   stellar_asset  true, for the built-in Stellar Asset Contract. The code is
+#                  the same for every token, so a Stellar Asset entry names
+#                  the ONE token it approves (contract) and that token's asset
+#                  (name); each token is its own entry.
+#   contract       the contract an entry is limited to (required for
+#                  stellar_asset; optional otherwise)
+#   class          the adapter's build class where it has one (Aquarius pool
+#                  type)
+#   evidence       the review that approved it
+#
+# Source: the contract-version review of 2026-12-23, which approved every
+# build listed here. Builds the review did not cover are not listed. Pool
+# classes come from the pool type of the pools that ran each build;
+# f5bdd7c4 has no recorded pool type and keeps the adapter's inference.
+#
+# Notable approvals:
+#   blend pool a41fc53d   the build every factory-deployed V2 pool runs.
+#                         baf978f1 is the Blend V1 lendingPool hash; no V2
+#                         pool runs it and it is not approved.
+#   blend oracle_feed     the Reflector feeds behind the oracle aggregators ran
+#                         df88820e, 7944a96d, 8ecd1857 and now 25fc3060.
+#   blend asset           the eight reserve assets of the Blend pools, all
+#                         Stellar Asset Contracts. Their instances are written
+#                         routinely (admin and metadata updates), and every
+#                         write to a token the fold reads needs its build.
+#   aquarius pool         616d95d8 and 73b1a140 are both approved: the stable
+#                         pools upgraded 616d95d8 -> 73b1a140 at 65,889,100 and
+#                         reverted to 616d95d8 at 65,889,203. The check is per
+#                         instance write, so a revert to an approved build is
+#                         accepted like any other.
+#
+# A protocol with no entries cannot start. A watched contract running a build
+# not listed for its role holds that protocol (the others keep folding) until
+# the build is approved here and the relay is rebuilt. There is no config key,
+# environment variable or flag that adds a build or disables the check.
+version: 1
+protocols:
+  blend:
+  - role: asset
+    stellar_asset: true
+    contract: CAL6ER2TI6CTRAY6BFXWNWA7WTYXUXTQCHUBCIBU5O6KM3HJFG6Z6VXV
+    name: CETES:GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC Stellar Asset Contract
+    evidence: 'Blend pool reserve asset; its contract instance runs the built-in Stellar Asset Contract
+      (instance write at ledger 65080272, AssetInfo CETES:GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC)'
+  - role: asset
+    stellar_asset: true
+    contract: CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA
+    name: native (XLM) Stellar Asset Contract
+    evidence: 'Blend pool reserve asset; its contract instance runs the built-in Stellar Asset Contract
+      (instance write at ledger 65706036, AssetInfo native (XLM))'
+  - role: asset
+    stellar_asset: true
+    contract: CAUIKL3IYGMERDRUN6YSCLWVAKIFG5Q4YJHUKM4S4NJZQIA3BAS6OJPK
+    name: AQUA:GBNZILSTVQZ4R7IKQDGHYGY2QXL5QOFJYQMXPKWRRM5PAV7Y4M67AQUA Stellar Asset Contract
+    evidence: 'Blend pool reserve asset; its contract instance runs the built-in Stellar Asset Contract
+      (instance write at ledger 65706036, AssetInfo AQUA:GBNZILSTVQZ4R7IKQDGHYGY2QXL5QOFJYQMXPKWRRM5PAV7Y4M67AQUA)'
+  - role: asset
+    stellar_asset: true
+    contract: CB226ZOEYXTBPD3QEGABTJYSKZVBP2PASEISLG3SBMTN5CE4QZUVZ3CE
+    name: USDGLO:GBBS25EGYQPGEZCGCFBKG4OAGFXU6DSOQBGTHELLJT3HZXZJ34HWS6XV Stellar Asset Contract
+    evidence: 'Blend pool reserve asset; its contract instance runs the built-in Stellar Asset Contract
+      (instance write at ledger 63875492, AssetInfo USDGLO:GBBS25EGYQPGEZCGCFBKG4OAGFXU6DSOQBGTHELLJT3HZXZJ34HWS6XV)'
+  - role: asset
+    stellar_asset: true
+    contract: CBLV4ATSIWU67CFSQU2NVRKINQIKUZ2ODSZBUJTJ43VJVRSBTZYOPNUR
+    name: USTRY:GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC Stellar Asset Contract
+    evidence: 'Blend pool reserve asset; its contract instance runs the built-in Stellar Asset Contract
+      (instance write at ledger 65080276, AssetInfo USTRY:GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC)'
+  - role: asset
+    stellar_asset: true
+    contract: CCCRWH6Q3FNP3I2I57BDLM5AFAT7O6OF6GKQOC6SSJNDAVRZ57SPHGU2
+    name: PYUSD:GDQE7IXJ4HUHV6RQHIUPRJSEZE4DRS5WY577O2FY6YQ5LVWZ7JZTU2V5 Stellar Asset Contract
+    evidence: 'Blend pool reserve asset; its contract instance runs the built-in Stellar Asset Contract
+      (instance write at ledger 65706036, AssetInfo PYUSD:GDQE7IXJ4HUHV6RQHIUPRJSEZE4DRS5WY577O2FY6YQ5LVWZ7JZTU2V5)'
+  - role: asset
+    stellar_asset: true
+    contract: CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75
+    name: USDC:GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN Stellar Asset Contract
+    evidence: 'Blend pool reserve asset; its contract instance runs the built-in Stellar Asset Contract
+      (instance write at ledger 65706036, AssetInfo USDC:GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN)'
+  - role: asset
+    stellar_asset: true
+    contract: CDTKPWPLOURQA2SGTKTUQOWRCBZEORB4BWBOMJ3D3ZTQQSGE5F6JBQLV
+    name: EURC:GDHU6WRG4IEQXM5NZ4BMPKOXHW76MZM4Y2IEMFDVXBSDP6SJY4ITNPP2 Stellar Asset Contract
+    evidence: 'Blend pool reserve asset; its contract instance runs the built-in Stellar Asset Contract
+      (instance write at ledger 62313362, AssetInfo EURC:GDHU6WRG4IEQXM5NZ4BMPKOXHW76MZM4Y2IEMFDVXBSDP6SJY4ITNPP2)'
+  - role: backstop
+    hash: c1f4502a757e25c611f5a159bc1ab0eef64085adac6c68123dca66e87faffbc2
+    evidence: 'contract-version review 2026-12-23: reviewed, per-build verdict approved, blend/backstop, 1 contract(s),
+      ledgers 56615429..66151605'
+  - role: comet
+    hash: 8abc28913035c07411ed5d134e6bfeab4723d97ddd4d1a22a0605d35c94d1a36
+    evidence: 'contract-version review 2026-12-23: reviewed, per-build verdict approved, blend/comet, 1 contract(s),
+      ledgers ?..66151612'
+  - role: factory
+    hash: 31328050548831f63d2b72e37bcfd0bb7371b7907135755dbe09ed434d755ca9
+    evidence: 'contract-version review 2026-12-23: reviewed, per-build verdict approved, blend/pool_factory,
+      1 contract(s), ledgers ?..66151615'
+  - role: oracle
+    hash: 41df04894bf2d8291492326f7a6ab9c90a90cc9828e31990ce8aeeab42680bfd
+    evidence: 'contract-version review 2026-12-23: reviewed, blend/oracle, 1 contract(s), ledgers ?..66151247'
+  - role: oracle
+    hash: 8cf43882ff2e6757bef1900973ab26efb1b42b832a640a320a9b881fa501cf76
+    evidence: 'contract-version review 2026-12-23: reviewed, blend/oracle, 1 contract(s), ledgers ?..66151247'
+  - role: oracle_feed
+    hash: 25fc306065cbb9b05461db78ec259802cb916053ba5b3ab911b0a72dd1a81439
+    evidence: 'contract-version review 2026-12-23: reviewed, per-build verdict approved, blend/oracle_feed,
+      2 contract(s), ledgers 65079084..66151471'
+  - role: oracle_feed
+    hash: 7944a96d512f6e51532687811cc0c932505b0c051be9d351f5332739d70f753c
+    evidence: 'contract-version review 2026-12-23: reviewed, blend/oracle_feed, 2 contract(s), ledgers
+      63415072..63690378'
+  - role: oracle_feed
+    hash: 8ecd1857496df2c15aaab4d18d2d7689542a62814245e9b2c613c609b86bd11c
+    evidence: 'contract-version review 2026-12-23: reviewed, per-build verdict approved, blend/oracle_feed,
+      2 contract(s), ledgers 63690358..65079107'
+  - role: oracle_feed
+    hash: df88820e231ad8f3027871e5dd3cf45491d7b7735e785731466bfc2946008608
+    evidence: 'contract-version review 2026-12-23: reviewed, blend/oracle_feed, 2 contract(s), ledgers
+      56567124..58527050'
+  - role: pool
+    hash: a41fc53d6753b6c04eb15b021c55052366a4c8e0e21bc72700f461264ec1350e
+    evidence: 'contract-version review 2026-12-23: reviewed, blend/pool, 2 contract(s), ledgers 56615475..66151548'
+  aquarius:
+  - role: asset
+    stellar_asset: true
+    contract: CAUIKL3IYGMERDRUN6YSCLWVAKIFG5Q4YJHUKM4S4NJZQIA3BAS6OJPK
+    name: AQUA:GBNZILSTVQZ4R7IKQDGHYGY2QXL5QOFJYQMXPKWRRM5PAV7Y4M67AQUA Stellar Asset Contract
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/reward_asset, 1 contract(s),
+      ledgers ?..66151242'
+  - role: pool
+    hash: 12fca5a7a96577273b6d4184cf9c984036cda0e8f0594747e7b2933dced37ee6
+    class: concentrated
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/pool, 37 contract(s), ledgers
+      62875836..64799638'
+  - role: pool
+    hash: 155a17b9929ffb1f9e84bd6ef5c00a4d613c1ab5f4ad4c502d84515250cc2907
+    class: concentrated
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/pool, 64 contract(s), ledgers
+      64736662..65860081'
+  - role: pool
+    hash: 1d728cc08869f01b7c8c994f91d505e3576a150a072b96f8d3401c5ef2b430d2
+    class: concentrated
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/pool, 13 contract(s), ledgers
+      62433116..62877764'
+  - role: pool
+    hash: 22dff7242d2bc0ea4a4727b4b2cac33b188304d5945740ad24d8a33a5d22741e
+    class: stable
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/pool, 51 contract(s), ledgers
+      64735965..65860070'
+  - role: pool
+    hash: 29eb1047312dc244e06128910bf60aa71e4104083c5bf41af006177b65216ca0
+    class: stable
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/pool, 11 contract(s), ledgers
+      53552612..55363579'
+  - role: pool
+    hash: 2d770946d5429b0988fd33904cf19b5498823f668cb69a0a5028e988023d2040
+    class: constant_product
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/pool, 70 contract(s), ledgers
+      55363498..56505247'
+  - role: pool
+    hash: 2e6f1daed872881ac52bf637328076cd81a3b5a70e46524453a354309c7a3786
+    class: stable
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/pool, 25 contract(s), ledgers
+      56505116..57711670'
+  - role: pool
+    hash: 3c030c6e93ac973cf26e39947176c85a2bf61210e9c1f98ce638b963da948c96
+    class: stable
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/pool, 40 contract(s), ledgers
+      58786852..62338973'
+  - role: pool
+    hash: 4f080d249700b9a30ca2e1bb828ecb29e47357cd36b122c7744593cef30b7a08
+    class: constant_product
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/pool, 10 contract(s), ledgers
+      52728530..53553251'
+  - role: pool
+    hash: 616d95d8dd8ffde2d9697c930fac25dee9a06aff52dfad1c9411c682c41693ea
+    class: stable
+    evidence: 'contract-version review 2026-12-23: reviewed, per-build verdict approved, aquarius/pool, 51 contract(s),
+      ledgers 65859800..66032391'
+  - role: pool
+    hash: 64ef0bc6962f06546c0e00a11877c869d78c08043f79d50ee2c09cb1b837c477
+    class: stable
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/pool, 19 contract(s), ledgers
+      55363569..56505140'
+  - role: pool
+    hash: 73b1a140e5e1c6aa6a4e570b53a3d873d1902fbcc37c744fc4e8f2f3a614371e
+    class: stable
+    evidence: 'contract-version review 2026-12-23: reviewed, per-build verdict approved, aquarius/pool, 6 contract(s),
+      ledgers 65889100..65889202'
+  - role: pool
+    hash: 7cecf23b7c8cd6f7768d272f89fd59bf71a8eff0eed07f251c5f47d9570ed435
+    class: constant_product
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/pool, 36 contract(s), ledgers
+      53552422..55363535'
+  - role: pool
+    hash: 8875f0c770fb26d3053648856732a649936aed5db246845fa209f9032001b208
+    class: concentrated
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/pool, 9 contract(s), ledgers
+      62339683..62475442'
+  - role: pool
+    hash: a1629dcdf9192727296124ca4ef0f5cc5829086073b4cf5b4f42e27331b22ce0
+    class: constant_product
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/pool, 119 contract(s), ledgers
+      57697739..58787186'
+  - role: pool
+    hash: ae0da5a84b15805c5c7931ac567a8d1b34be3f26b483993d9ff80cb2c3de9852
+    class: constant_product
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/pool, 275 contract(s), ledgers
+      62338337..64735964'
+  - role: pool
+    hash: b54ba37b7bb7dd69a7759caa9eec70e9e13615ba3b009fc23c4626ae9dffa27f
+    class: constant_product
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/pool, 97 contract(s), ledgers
+      56505152..57725252'
+  - role: pool
+    hash: ba2e2579b70bb3bf1df0ce47908b4c490bb17a926d3836fd5fc033e598b556b5
+    class: constant_product
+    evidence: 'contract-version review 2026-12-23: reviewed, per-build verdict approved, aquarius/pool, 282
+      contract(s), ledgers 65859800..66032391'
+  - role: pool
+    hash: baabbdd1d1816be62751880621a323168525f839442de5f4c1ce1c1a0ebf42b1
+    class: constant_product
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/pool, 267 contract(s), ledgers
+      58786917..62338973'
+  - role: pool
+    hash: bb79374086c981f6937907516ba98af68aadf005bc34f0a18a863e7d02d37b48
+    class: stable
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/pool, 27 contract(s), ledgers
+      57697718..58786893'
+  - role: pool
+    hash: d691135aade93ff0f7c229e009cde042130a05124cf7202b03d11246b4f9b473
+    class: constant_product
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/pool, 282 contract(s), ledgers
+      64735740..65860030'
+  - role: pool
+    hash: ea1bcc8e68fded8838af05c9cac5de109f2cce30a318b706521855ca3bf3b17a
+    class: concentrated
+    evidence: 'contract-version review 2026-12-23: reviewed, per-build verdict approved, aquarius/pool,
+      67 contract(s), ledgers 65859800..66032391'
+  - role: pool
+    hash: f1077e0b77da5e62d596e13aeae4160104cad99e7ef7f3183a6c9b6ec9e747cd
+    class: stable
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/pool, 44 contract(s), ledgers
+      62338152..64735973'
+  - role: pool
+    hash: f5bdd7c4b58401cd3c28bd4ba4162650fe1971f9b22c27b5be7c4d3664596a96
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/pool, 3 contract(s), ledgers
+      52730973..53552960'
+  - role: router
+    hash: 06f4207b0c9ef78cc595e075ded8fa40e73fdb8346e5f9281068a2d4ba1e5037
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/router, 1 contract(s), ledgers
+      62891025..64735057'
+  - role: router
+    hash: 1c64fa2c9e2db303fb14cc8fa9aa7f6d0d326633b90f87b5bc4a1e76704e2741
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/router, 1 contract(s), ledgers
+      62338092..62891024'
+  - role: router
+    hash: 2491b9b663f647bdb5ff358c3bbe6ddd4e9a43bfbe8edebccd26ca71ad2e84b8
+    evidence: 'contract-version review 2026-12-23: reviewed, per-build verdict approved, aquarius/router, 1
+      contract(s), ledgers 58357191..58786776'
+  - role: router
+    hash: 26c495019afb7448f690a82d6e66d8fab1ad3fd3e7b4aec7d554209966c9d19d
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/router, 1 contract(s), ledgers
+      55363489..56505098'
+  - role: router
+    hash: 2c2b3c9756f372092f9120393b41b1b6a5aa5546de169d1100daf370e1c880d8
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/router, 1 contract(s), ledgers
+      52728375..53552354'
+  - role: router
+    hash: 2f8e7d7f237eca17e188c4e5d08b73b0065584b3d39f9e1d801993a8510a3107
+    evidence: 'contract-version review 2026-12-23: reviewed, per-build verdict approved, aquarius/router, 1
+      contract(s), ledgers 65663788..65861028'
+  - role: router
+    hash: 8844a760cf16788117b2a5a91d736794b3869c302aee47f8fbbcd0cc1a1096fd
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/router, 1 contract(s), ledgers
+      58786777..62338091'
+  - role: router
+    hash: 8cf10d1439a9ed1f8d27606cadcdae7555851c40ef0e6e4bb1ffe2f8ebcd7658
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/router, 1 contract(s), ledgers
+      56505099..57711542'
+  - role: router
+    hash: a67ad7715ecb3e174a1afe731d9f534e616dac3d5b115781762ec531c2ce1d30
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/router, 1 contract(s), ledgers
+      53552355..55363488'
+  - role: router
+    hash: b04880dfbe7630b17cec60403669123987fa0ef6b91e418b30fb68180ac4f93b
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/router, 1 contract(s), ledgers
+      57711543..58357190'
+  - role: router
+    hash: b369fb31aea78d4bae7678405b1b46fe6349ea1b9997cf643fb23ffe72865442
+    evidence: 'contract-version review 2026-12-23: reviewed, per-build verdict approved, aquarius/router, 1
+      contract(s), ledgers 65861029..66032391'
+  - role: router
+    hash: c99539b023df4a28d7857d33ca4c915c2e20fec04f12b125132b84fbdf94dad3
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/router, 1 contract(s), ledgers
+      64735058..65663787'
+  - role: share_token
+    hash: 07bab30eb93f9d194b079a3f02ba86821ae82b9d4770a38c6b7b8524df9e284f
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/share_token, 319 contract(s),
+      ledgers 62338152..64735973'
+  - role: share_token
+    hash: 104f6b8def5988ca1a3c03a41876c5e690fd36bd90c5456e8c7df8fbf52601eb
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/share_token, 89 contract(s),
+      ledgers 55363489..56505247'
+  - role: share_token
+    hash: 3f42cfc31109f0a7db35129c19933cc858e317d359adbd2bb6d9b8ebd563e21e
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/share_token, 13 contract(s),
+      ledgers 52728530..66032391'
+  - role: share_token
+    hash: 43a1cd087115c76dc880b0e07e171298b4f55dfc333c03df1b06266cf229199c
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/share_token, 307 contract(s),
+      ledgers 58786852..62338973'
+  - role: share_token
+    hash: 596ace8b855436478512821a2e0ecb02973b1bad0a4057dc541fd0ca4d7cf037
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/share_token, 122 contract(s),
+      ledgers 56505116..57725252'
+  - role: share_token
+    hash: 72eb5d52c532e78ccc6c8a7f8523c458e03764074717172f69c2539e754ce624
+    evidence: 'contract-version review 2026-12-23: reviewed, per-build verdict approved, aquarius/share_token,
+      333 contract(s), ledgers 64735740..66032391'
+  - role: share_token
+    hash: b02077bee88de8d0b9dbdca3ceb20d9334d8283074c2615e34cc53451acf5a1a
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/share_token, 146 contract(s),
+      ledgers 57697718..58787186'
+  - role: share_token
+    hash: bd0fb75786a3e0c4e402f768a3b9cd2ba4ec8f8940e91ccae252cc5d4f74f12a
+    evidence: 'contract-version review 2026-12-23: reviewed, aquarius/share_token, 47 contract(s),
+      ledgers 53552471..55363579'
+  - role: share_token
+    hash: c8cd6b600e14585463e5ace25571dcebf5dbef2ba884b25350aa2894fa6b504d
+    evidence: 'contract-version review 2026-12-23: reviewed, per-build verdict approved, aquarius/share_token,
+      13 contract(s), ledgers 53552428..53553376'
+  soroswap:
+  - role: factory
+    hash: 5db738b05d9148128a240b0e2c1cb935c2805192bf98a579421aacda364c8dae
+    evidence: 'contract-version review 2026-12-23: reviewed, soroswap/factory, 1 contract(s), ledgers
+      50746266..66032391'
+  - role: pool
+    hash: 18051456816b66f12e773a56f77c5794fac1b1fb7ab6e22d4fad5a412770f73e
+    evidence: 'contract-version review 2026-12-23: reviewed, soroswap/pair,
+      232 contract(s), ledgers 50746348..66032391'
+  - role: router
+    hash: 4c3db3ebd2d6a2ab23de1f622eaabb39501539b4611b68622ec4e47f76c4ba07
+    evidence: 'contract-version review 2026-12-23: reviewed, soroswap/router, 1 contract(s), ledgers
+      50746272..66032391'
+  fxdao:
+  - role: vault
+    hash: 0245bac3d0ada657e247346273316c22b106c113f2085dbbc2c46faa0c28d498
+    evidence: 'contract-version review 2026-12-23: reviewed, fxdao/vaults, 1 contract(s), ledgers 62645333..66032391'
+  - role: vault
+    hash: 110cb9b5ce9e8e45729d344fbbc79c3dd730915217d89d4e25545db35319df9b
+    evidence: 'contract-version review 2026-12-23: reviewed, fxdao/vaults, 1 contract(s), ledgers 54571695..55795537'
+  - role: vault
+    hash: 361b7b7bdea88460922eca24ee9c7ec494ee59d5364d05342ee47a893f55362f
+    evidence: 'contract-version review 2026-12-23: reviewed, fxdao/vaults, 1 contract(s), ledgers 54243688..54571694'
+  - role: vault
+    hash: 872ac485b9c5fa356e5068d8ec694731464c42535b98914590f569bc35fd5866
+    evidence: 'contract-version review 2026-12-23: reviewed, per-build verdict approved, fxdao/vaults, 1 contract(s),
+      ledgers 56720580..57577811'
+  - role: vault
+    hash: 98d7c26a9ed1bfc00172ccf27e10069fd5fb3b7655a2916062caed1d2ef1e22a
+    evidence: 'contract-version review 2026-12-23: reviewed, fxdao/vaults, 1 contract(s), ledgers 57577812..62043788'
+  - role: vault
+    hash: 9d2b83e13158c60166bd031609a9fb08d48ec3af9b935af302e433aceb822b05
+    evidence: 'contract-version review 2026-12-23: reviewed, per-build verdict approved, fxdao/vaults, 1 contract(s),
+      ledgers 56645910..56720579'
+  - role: vault
+    hash: 9e6e29693732554760b5955a67832d0772f0d4d5d6ad13182d9243086316e2d2
+    evidence: 'contract-version review 2026-12-23: reviewed, fxdao/vaults, 1 contract(s), ledgers 52962495..54243687'
+  - role: vault
+    hash: b193cfc91376c4453adc50e6008ff2c99030c217db192fe709fbcb53d3203b26
+    evidence: 'contract-version review 2026-12-23: reviewed, fxdao/vaults, 1 contract(s), ledgers 55795538..56524828'
+  - role: vault
+    hash: b42e3ab8c7d407a83ff64b0250087cf76a30a78f9de96cc45b3008f0b88e48b7
+    evidence: 'contract-version review 2026-12-23: reviewed, fxdao/vaults, 1 contract(s), ledgers 51835681..52962494'
+  - role: vault
+    hash: f325dc5ac0571089250b45cb8218977325d5a92c9500370fc592f7876907ee4d
+    evidence: 'contract-version review 2026-12-23: reviewed, fxdao/vaults, 1 contract(s), ledgers 56524829..56645909'
+  - role: vault
+    hash: f3f08b4003bfc22668a75e8717d7c2e364c59ac2ac5b236d02daccbf684eea1a
+    evidence: 'contract-version review 2026-12-23: reviewed, fxdao/vaults, 1 contract(s), ledgers 62043789..62645332'

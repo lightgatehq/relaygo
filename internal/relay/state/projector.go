@@ -1,9 +1,11 @@
 package state
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/lightgatehq/lidapters/bindings"
+	"github.com/lightgatehq/lidapters/versions"
 )
 
 // Projector is the relay-owned, protocol-agnostic state core. It is the harness
@@ -23,15 +25,28 @@ import (
 // over the same range yield identical output.
 type Projector struct {
 	adapter           bindings.ProtocolAdapter
+	gate              *versions.Gate
 	networkPassphrase string
 }
 
-// NewProjector builds a projector around an injected adapter. The network
-// passphrase is config (a constant), not per-ledger state, so it does not break the
-// pure-reducer property — there is no DB, NATS, or clock here by construction.
-func NewProjector(adapter bindings.ProtocolAdapter, networkPassphrase string) *Projector {
-	return &Projector{adapter: adapter, networkPassphrase: networkPassphrase}
+// NewProjector builds a projector around an injected adapter and the
+// adapter's contract-version gate. The gate is mandatory: every ledger's
+// changes pass it before the adapter decodes anything, so there is no way to
+// fold a protocol without its allow-list. The network passphrase is config (a
+// constant), not per-ledger state, so it does not break the pure-reducer
+// property — there is no DB, NATS, or clock here by construction.
+func NewProjector(adapter bindings.ProtocolAdapter, gate *versions.Gate, networkPassphrase string) (*Projector, error) {
+	if adapter == nil {
+		return nil, fmt.Errorf("projector: adapter is required")
+	}
+	if gate == nil {
+		return nil, fmt.Errorf("projector %s: a contract-version gate is required", adapter.ID())
+	}
+	return &Projector{adapter: adapter, gate: gate, networkPassphrase: networkPassphrase}, nil
 }
+
+// Gate is the projector's contract-version gate.
+func (p *Projector) Gate() *versions.Gate { return p.gate }
 
 // Project folds one ledger's raw close-meta into typed state, threading the prior
 // accumulator into the next. rawMeta is supplied by the caller (the edge reads it
@@ -76,11 +91,22 @@ func (p *Projector) Extract(rawMeta []byte) ([]bindings.ContractDataChange, time
 // the single fold thread.
 func (p *Projector) ProjectExtractedWithConfig(prior *bindings.LedgerState, changes []bindings.ContractDataChange, closeTime time.Time, ledgerSeq int64) (*bindings.LedgerState, []bindings.ConfigRecord, error) {
 	var err error
-	owned := make([]bindings.ContractDataChange, 0, len(changes))
-	for _, change := range changes {
-		if p.adapter.OwnsContract(change.ContractID) {
-			owned = append(owned, change)
-		}
+	owned, gated := p.split(prior, changes)
+
+	// The version gate runs BEFORE the adapter sees anything. Every instance
+	// write must carry a build approved for the contract's role, and every
+	// other write must be to a contract whose build is verified — by an
+	// instance write in this ledger or carried in prior.Builds (from earlier
+	// ledgers, a checkpoint, a chunk seed or a hydrated restart). Anything
+	// else refuses the whole ledger for this protocol: nothing is decoded,
+	// so no state, config record or gold row can derive from it.
+	var known versions.Builds
+	if prior != nil {
+		known = prior.Builds
+	}
+	builds, err := p.gate.CheckLedger(gated, ledgerSeq, known)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	// Prefer the close-time-aware decode when the adapter offers it. The close
@@ -98,12 +124,93 @@ func (p *Projector) ProjectExtractedWithConfig(prior *bindings.LedgerState, chan
 	if err != nil {
 		return nil, nil, err
 	}
+	// The verified builds are host-carried: whatever the adapter returned in
+	// the field is replaced by what the gate verified.
+	if next == nil && (len(builds) > 0 || (prior != nil && len(prior.Excluded) > 0)) {
+		next = &bindings.LedgerState{}
+	}
+	if next != nil {
+		next.Builds = builds
+		// Exclusions are host-carried like builds.
+		if prior != nil {
+			next.Excluded = prior.Excluded
+		}
+	}
 
 	var records []bindings.ConfigRecord
 	if cs, ok := p.adapter.(bindings.ConfigStateful); ok {
 		records = cs.ConfigRecords(next, owned, ledgerSeq)
 	}
+	// Builds verified this ledger persist with it, so a restart that
+	// hydrates from storage resumes with them.
+	records = append(records, BuildRecords(p.gate.Protocol(), known, builds, ledgerSeq)...)
 	return next, records, nil
+}
+
+// split filters a ledger's changes to what the adapter decodes (owned) and
+// what the version gate inspects (gated): every owned change, plus changes to
+// contracts the host bound to a role without the adapter owning their
+// storage (a factory whose events drive discovery).
+func (p *Projector) split(prior *bindings.LedgerState, changes []bindings.ContractDataChange) (owned, gated []bindings.ContractDataChange) {
+	owned = make([]bindings.ContractDataChange, 0, len(changes))
+	gated = make([]bindings.ContractDataChange, 0, len(changes))
+	var excluded map[string]string
+	if prior != nil {
+		excluded = prior.Excluded
+	}
+	for _, change := range changes {
+		// An excluded contract is out of this protocol's fold: neither the
+		// gate nor the adapter sees its changes.
+		if _, ok := excluded[change.ContractID]; ok {
+			continue
+		}
+		if p.adapter.OwnsContract(change.ContractID) {
+			owned = append(owned, change)
+			gated = append(gated, change)
+			continue
+		}
+		if _, bound := p.gate.RoleOf(change.ContractID); bound {
+			gated = append(gated, change)
+		}
+	}
+	return owned, gated
+}
+
+// UnverifiedContracts lists, in first-write order, the contracts this
+// ledger's gated changes write to that have no verified build to fold under:
+// none carried in prior.Builds and no instance write in the same ledger. The
+// gate refuses such a ledger as a missing build; a host that can establish a
+// contract's build from outside the fold (a ledger-entry read of its
+// instance) asks here which contracts to look up before projecting.
+func (p *Projector) UnverifiedContracts(prior *bindings.LedgerState, changes []bindings.ContractDataChange) []string {
+	_, gated := p.split(prior, changes)
+	instance := map[string]struct{}{}
+	for _, c := range gated {
+		if versions.IsInstanceWrite(c) {
+			instance[c.ContractID] = struct{}{}
+		}
+	}
+	var out []string
+	seen := map[string]struct{}{}
+	for _, c := range gated {
+		if versions.IsInstanceKey(c.KeyXDR) {
+			continue
+		}
+		if _, ok := instance[c.ContractID]; ok {
+			continue
+		}
+		if prior != nil {
+			if _, ok := prior.Builds[c.ContractID]; ok {
+				continue
+			}
+		}
+		if _, ok := seen[c.ContractID]; ok {
+			continue
+		}
+		seen[c.ContractID] = struct{}{}
+		out = append(out, c.ContractID)
+	}
+	return out
 }
 
 // ConfigStateful reports the adapter's config-persistence capability, or (nil,

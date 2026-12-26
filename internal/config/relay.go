@@ -245,9 +245,10 @@ type RelaySoroswapConfig struct {
 	// are owned so their events decode as recognized non-activities instead
 	// of quarantining — the pair events carry the activity feed.
 	Routers []ContractRef `yaml:"routers"`
-	// PairWasmHashes is an optional allow-list (lowercase hex). When
-	// non-empty, a pair instance whose executable is not listed does not
-	// fold — refuse-don't-guess.
+	// PairWasmHashes is RETIRED: pair builds come from the checked-in
+	// contract-version allow-list (internal/contractversions). Setting it is
+	// a startup error. The field stays only so an old config fails loudly
+	// instead of having the key silently ignored.
 	PairWasmHashes []string `yaml:"pair_wasm_hashes"`
 	// ContractIDs are curated pairs known ahead of the fold. Pairs deploying
 	// mid-window arrive through Discovery.
@@ -286,9 +287,11 @@ type RelayAquariusConfig struct {
 	// swap/deposit/withdraw/claim activity vocabulary, and the router's
 	// add_pool event is the discovery signal (see Discovery below).
 	Routers []ContractRef `yaml:"routers"`
-	// PoolWasmHashes maps a pool wasm hash (lowercase hex) to its pool type.
-	// A pool instance whose executable hash is not listed refuses to decode
-	// unless AllowUnknownWasm is set — refuse-don't-guess.
+	// PoolWasmHashes and AllowUnknownWasm are RETIRED: pool builds and their
+	// pool types come from the checked-in contract-version allow-list
+	// (internal/contractversions), and there is no allow-unknown bypass.
+	// Setting either is a startup error; the fields stay only so an old
+	// config fails loudly instead of having the keys silently ignored.
 	PoolWasmHashes   map[string]string `yaml:"pool_wasm_hashes"`
 	AllowUnknownWasm bool              `yaml:"allow_unknown_wasm"`
 	// RewardAsset is the AQUA Stellar Asset Contract — the fallback reward
@@ -327,9 +330,14 @@ type RelayBlendConfig struct {
 	StateFoldStrategy        string        `yaml:"state_fold_strategy"`
 	StateCacheTTL            time.Duration `yaml:"state_cache_ttl"`
 	DiscoveryRefreshInterval time.Duration `yaml:"discovery_refresh_interval"`
-	AllowUnknownV2           bool          `yaml:"allow_unknown_v2"`
-	V2WasmHashes             []string      `yaml:"v2_wasm_hashes"`
-	ContractIDs              []ContractRef `yaml:"contract_ids"`
+	// AllowUnknownV2 and V2WasmHashes are RETIRED: pool builds come from the
+	// checked-in contract-version allow-list (internal/contractversions), and
+	// there is no allow-unknown bypass. Setting either is a startup error; the
+	// fields stay only so an old config fails loudly instead of having the
+	// keys silently ignored.
+	AllowUnknownV2 bool          `yaml:"allow_unknown_v2"`
+	V2WasmHashes   []string      `yaml:"v2_wasm_hashes"`
+	ContractIDs    []ContractRef `yaml:"contract_ids"`
 	// OracleContracts lists the Blend price-oracle contracts the relay must fold.
 	// The in-process projector only decodes contract_data for contracts the adapter
 	// owns, and a reserve's USD price now comes from the oracle's stored entries, so
@@ -528,7 +536,32 @@ func LoadRelay(path string) (*RelayConfig, error) {
 	if cfg.EmissionMode != "" && !strings.EqualFold(cfg.EmissionMode, "full") && !strings.EqualFold(cfg.EmissionMode, "dirty") {
 		return nil, fmt.Errorf("emission_mode must be \"full\" or \"dirty\"")
 	}
+	if err := cfg.Registry.ValidateNoVersionOverrides(); err != nil {
+		return nil, err
+	}
 	return &cfg, nil
+}
+
+// ValidateNoVersionOverrides rejects the retired per-config contract-version
+// keys. Contract builds are approved only in the checked-in allow-list, and
+// nothing turns the check off: an allow-unknown switch or a config-side hash
+// list is a startup error, so a deployment cannot keep running on a bypass by
+// accident.
+func (r RelayRegistryConfig) ValidateNoVersionOverrides() error {
+	const why = "contract versions come only from the checked-in allow-list (internal/contractversions/allowlist.yaml); remove the key"
+	switch {
+	case r.Blend.AllowUnknownV2:
+		return fmt.Errorf("registry.blend.allow_unknown_v2 is retired and not allowed: %s", why)
+	case len(r.Blend.V2WasmHashes) > 0:
+		return fmt.Errorf("registry.blend.v2_wasm_hashes is retired: %s", why)
+	case r.Aquarius.AllowUnknownWasm:
+		return fmt.Errorf("registry.aquarius.allow_unknown_wasm is retired and not allowed: %s", why)
+	case len(r.Aquarius.PoolWasmHashes) > 0:
+		return fmt.Errorf("registry.aquarius.pool_wasm_hashes is retired: %s", why)
+	case len(r.Soroswap.PairWasmHashes) > 0:
+		return fmt.Errorf("registry.soroswap.pair_wasm_hashes is retired: %s", why)
+	}
+	return nil
 }
 
 // validateCDPReplay enforces the CDP replay contract (relay #74 / V1-08): the

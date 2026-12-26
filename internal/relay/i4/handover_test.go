@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"github.com/orion/lightgate-relay/internal/contractversions/cvtest"
 	"math/big"
 	"os"
 	"testing"
@@ -312,7 +313,8 @@ func runHandoverScenario(ctx context.Context, t *testing.T, w handoverWindow, xD
 
 	// Y: cold one-pass from the pin.
 	if err := runRelayReplay(ctx, replayRun{
-		DSN: yDSN, NetworkPassphrase: networkPassphrase(), CursorName: "relay_blend_i4",
+		Versions: cvtest.Allowlist(),
+		DSN:      yDSN, NetworkPassphrase: networkPassphrase(), CursorName: "relay_blend_i4",
 		ContractIDs: ownedIDs, StartLedger: w.Floor, EndLedger: w.End,
 	}); err != nil {
 		t.Fatalf("one-pass relay [%d..%d]: %v", w.Floor, w.End, err)
@@ -320,7 +322,8 @@ func runHandoverScenario(ctx context.Context, t *testing.T, w handoverWindow, xD
 
 	// X: fold to K, retire, and let a fresh instance resume from the cursor.
 	if err := runRelayReplay(ctx, replayRun{
-		DSN: xDSN, NetworkPassphrase: networkPassphrase(), CursorName: "relay_blend_i4",
+		Versions: cvtest.Allowlist(),
+		DSN:      xDSN, NetworkPassphrase: networkPassphrase(), CursorName: "relay_blend_i4",
 		ContractIDs: ownedIDs, StartLedger: w.Floor, EndLedger: w.K,
 	}); err != nil {
 		t.Fatalf("relay 1 [%d..%d]: %v", w.Floor, w.K, err)
@@ -343,7 +346,8 @@ func runHandoverScenario(ctx context.Context, t *testing.T, w handoverWindow, xD
 		}
 	}
 	if err := runRelayReplay(ctx, replayRun{
-		DSN: xDSN, NetworkPassphrase: networkPassphrase(), CursorName: "relay_blend_i4",
+		Versions: cvtest.Allowlist(),
+		DSN:      xDSN, NetworkPassphrase: networkPassphrase(), CursorName: "relay_blend_i4",
 		ContractIDs: ownedIDs, StartLedger: 0 /* RESUME FROM CURSOR — the real path */, EndLedger: w.End,
 	}); err != nil {
 		t.Fatalf("relay 2 resume [cursor..%d]: %v", w.End, err)
@@ -402,12 +406,13 @@ func TestI4_HandoverEquivalence(t *testing.T) {
 		t.Skip("docker not available; skipping the I4 harness")
 	}
 
-	w := buildHandoverBronze(t)
+	w := withHandoverPoolInstance(t, buildHandoverBronze(t))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
 	h, err := NewHarness(ctx, HarnessConfig{
+		Versions:          cvtest.Allowlist(),
 		Image:             TimescaleImage,
 		Replicas:          1,
 		StartLedger:       w.Floor,
@@ -434,7 +439,7 @@ func TestHandoverEquivalence_DBTier(t *testing.T) {
 		t.Skip("RELAY_TEST_DATABASE_URL not set; skipping DB-backed handover test")
 	}
 
-	w := buildHandoverBronze(t)
+	w := withHandoverPoolInstance(t, buildHandoverBronze(t))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -490,4 +495,24 @@ func handoverDSN(adminDSN, database string) string {
 	cfg.ConnConfig.Database = database
 	return fmt.Sprintf("postgres://%s:%s@%s:%d/%s?sslmode=disable",
 		cfg.ConnConfig.User, cfg.ConnConfig.Password, cfg.ConnConfig.Host, cfg.ConnConfig.Port, database)
+}
+
+// withHandoverPoolInstance adds the pool's instance write to the window's
+// floor ledger (see withPoolInstance), leaving the builder — and the event
+// fixture derived from it — unchanged.
+func withHandoverPoolInstance(t *testing.T, w handoverWindow) handoverWindow {
+	t.Helper()
+	out := w
+	out.Bronze = append([]BronzeLedger(nil), w.Bronze...)
+	for i, l := range out.Bronze {
+		if l.LedgerSeq != w.Floor {
+			continue
+		}
+		raw, err := base64.StdEncoding.DecodeString(l.RawMetaB64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out.Bronze[i].RawMetaB64 = base64.StdEncoding.EncodeToString(withPoolInstance(t, raw, w.PoolContract, cvtest.FixtureBuild))
+	}
+	return out
 }

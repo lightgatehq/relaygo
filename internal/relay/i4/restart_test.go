@@ -1,6 +1,9 @@
 package i4
 
 import (
+	"errors"
+	"github.com/lightgatehq/lidapters/versions"
+	"github.com/orion/lightgate-relay/internal/contractversions/cvtest"
 	"math/big"
 	"strconv"
 	"testing"
@@ -9,8 +12,6 @@ import (
 	"github.com/lightgatehq/lidapters/blend"
 	"github.com/shopspring/decimal"
 	"github.com/stellar/go-stellar-sdk/xdr"
-
-	relaystate "github.com/orion/lightgate-relay/internal/relay/state"
 )
 
 // TestRelayRestart_ConfigReloadResolvesValuation is the RED->GREEN proof of the
@@ -51,7 +52,7 @@ func TestRelayRestart_ConfigReloadResolvesValuation(t *testing.T) {
 
 	newAdapter := func() *blend.Adapter {
 		t.Helper()
-		a, err := blend.New(blend.Config{AllowUnknownV2: true})
+		a, err := blend.New(blend.Config{V2WasmHashes: cvtest.BlendV2Builds()})
 		if err != nil {
 			t.Fatalf("new adapter: %v", err)
 		}
@@ -64,8 +65,8 @@ func TestRelayRestart_ConfigReloadResolvesValuation(t *testing.T) {
 
 	// --- 1. Fold the deploy/floor ledger; capture config records + baseline HF. ---
 	floorAdapter := newAdapter()
-	floorProjector := relaystate.NewProjector(floorAdapter, networkPassphrase())
-	floorState, configRecords, err := floorProjector.ProjectWithConfig(nil, bronze.RawMeta, floorSeq)
+	floorProjector := mustProjector(floorAdapter, networkPassphrase())
+	floorState, configRecords, err := floorProjector.ProjectWithConfig(seededFixturePool(bronze.PoolContract), bronze.RawMeta, floorSeq)
 	if err != nil {
 		t.Fatalf("project floor: %v", err)
 	}
@@ -89,14 +90,15 @@ func TestRelayRestart_ConfigReloadResolvesValuation(t *testing.T) {
 
 	// --- 3. RED: restart WITHOUT config reload (nil prior) → null HF. ---
 	redAdapter := newAdapter()
-	redProjector := relaystate.NewProjector(redAdapter, networkPassphrase())
-	redState, err := redProjector.Project(nil, activityMeta, restartSeq)
-	if err != nil {
-		t.Fatalf("project red (nil prior): %v", err)
-	}
-	if hf := jasonHealthFactor(t, redAdapter, redState, restartSeq); hf != "" {
-		t.Fatalf("RED expectation broken: without config reload the health factor must be "+
-			"null (the bug), got %q", hf)
+	redProjector := mustProjector(redAdapter, networkPassphrase())
+	// With contract-version enforcement the unhydrated restart no longer
+	// folds at all: the pool's build is unknown to the fold (no instance in
+	// this ledger, nothing hydrated), so the ledger is refused as a missing
+	// version instead of folding to a null health factor.
+	_, err = redProjector.Project(nil, activityMeta, restartSeq)
+	var refused *versions.RefusedError
+	if !errors.As(err, &refused) || refused.Reason != versions.ReasonMissing || refused.Contract != bronze.PoolContract {
+		t.Fatalf("RED expectation broken: an unhydrated restart must refuse the pool as a missing version, got %v", err)
 	}
 
 	// --- 4. GREEN: restart WITH config reload (hydrated seed) → HF resolves. ---
@@ -108,7 +110,10 @@ func TestRelayRestart_ConfigReloadResolvesValuation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hydrate config: %v", err)
 	}
-	greenProjector := relaystate.NewProjector(greenAdapter, networkPassphrase())
+	// The relay hydrates the verified builds alongside the config (they
+	// persist in relay_contract_builds): the pool's build as of the floor.
+	seed.Builds = floorState.Builds
+	greenProjector := mustProjector(greenAdapter, networkPassphrase())
 	greenState, err := greenProjector.Project(seed, activityMeta, restartSeq)
 	if err != nil {
 		t.Fatalf("project green (seeded prior): %v", err)
@@ -165,7 +170,7 @@ func TestRelayRestart_PriceUnavailableSuppressesSummary(t *testing.T) {
 	}
 	newAdapter := func() *blend.Adapter {
 		t.Helper()
-		a, err := blend.New(blend.Config{AllowUnknownV2: true})
+		a, err := blend.New(blend.Config{V2WasmHashes: cvtest.BlendV2Builds()})
 		if err != nil {
 			t.Fatalf("new adapter: %v", err)
 		}
@@ -177,8 +182,8 @@ func TestRelayRestart_PriceUnavailableSuppressesSummary(t *testing.T) {
 	restartSeq := floorSeq + 100
 
 	// Floor fold → the full config records (map + prices + pool + reserve).
-	floorProjector := relaystate.NewProjector(newAdapter(), networkPassphrase())
-	_, configRecords, err := floorProjector.ProjectWithConfig(nil, bronze.RawMeta, floorSeq)
+	floorProjector := mustProjector(newAdapter(), networkPassphrase())
+	floorState, configRecords, err := floorProjector.ProjectWithConfig(seededFixturePool(bronze.PoolContract), bronze.RawMeta, floorSeq)
 	if err != nil {
 		t.Fatalf("project floor: %v", err)
 	}
@@ -200,7 +205,8 @@ func TestRelayRestart_PriceUnavailableSuppressesSummary(t *testing.T) {
 		if err != nil {
 			t.Fatalf("hydrate: %v", err)
 		}
-		state, err := relaystate.NewProjector(adapter, networkPassphrase()).Project(seed, activityMeta, restartSeq)
+		seed.Builds = floorState.Builds // hydrated with the config, as the relay does
+		state, err := mustProjector(adapter, networkPassphrase()).Project(seed, activityMeta, restartSeq)
 		if err != nil {
 			t.Fatalf("project activity: %v", err)
 		}

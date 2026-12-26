@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"github.com/orion/lightgate-relay/internal/contractversions/cvtest"
 	"testing"
 	"time"
 
@@ -32,7 +33,7 @@ func TestEmissionAccrualFoldEndToEnd(t *testing.T) {
 		t.Fatalf("reset emission accrual tables: %v", err)
 	}
 
-	adapter, err := blend.New(blend.Config{AllowUnknownV2: true})
+	adapter, err := blend.New(blend.Config{V2WasmHashes: cvtest.BlendV2Builds()})
 	if err != nil {
 		t.Fatalf("new blend adapter: %v", err)
 	}
@@ -44,6 +45,7 @@ func TestEmissionAccrualFoldEndToEnd(t *testing.T) {
 	state := &bindings.LedgerState{
 		Pools: []contracts.PoolState{{
 			ContractID: "CPOOL",
+			WasmHash:   cvtest.FixtureBuild,
 			Reserves: []contracts.ReserveState{
 				{
 					ReserveIndex: 0, ReserveIndexKnown: true, AssetID: "CUSDC", AssetDecimals: 7,
@@ -185,7 +187,7 @@ func TestEmissionAccrualFoldEndToEnd(t *testing.T) {
 // per-user accrual entries must still be emitted by Transform in dirty mode,
 // or every event ledger would silently drop the accrual surface.
 func TestEmissionAccrualDirtyModeStripKeepsUserEmissions(t *testing.T) {
-	adapter, err := blend.New(blend.Config{AllowUnknownV2: true})
+	adapter, err := blend.New(blend.Config{V2WasmHashes: cvtest.BlendV2Builds()})
 	if err != nil {
 		t.Fatalf("new blend adapter: %v", err)
 	}

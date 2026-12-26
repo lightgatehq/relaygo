@@ -42,6 +42,8 @@
 027_drop_retired_blend_state_sync_tables.sql b4314293f17d74a7
 028_blend_temporary_state_snapshots.sql ee25313bc023bb0e
 029_valuation_projection_inputs.sql 8d208db3efd9d469
+030_contract_builds.sql f519f513468e21dc
+031_soroswap_pair_config.sql 663cde30983a12f6
 
 ## enums
 activity_type = add_liquidity,bad_debt,borrow,burn,cancel_set_reserve,claim,claim_rewards,contract_status_change,defaulted_debt,delete_auction,deposit,fill_auction,flash_loan,gulp,gulp_emissions,liquidation,mint,new_auction,queue_set_reserve,remove_liquidity,repay,reserve_emission_update,set_admin,set_reserve,set_status,supply,supply_collateral,swap,update_pool,withdraw,withdraw_collateral
@@ -597,6 +599,22 @@ protocols.indexing_mode indexing_mode NOT NULL
 protocols.metadata jsonb
 protocols.status protocol_status NOT NULL
 protocols.supported_position_types position_type[] NOT NULL
+relay_contract_builds.contract_id text
+relay_contract_builds.entity_key text NOT NULL
+relay_contract_builds.executable text
+relay_contract_builds.ledger bigint NOT NULL
+relay_contract_builds.observed_at timestamp with time zone NOT NULL
+relay_contract_builds.payload jsonb NOT NULL
+relay_contract_builds.protocol text
+relay_contract_builds.removed boolean NOT NULL
+relay_contract_exclusions.contract_id text
+relay_contract_exclusions.entity_key text NOT NULL
+relay_contract_exclusions.ledger bigint NOT NULL
+relay_contract_exclusions.observed_at timestamp with time zone NOT NULL
+relay_contract_exclusions.payload jsonb NOT NULL
+relay_contract_exclusions.protocol text
+relay_contract_exclusions.reason text
+relay_contract_exclusions.removed boolean NOT NULL
 relay_fold_checkpoints.adapter_id text NOT NULL
 relay_fold_checkpoints.config_fingerprint text NOT NULL
 relay_fold_checkpoints.created_at timestamp with time zone NOT NULL
@@ -625,6 +643,13 @@ soroswap_activities.share_amount numeric(40,0)
 soroswap_activities.timestamp timestamp with time zone NOT NULL
 soroswap_activities.tx_hash text NOT NULL
 soroswap_activities.usd_value numeric(40,18)
+soroswap_pair_config.entity_key text NOT NULL
+soroswap_pair_config.ledger bigint NOT NULL
+soroswap_pair_config.observed_at timestamp with time zone NOT NULL
+soroswap_pair_config.payload jsonb NOT NULL
+soroswap_pair_config.pool_type text
+soroswap_pair_config.removed boolean NOT NULL
+soroswap_pair_config.wasm_hash text
 soroswap_pair_snapshots.contract text NOT NULL
 soroswap_pair_snapshots.fee_fraction numeric(40,0)
 soroswap_pair_snapshots.ledger bigint NOT NULL
@@ -770,6 +795,12 @@ protocol_tvl_buckets idx_protocol_tvl_buckets_ledger :: CREATE INDEX idx_protoco
 protocol_tvl_buckets idx_protocol_tvl_buckets_lookup :: CREATE INDEX idx_protocol_tvl_buckets_lookup ON public.protocol_tvl_buckets USING btree (protocol, resolution, bucket_start DESC)
 protocol_tvl_buckets protocol_tvl_buckets_pkey :: CREATE UNIQUE INDEX protocol_tvl_buckets_pkey ON public.protocol_tvl_buckets USING btree (protocol, resolution, bucket_start)
 protocols protocols_pkey :: CREATE UNIQUE INDEX protocols_pkey ON public.protocols USING btree (id)
+relay_contract_builds relay_contract_builds_pkey :: CREATE UNIQUE INDEX relay_contract_builds_pkey ON public.relay_contract_builds USING btree (entity_key, ledger)
+relay_contract_builds relay_contract_builds_protocol :: CREATE INDEX relay_contract_builds_protocol ON public.relay_contract_builds USING btree (protocol)
+relay_contract_builds relay_contract_builds_reload :: CREATE INDEX relay_contract_builds_reload ON public.relay_contract_builds USING btree (entity_key, ledger DESC)
+relay_contract_exclusions relay_contract_exclusions_pkey :: CREATE UNIQUE INDEX relay_contract_exclusions_pkey ON public.relay_contract_exclusions USING btree (entity_key, ledger)
+relay_contract_exclusions relay_contract_exclusions_protocol :: CREATE INDEX relay_contract_exclusions_protocol ON public.relay_contract_exclusions USING btree (protocol)
+relay_contract_exclusions relay_contract_exclusions_reload :: CREATE INDEX relay_contract_exclusions_reload ON public.relay_contract_exclusions USING btree (entity_key, ledger DESC)
 relay_fold_checkpoints idx_relay_fold_checkpoints_latest :: CREATE INDEX idx_relay_fold_checkpoints_latest ON public.relay_fold_checkpoints USING btree (cursor_name, ledger DESC)
 relay_fold_checkpoints relay_fold_checkpoints_pkey :: CREATE UNIQUE INDEX relay_fold_checkpoints_pkey ON public.relay_fold_checkpoints USING btree (cursor_name, adapter_id, ledger)
 relay_fold_freshness relay_fold_freshness_pkey :: CREATE UNIQUE INDEX relay_fold_freshness_pkey ON public.relay_fold_freshness USING btree (cursor_name)
@@ -779,6 +810,8 @@ soroswap_activities idx_soroswap_activities_type :: CREATE INDEX idx_soroswap_ac
 soroswap_activities soroswap_activities_pkey :: CREATE UNIQUE INDEX soroswap_activities_pkey ON public.soroswap_activities USING btree (id, "timestamp")
 soroswap_activities soroswap_activities_timestamp_idx :: CREATE INDEX soroswap_activities_timestamp_idx ON public.soroswap_activities USING btree ("timestamp" DESC)
 soroswap_activities ux_soroswap_activities_tx_event_ts :: CREATE UNIQUE INDEX ux_soroswap_activities_tx_event_ts ON public.soroswap_activities USING btree (tx_hash, event_index, "timestamp")
+soroswap_pair_config soroswap_pair_config_pkey :: CREATE UNIQUE INDEX soroswap_pair_config_pkey ON public.soroswap_pair_config USING btree (entity_key, ledger)
+soroswap_pair_config soroswap_pair_config_reload :: CREATE INDEX soroswap_pair_config_reload ON public.soroswap_pair_config USING btree (entity_key, ledger DESC)
 soroswap_pair_snapshots idx_soroswap_pair_snapshots_contract :: CREATE INDEX idx_soroswap_pair_snapshots_contract ON public.soroswap_pair_snapshots USING btree (contract, ledger DESC)
 soroswap_pair_snapshots soroswap_pair_snapshots_time_idx :: CREATE INDEX soroswap_pair_snapshots_time_idx ON public.soroswap_pair_snapshots USING btree ("time" DESC)
 soroswap_pair_snapshots ux_soroswap_pair_snapshots_dedupe :: CREATE UNIQUE INDEX ux_soroswap_pair_snapshots_dedupe ON public.soroswap_pair_snapshots USING btree ("time", ledger, contract)
@@ -836,12 +869,15 @@ position_summary_snapshots position_summary_snapshots_pkey :: PRIMARY KEY (addre
 protocol_cursor_bindings protocol_cursor_bindings_pkey :: PRIMARY KEY (protocol, purpose)
 protocol_tvl_buckets protocol_tvl_buckets_pkey :: PRIMARY KEY (protocol, resolution, bucket_start)
 protocols protocols_pkey :: PRIMARY KEY (id)
+relay_contract_builds relay_contract_builds_pkey :: PRIMARY KEY (entity_key, ledger)
+relay_contract_exclusions relay_contract_exclusions_pkey :: PRIMARY KEY (entity_key, ledger)
 relay_fold_checkpoints relay_fold_checkpoints_ledger :: CHECK ((ledger > 0))
 relay_fold_checkpoints relay_fold_checkpoints_pkey :: PRIMARY KEY (cursor_name, adapter_id, ledger)
 relay_fold_checkpoints relay_fold_checkpoints_version :: CHECK ((state_version > 0))
 relay_fold_freshness relay_fold_freshness_pkey :: PRIMARY KEY (cursor_name)
 soroswap_activities soroswap_activities_pkey :: PRIMARY KEY (id, "timestamp")
 soroswap_activities soroswap_activity_type_vocabulary :: CHECK ((activity_type = ANY (ARRAY['deposit'::text, 'swap'::text, 'withdraw'::text, 'sync'::text, 'skim'::text])))
+soroswap_pair_config soroswap_pair_config_pkey :: PRIMARY KEY (entity_key, ledger)
 soroswap_pair_snapshots soroswap_pool_type_vocabulary :: CHECK ((pool_type = 'constant_product'::text))
 soroswap_position_snapshots soroswap_component_kind_vocabulary :: CHECK ((component_kind = 'lp_principal'::text))
 transaction_decodes transaction_decodes_pkey :: PRIMARY KEY (tx_hash)

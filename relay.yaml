@@ -55,13 +55,11 @@ registry:
     # canonical "db" state source.
     state_source: db
     state_cache_ttl: 60s
-    # The mainnet pools are real V2 contracts whose WASM hash comes from the
-    # contract instance in the meta; allow unknown V2 so a hash not in the list
-    # still values (demo bar is "show something"). The known lendingPool hash is
-    # listed for the configured-single-v2-hash enrichment path.
-    allow_unknown_v2: true
-    v2_wasm_hashes:
-      - baf978f10efdbcd85747868bef8832845ea6809f7643b67a4ac0cd669327fc2c
+    # Contract builds (pools, oracles, feeds, backstop, Comet, factory) are
+    # approved only in the checked-in allow-list,
+    # internal/contractversions/allowlist.yaml. There is no allow-unknown
+    # switch and no per-config hash list: allow_unknown_v2 and v2_wasm_hashes
+    # are startup errors.
     # Real mainnet Blend V2 pools (D-07). discover-pools could not enumerate the
     # PoolFactoryV2 instance storage (its deployed-pool registry uses a layout the
     # Plan III decoder does not handle — logged as a deviation); these canonical

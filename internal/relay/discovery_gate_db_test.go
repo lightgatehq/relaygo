@@ -2,15 +2,16 @@ package relay
 
 import (
 	"context"
+	"github.com/orion/lightgate-relay/internal/contractversions/cvtest"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lightgatehq/lidapters/bindings"
 	"github.com/lightgatehq/lidapters/blend/contracts"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/orion/lightgate-relay/internal/config"
 	"github.com/orion/lightgate-relay/internal/db"
 	"github.com/orion/lightgate-relay/internal/store/orion"
@@ -105,7 +106,7 @@ func TestAutoRatifyGatedOnAdmissionFloor(t *testing.T) {
 				},
 			},
 		}
-		registry, err := NewRegistry(cfg, pool, "Test SDF Network ; September 2015")
+		registry, err := NewRegistryWithVersions(cfg, pool, "Test SDF Network ; September 2015", cvtest.Allowlist())
 		if err != nil {
 			t.Fatalf("new registry: %v", err)
 		}
@@ -128,6 +129,11 @@ func TestAutoRatifyGatedOnAdmissionFloor(t *testing.T) {
 		registration.AdapterID: {{ContractID: poolID, Kind: "pool", LedgerSeq: 500}},
 	}); err != nil {
 		t.Fatalf("discover: %v", err)
+	}
+	// The discovery row is recorded once the ledger's fold of the protocol
+	// passes the version gate (the fold itself is not run here).
+	if err := svc.recordPendingDiscoveries(ctx, registration, 500); err != nil {
+		t.Fatalf("record discovery: %v", err)
 	}
 	registration.priorState = &bindings.LedgerState{Pools: []contracts.PoolState{{ContractID: poolID, OracleContract: oracleID}}}
 	if err := svc.ratifyEligibleDiscoveries(ctx, 500); err != nil {

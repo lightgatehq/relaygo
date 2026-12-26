@@ -22,8 +22,15 @@ type RelayMetrics struct {
 	ProcessedLedgers    prometheus.Counter
 	BatchesProcessed    prometheus.Counter
 	AdapterFailures     *prometheus.CounterVec
-	QuarantineEvents    *prometheus.CounterVec
-	QueueConsumeError   prometheus.Counter
+	// VersionRefused is 1 for an adapter whose contract-version gate refused
+	// a build: that protocol is held (folds and writes nothing) until the
+	// build is approved and the relay restarts.
+	VersionRefused *prometheus.GaugeVec
+	// ContractExcluded is 1 for a contract excluded from its adapter's fold
+	// (see HealthState.ExcludedContracts).
+	ContractExcluded  *prometheus.GaugeVec
+	QuarantineEvents  *prometheus.CounterVec
+	QueueConsumeError prometheus.Counter
 	// CDP replay source counters (replay.source=cdp only; see NewRelayMetrics).
 	CDPEndLedger      prometheus.Gauge
 	CDPLedgersFetched prometheus.Counter
@@ -108,6 +115,14 @@ func NewRelayMetrics(reg prometheus.Registerer) *RelayMetrics {
 			Name: "lightgate_relay_adapter_failures_total",
 			Help: "Total adapter transform failures in relay",
 		}, []string{"adapter_id"}),
+		VersionRefused: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "lightgate_relay_contract_version_refused",
+			Help: "1 when an adapter is held because a contract build is not on the allow-list",
+		}, []string{"adapter_id"}),
+		ContractExcluded: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "lightgate_relay_contract_excluded",
+			Help: "1 for a contract excluded from its adapter's fold because the version gate refused its build or its reserve asset's",
+		}, []string{"adapter_id", "contract"}),
 		QuarantineEvents: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "lightgate_relay_quarantine_events_total",
 			Help: "Total quarantined events written by relay",
@@ -162,6 +177,8 @@ func NewRelayMetrics(reg prometheus.Registerer) *RelayMetrics {
 		m.ProcessedLedgers,
 		m.BatchesProcessed,
 		m.AdapterFailures,
+		m.VersionRefused,
+		m.ContractExcluded,
 		m.QuarantineEvents,
 		m.QueueConsumeError,
 		m.CDPEndLedger,

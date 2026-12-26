@@ -10,9 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lightgatehq/lidapters/bindings"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/lightgatehq/lidapters/bindings"
+	"github.com/lightgatehq/lidapters/versions"
 	"github.com/nats-io/nats.go"
 	"github.com/orion/lightgate-relay/internal/config"
 	"github.com/orion/lightgate-relay/internal/db"
@@ -47,14 +48,18 @@ type Service struct {
 	// coverage counts. Store is the gold pool: it writes the served read-model
 	// (snapshots + cursor, one atomic tx) and is read for the cursor. In single-DB
 	// mode both pools resolve to the same database.
-	Repo                 BronzeRepository
-	Registry             *Registry
-	Router               *Router
-	Store                *orion.Store
-	Metrics              *observability.RelayMetrics
-	Health               *observability.HealthState
-	Logger               *slog.Logger
-	RPCURL               string
+	Repo     BronzeRepository
+	Registry *Registry
+	Router   *Router
+	Store    *orion.Store
+	Metrics  *observability.RelayMetrics
+	Health   *observability.HealthState
+	Logger   *slog.Logger
+	RPCURL   string
+	// BuildSeeder, when set, establishes the build of a contract the fold
+	// writes to before any instance write of it was folded (see
+	// contract_builds.go). Nil: such a write refuses as a missing build.
+	BuildSeeder          BuildSeeder
 	CoverageRefreshEvery time.Duration
 	// RegistryFactory builds a FRESH Registry (adapters carry mutable owned
 	// sets, so two Services must never share one). Chunked replay uses it to
@@ -137,6 +142,40 @@ type Service struct {
 	// event-empty ledger advances the cursor with no per-ledger rows to carry
 	// its close time.
 	pendingCloseTime time.Time
+	// lastFoldedClose is the close time of the last ledger this service
+	// folded: a version hold's frontier (the ledger before the refusal) is
+	// committed with it.
+	lastFoldedClose time.Time
+	// holdBase names the main cursor that version-hold frontiers are keyed
+	// by (empty: this service's own cursor). Catch-up and chunk children
+	// inherit their parent's.
+	holdBase string
+	// catchUpFor is set on a catch-up child: the one held protocol it folds
+	// alone up to the parent's cursor (see version_hold.go).
+	catchUpFor string
+	// loadFoldCheckpointsFn overrides the gold fold-checkpoint read (tests).
+	loadFoldCheckpointsFn func(ctx context.Context, cursorName string, atOrBefore int64) ([]orion.LoadedFoldCheckpoint, error)
+	// loadConfigFn overrides the gold config read of a hydrating resume
+	// (tests).
+	loadConfigFn func(ctx context.Context) ([]bindings.ConfigRecord, error)
+	// holdFrontierReader overrides the gold read of a hold frontier (tests).
+	holdFrontierReader func(ctx context.Context, name string) (int64, bool, error)
+	// upsertDiscoveredFn overrides the gold write of discovered contracts
+	// (tests).
+	upsertDiscoveredFn func(ctx context.Context, protocol string, writes []orion.DiscoveredContractWrite) error
+	// clearCursorFn overrides the gold delete of a resolved hold (tests): it
+	// gets the hold cursor name.
+	clearCursorFn func(ctx context.Context, name string) error
+	// newExclusions counts the contracts this service excluded from a fold
+	// (a chunk child's are not reconciled by its parent; see
+	// chunked_replay.go).
+	newExclusions int
+	// buildsMarkerReader overrides the gold read of the builds marker
+	// (tests): it gets the main cursor name.
+	buildsMarkerReader func(ctx context.Context, cursorName string) (int64, bool, error)
+	// adapterHealthReader overrides the gold read of an adapter's health row
+	// (tests).
+	adapterHealthReader func(ctx context.Context, adapterID string) (orion.AdapterHealthRow, bool, error)
 	// ActivityManifestMode drives the existing source/decode/fold/transform
 	// path as a strictly read-only activity candidate generator. It bypasses
 	// protocol/discovery/health/freshness/entity/cursor/checkpoint writes and
@@ -295,6 +334,13 @@ func (s *Service) runReplay(ctx context.Context) error {
 		return s.runReplayCDP(ctx)
 	}
 	startLedger := s.Config.Replay.StartLedger
+	if startLedger > 0 {
+		// A pinned re-fold rebuilds a held protocol's range from the start
+		// ledger; its hold row is deleted once the run commits past it.
+		if err := s.adoptHoldsForPinnedRefold(ctx, startLedger); err != nil {
+			return err
+		}
+	}
 	if startLedger <= 0 {
 		cursor, found, err := s.cursorStart(ctx)
 		if err != nil {
@@ -325,6 +371,9 @@ func (s *Service) runReplay(ctx context.Context) error {
 				// or a full exit in the resumed tail leaves a ghost row (#63).
 				if err := s.seedPriorPositions(ctx, cursor); err != nil {
 					return fmt.Errorf("seed prior positions on replay resume: %w", err)
+				}
+				if err := s.resumeHeldProtocols(ctx, cursor); err != nil {
+					return fmt.Errorf("resume version-held protocols: %w", err)
 				}
 			}
 		} else {
@@ -359,7 +408,7 @@ func (s *Service) runReplay(ctx context.Context) error {
 		h.SpanStartLedger = startLedger
 		h.SourcePhase = "replay_backfill"
 	})
-	if !s.ActivityManifestMode {
+	if !s.ActivityManifestMode && s.catchUpFor == "" {
 		s.refreshCoverage(ctx, startLedger)
 		go s.watchCoverage(ctx, startLedger)
 	}
@@ -431,10 +480,15 @@ func (s *Service) runReplay(ctx context.Context) error {
 // end-of-window truth. Runs after the final flush; the write commits under
 // the already-final cursor.
 func (s *Service) emitAMMWindowEnd(ctx context.Context, endLedger int64) error {
-	if s.ActivityManifestMode || s.Registry == nil || !s.Config.Replay.GoldWritesEnabled() {
+	// A catch-up child is not a bounded replay window: the protocol rejoins
+	// the shared fold at its end, so it owes no window-end snapshot.
+	if s.ActivityManifestMode || s.Registry == nil || !s.Config.Replay.GoldWritesEnabled() || s.catchUpFor != "" {
 		return nil
 	}
 	for _, reg := range s.Registry.All() {
+		if reg.hold != nil {
+			continue
+		}
 		emission, ledgerSeq, closeTime, err := shapeAMMWindowEnd(reg)
 		if err != nil {
 			return fmt.Errorf("amm window-end snapshot %s: %w", reg.AdapterID, err)
@@ -491,6 +545,9 @@ func (s *Service) runLive(ctx context.Context) error {
 	// exit right after a restart never tombstones — the ghost-position bug (#63).
 	if err := s.seedPriorPositions(ctx, currentCursor); err != nil {
 		return fmt.Errorf("seed prior positions on cold start: %w", err)
+	}
+	if err := s.resumeHeldProtocols(ctx, currentCursor); err != nil {
+		return fmt.Errorf("resume version-held protocols: %w", err)
 	}
 	s.Health.Update(func(h *observability.HealthState) {
 		h.SpanStartLedger = 1
@@ -602,10 +659,14 @@ func (s *Service) processRawRange(ctx context.Context, fromLedger, toLedger int6
 // changes are persisted as they occur. Reload never touches the analytics generated
 // columns — it reads only the opaque payload — so determinism is unaffected.
 func (s *Service) seedConfigState(ctx context.Context, cursor int64) error {
-	if s.Store == nil || s.Registry == nil {
+	if s.Registry == nil || (s.Store == nil && s.loadConfigFn == nil) {
 		return nil
 	}
-	records, err := s.Store.LoadConfig(ctx)
+	load := s.loadConfigFn
+	if load == nil {
+		load = s.Store.LoadConfig
+	}
+	records, err := load(ctx)
 	if err != nil {
 		return err
 	}
@@ -613,34 +674,109 @@ func (s *Service) seedConfigState(ctx context.Context, cursor int64) error {
 		if reg.Projector == nil {
 			continue
 		}
-		cs, ok := reg.Projector.ConfigStateful()
-		if !ok {
-			continue
-		}
-		kinds := map[string]struct{}{}
-		for _, schema := range cs.ConfigSchema() {
-			kinds[schema.Kind] = struct{}{}
-		}
-		mine := make([]bindings.ConfigRecord, 0, len(records))
-		for _, rec := range records {
-			if _, ok := kinds[rec.Kind]; ok {
-				mine = append(mine, rec)
+		var seed *bindings.LedgerState
+		mine := make([]bindings.ConfigRecord, 0)
+		if cs, ok := reg.Projector.ConfigStateful(); ok {
+			kinds := map[string]struct{}{}
+			for _, schema := range cs.ConfigSchema() {
+				kinds[schema.Kind] = struct{}{}
+			}
+			for _, rec := range records {
+				if _, ok := kinds[rec.Kind]; ok {
+					mine = append(mine, rec)
+				}
+			}
+			if len(mine) == 0 {
+				if cursor > 0 {
+					s.Logger.Warn("no persisted config to seed on cold start; a deploy-floor "+
+						"replay will re-capture it and prices/HF may be null until the next config Set",
+						"adapter", reg.AdapterID, "cursor", cursor)
+				}
+			} else {
+				hydrated, err := cs.HydrateConfig(mine)
+				if err != nil {
+					return fmt.Errorf("hydrate config %s: %w", reg.AdapterID, err)
+				}
+				seed = hydrated
 			}
 		}
-		if len(mine) == 0 {
-			if cursor > 0 {
-				s.Logger.Warn("no persisted config to seed on cold start; a deploy-floor "+
-					"replay will re-capture it and prices/HF may be null until the next config Set",
-					"adapter", reg.AdapterID, "cursor", cursor)
+		// The verified builds come back with the state: a write after the
+		// restart to a contract with no persisted build refuses as a missing
+		// build, exactly as it would have before the restart.
+		// The reserve assets the restored state names are registered (and
+		// bound to the asset role) before their stored builds are checked,
+		// exactly as the fold registers them before each ledger: a stored
+		// asset build is otherwise checked against no role.
+		registerStateAssets(reg, seed)
+		var builds versions.Builds
+		if reg.Versions != nil && cursor > 0 {
+			// The builds in force at the resume point, trusted only when an
+			// enforcing relay folded through it; otherwise read again (see
+			// build_verify.go).
+			stored, err := s.storedBuildsAsOf(ctx, reg.Versions.Protocol(), records, cursor)
+			if err != nil {
+				return fmt.Errorf("hydrate verified builds %s: %w", reg.AdapterID, err)
 			}
+			marker, found, err := s.buildsVerifiedThrough(ctx)
+			if err != nil {
+				return fmt.Errorf("read builds marker: %w", err)
+			}
+			b, recs, report, err := s.verifyBuildsAt(ctx, reg, seed, stored, cursor, found && marker >= cursor, marker)
+			if err != nil {
+				return err
+			}
+			builds = b
+			reg.startBuildRecords = recs
+			s.logBuildReport(report)
+		}
+		if seed == nil && len(builds) == 0 && !s.hasStoredExclusions(reg, records) {
 			continue
 		}
-		seed, err := cs.HydrateConfig(mine)
-		if err != nil {
-			return fmt.Errorf("hydrate config %s: %w", reg.AdapterID, err)
+		if seed == nil {
+			seed = &bindings.LedgerState{}
 		}
+		seed.Builds = builds
+		if reg.Versions != nil {
+			// Exclusions in force at the resume point come back with the
+			// builds.
+			excluded, err := s.storedExclusionsAsOf(ctx, reg.Versions.Protocol(), records, cursor)
+			if err != nil {
+				return fmt.Errorf("hydrate excluded contracts %s: %w", reg.AdapterID, err)
+			}
+			seed.Excluded = excluded
+			s.announceExclusions(reg, excluded)
+		}
+		// After a restart the builds come from gold, not from instance writes:
+		// they pass the same gate. A refusal holds the protocol at the ledger
+		// after the cursor it resumed from.
+		if reg.Versions != nil {
+			// A restored build the list now refuses is decided like a fold's
+			// refusal: one pool's alone excludes that pool, else it holds.
+			excludedSeed, exclRecs, err := s.excludeRefusedAtRestore(ctx, reg, seed, cursor)
+			seed = excludedSeed
+			reg.startBuildRecords = append(reg.startBuildRecords, exclRecs...)
+			if err != nil {
+				refused, ok := asRefusal(err)
+				if !ok {
+					return fmt.Errorf("check hydrated versions %s: %w", reg.AdapterID, err)
+				}
+				// The protocol may already be behind the cursor (held by an
+				// earlier run): its frontier must not move up to the cursor.
+				holdAt := cursor + 1
+				if prev, found, err := s.holdFrontier(ctx, reg); err != nil {
+					return err
+				} else if found && prev < cursor {
+					holdAt = prev + 1
+				}
+				if err := s.holdRegistration(ctx, reg, refused, holdAt, time.Time{}, time.Time{}); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		versions.ApplyBuilds(seed)
 		reg.priorState = seed
-		s.Logger.Info("seeded adapter config from gold on cold start", "adapter", reg.AdapterID, "records", len(mine))
+		s.Logger.Info("seeded adapter config from gold on cold start", "adapter", reg.AdapterID, "records", len(mine), "verified_builds", len(seed.Builds))
 	}
 	return nil
 }
@@ -731,6 +867,18 @@ func (s *Service) seedDiscoveredContracts(ctx context.Context) error {
 			return fmt.Errorf("load discovered contracts %s: %w", reg.ProtocolID, err)
 		}
 		if len(ids) > 0 {
+			// Auto-ratified contracts are live but were never reviewed: they
+			// stay excludable, exactly as before their ratification. Contracts
+			// the config also names are reviewed and are not marked.
+			auto, err := s.Store.LoadAutoRatifiedDiscoveredContracts(ctx, reg.ProtocolID)
+			if err != nil {
+				return fmt.Errorf("load auto-ratified discovered contracts %s: %w", reg.ProtocolID, err)
+			}
+			freshAuto := unboundContracts(reg, auto)
+			if err := bindDiscovered(reg, ids); err != nil {
+				return fmt.Errorf("seed discovered contracts %s: %w", reg.ProtocolID, err)
+			}
+			reg.markUnratified(freshAuto...)
 			reg.AddPools(ids)
 			reg.RegisterOwned(ids...)
 			s.Logger.Info("seeded ratified discovered contracts as adapter-owned",
@@ -746,7 +894,12 @@ func (s *Service) seedDiscoveredContracts(ctx context.Context) error {
 			return fmt.Errorf("load pending discovered contracts %s: %w", reg.ProtocolID, err)
 		}
 		if len(pending) > 0 {
+			freshPending := unboundContracts(reg, pending)
+			if err := bindDiscovered(reg, pending); err != nil {
+				return fmt.Errorf("seed pending discoveries %s: %w", reg.ProtocolID, err)
+			}
 			reg.RegisterOwned(pending...)
+			reg.markUnratified(freshPending...)
 			if reg.DiscoveryAutoRatify {
 				if reg.PendingRatification == nil {
 					reg.PendingRatification = map[string]struct{}{}
@@ -841,7 +994,7 @@ func (s *Service) applyDiscoveries(ctx context.Context, ledgerSeq int64, foundBy
 	}
 	for _, reg := range s.Registry.All() {
 		found := foundByAdapter[reg.AdapterID]
-		if len(found) == 0 {
+		if len(found) == 0 || reg.hold != nil {
 			continue
 		}
 		ids := make([]string, 0, len(found))
@@ -858,11 +1011,11 @@ func (s *Service) applyDiscoveries(ctx context.Context, ledgerSeq int64, foundBy
 				},
 			})
 		}
-		if s.Store != nil && !s.ActivityManifestMode {
-			if err := s.Store.UpsertDiscoveredContracts(ctx, reg.ProtocolID, writes); err != nil {
-				return fmt.Errorf("record discovered contracts %s ledger %d: %w", reg.AdapterID, ledgerSeq, err)
-			}
-		}
+		// Recorded in gold only once this ledger's fold of the protocol passes
+		// the version gate (recordPendingDiscoveries): a contract deployed
+		// with an unapproved build is refused, and its discovery row must not
+		// reach gold ahead of the refusal.
+		reg.pendingDiscoveries = append(reg.pendingDiscoveries, writes...)
 		// Ownership is granted at DISCOVERY, not at ratification, and whether or
 		// not this run auto-ratifies. A pool's bootstrap Sets land in its deploy
 		// ledger; if the projector's ownership filter drops them, nothing about
@@ -870,6 +1023,14 @@ func (s *Service) applyDiscoveries(ctx context.Context, ledgerSeq int64, foundBy
 		// later ratification would need a replay from first_seen_ledger to
 		// recover the history. Owned is not served: routing still only sees
 		// ratified (live=true) contracts.
+		// Unratified until ratified: a refusal of its build, or of a reserve
+		// asset only it lists, excludes the pool, never the protocol. A
+		// discovered contract that config already names is not.
+		fresh := unboundContracts(reg, ids)
+		if err := bindDiscovered(reg, ids); err != nil {
+			return fmt.Errorf("discovered contracts %s ledger %d: %w", reg.AdapterID, ledgerSeq, err)
+		}
+		reg.markUnratified(fresh...)
 		if reg.RegisterOwned != nil {
 			reg.RegisterOwned(ids...)
 		}
@@ -886,6 +1047,27 @@ func (s *Service) applyDiscoveries(ctx context.Context, ledgerSeq int64, foundBy
 			s.Logger.Info("discovered contracts recorded; awaiting ratification",
 				"protocol", reg.ProtocolID, "ledger", ledgerSeq, "contracts", ids)
 		}
+	}
+	return nil
+}
+
+// recordPendingDiscoveries writes the protocol's discoveries of this ledger
+// to gold, after its fold passed the version gate.
+func (s *Service) recordPendingDiscoveries(ctx context.Context, reg *AdapterRegistration, ledgerSeq int64) error {
+	writes := reg.pendingDiscoveries
+	reg.pendingDiscoveries = nil
+	if len(writes) == 0 || s.ActivityManifestMode {
+		return nil
+	}
+	upsert := s.upsertDiscoveredFn
+	if upsert == nil {
+		if s.Store == nil {
+			return nil
+		}
+		upsert = s.Store.UpsertDiscoveredContracts
+	}
+	if err := upsert(ctx, reg.ProtocolID, writes); err != nil {
+		return fmt.Errorf("record discovered contracts %s ledger %d: %w", reg.AdapterID, ledgerSeq, err)
 	}
 	return nil
 }
@@ -907,7 +1089,7 @@ func (s *Service) ratifyEligibleDiscoveries(ctx context.Context, ledgerSeq int64
 		return nil
 	}
 	for _, reg := range s.Registry.All() {
-		if !reg.DiscoveryAutoRatify || reg.AdmissionFloorSatisfied == nil || len(reg.PendingRatification) == 0 {
+		if reg.hold != nil || !reg.DiscoveryAutoRatify || reg.AdmissionFloorSatisfied == nil || len(reg.PendingRatification) == 0 {
 			continue
 		}
 		eligible := make([]string, 0)
@@ -932,6 +1114,10 @@ func (s *Service) ratifyEligibleDiscoveries(ctx context.Context, ledgerSeq int64
 			return fmt.Errorf("ratify discovered contracts %s ledger %d: %w", reg.ProtocolID, ledgerSeq, err)
 		}
 		if len(flipped) > 0 {
+			// Auto-ratification makes a pool live, not reviewed: it stays in
+			// unratified, so its own refusals still exclude it rather than
+			// hold the protocol (anyone can deploy a pool that passes the
+			// admission floor).
 			reg.AddPools(flipped)
 		}
 		for _, id := range eligible {
@@ -1056,6 +1242,16 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 	var entryWrites []orion.PositionEntryWrite
 	for _, reg := range s.Registry.All() {
 		if reg.Projector == nil || len(bundle.RawMeta) == 0 {
+			// Nothing to gate: discoveries record as they are.
+			if err := s.recordPendingDiscoveries(ctx, reg, bundle.LedgerSeq); err != nil {
+				return err
+			}
+			continue
+		}
+		// A protocol held by a contract-version refusal folds nothing more
+		// in this process (see version_hold.go).
+		if reg.hold != nil {
+			reg.pendingDiscoveries = nil
 			continue
 		}
 		// The pre-fold accumulator. Since #66 Tier 2 the tombstone diff bases
@@ -1095,14 +1291,49 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 			// names its LP share token in its own instance write, and the
 			// token's first Balance write can land in the same ledger.
 			learnAMMShareTokens(reg, changes, s.Logger, bundle.LedgerSeq)
-			next, records, projErr = reg.Projector.ProjectExtractedWithConfig(reg.priorState, changes, closeTime, bundle.LedgerSeq)
+			var seededRecords []bindings.ConfigRecord
+			seededRecords, projErr = s.seedUnverifiedBuilds(ctx, reg, changes, bundle.LedgerSeq)
+			if projErr != nil {
+				return projErr
+			}
+			next, records, projErr = s.projectWithExclusions(ctx, reg, changes, bundle.LedgerSeq, func() (*bindings.LedgerState, []bindings.ConfigRecord, error) {
+				return reg.Projector.ProjectExtractedWithConfig(reg.priorState, changes, closeTime, bundle.LedgerSeq)
+			})
+			records = append(seededRecords, records...)
+			if projErr == nil && len(reg.startBuildRecords) > 0 {
+				// Builds verified at the resume point persist with the first
+				// ledger folded after it.
+				records = append(reg.startBuildRecords, records...)
+				reg.startBuildRecords = nil
+			}
+			if projErr == nil && len(reg.liftedExclusions) > 0 {
+				// Tombstones first: an exclusion this re-fold makes again
+				// overwrites its own.
+				records = append(reg.liftedExclusions, records...)
+				reg.liftedExclusions = nil
+			}
 		}
 		if projErr != nil {
+			if refused, ok := asRefusal(projErr); ok {
+				// Hold this protocol at this ledger; the others continue.
+				// Its discoveries of this ledger are dropped with it.
+				if err := s.holdRegistration(ctx, reg, refused, bundle.LedgerSeq, s.lastFoldedClose, bundle.CloseTime); err != nil {
+					return err
+				}
+				reg.pendingDiscoveries = nil
+				if s.catchUpFor != "" {
+					return errCatchUpHeld
+				}
+				continue
+			}
 			s.Metrics.AdapterFailures.WithLabelValues(reg.AdapterID).Inc()
 			s.markAdapterFailure(ctx, reg.AdapterID, reg.ContractsTracked(), bundle.LedgerSeq, fmt.Errorf("project state: %w", projErr))
 			return fmt.Errorf("project state %s ledger %d: %w", reg.AdapterID, bundle.LedgerSeq, projErr)
 		}
 		reg.priorState = next
+		if err := s.recordPendingDiscoveries(ctx, reg, bundle.LedgerSeq); err != nil {
+			return err
+		}
 		// Skipped-leg diagnostics are per-ledger fold output: consume them
 		// immediately, before the next fold overwrites them. Each record is a
 		// structured WARN plus one increment of the (adapter, reason) counter
@@ -1227,7 +1458,7 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 
 	for adapterID, events := range routed.ByAdapter {
 		reg, ok := s.Registry.Get(adapterID)
-		if !ok {
+		if !ok || reg.hold != nil {
 			continue
 		}
 		stateSnapshot := reg.priorState
@@ -1494,13 +1725,28 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 	// the batch's single cursor advance. The flush below commits every
 	// persistBatchLedgers folded ledgers — or immediately at the default of 1,
 	// which is byte-for-byte today's one-transaction-per-ledger behavior.
+	// When every protocol this relay folds is held, nothing folded this
+	// ledger: the main cursor (and with it the fold freshness the API serves)
+	// stays at the last ledger something folded, so the relay reads as behind
+	// instead of current.
+	if s.allHeld() {
+		s.Metrics.LatestLedger.Set(float64(bundle.LedgerSeq))
+		s.Health.Update(func(h *observability.HealthState) {
+			h.LatestLedger = bundle.LedgerSeq
+			h.LastUpdatedAt = time.Now().UTC()
+		})
+		return nil
+	}
 	s.pendingLedgers++
 	s.pendingCursor = bundle.LedgerSeq
 	if bundle.CloseTime.After(s.pendingCloseTime) {
 		s.pendingCloseTime = bundle.CloseTime
 	}
 	var checkpoints []orion.FoldCheckpoint
-	if s.shouldCheckpoint(bundle.LedgerSeq, s.Config.Replay.EndLedger) {
+	// No checkpoint while a protocol is held: a checkpoint is one atomic set
+	// across protocols, and a held protocol's state is not its state at this
+	// ledger.
+	if s.shouldCheckpoint(bundle.LedgerSeq, s.Config.Replay.EndLedger) && !s.anyHeld() {
 		var err error
 		checkpoints, err = s.buildFoldCheckpoints(bundle.LedgerSeq)
 		if err != nil {
@@ -1545,6 +1791,7 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 	if err := s.maybeDumpSilverSnapshot(bundle.LedgerSeq); err != nil {
 		return err
 	}
+	s.lastFoldedClose = bundle.CloseTime
 	return nil
 }
 
@@ -1576,6 +1823,9 @@ func (s *Service) flushPersist(ctx context.Context) error {
 		}
 	}
 	if err := persist(ctx, s.pendingCursor, s.pendingPersist); err != nil {
+		return err
+	}
+	if err := s.clearRefoldedHolds(ctx, s.pendingCursor); err != nil {
 		return err
 	}
 	s.Metrics.CursorLedger.Set(float64(s.pendingCursor))
@@ -1636,6 +1886,10 @@ func (s *Service) refreshCoverage(ctx context.Context, startLedger int64) {
 }
 
 func (s *Service) cursorStart(ctx context.Context) (int64, bool, error) {
+	return s.cursorLedgerNamed(ctx, s.Config.Cursor.Name)
+}
+
+func (s *Service) cursorLedgerNamed(ctx context.Context, name string) (int64, bool, error) {
 	// The cursor lives in gold — it is written atomically with the gold snapshot
 	// rows in PersistLedger — so it must be read from the gold pool, not the bronze
 	// pool that serves raw_ledgers. In single-DB mode the two pools resolve to the
@@ -1645,7 +1899,7 @@ func (s *Service) cursorStart(ctx context.Context) (int64, bool, error) {
 		SELECT ledger
 		FROM cursors
 		WHERE name = $1
-	`, s.Config.Cursor.Name).Scan(&ledger)
+	`, name).Scan(&ledger)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return 0, false, nil

@@ -5,13 +5,18 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/lightgatehq/lidapters/bindings"
+	"github.com/lightgatehq/lidapters/versions"
 	"github.com/orion/lightgate-relay/internal/config"
 	"github.com/orion/lightgate-relay/internal/store/orion"
 )
 
-const foldStateSchemaVersion = 1
+// foldStateSchemaVersion 2: the state carries the verified contract builds
+// (LedgerState.Builds). A version-1 checkpoint has none, so every write after
+// restoring it would refuse as a missing build: it is not resumable.
+const foldStateSchemaVersion = 2
 
 // RelayStateConfigFingerprint hashes the config identity a fold checkpoint
 // depends on — schema version, network passphrase, and the registry block.
@@ -105,7 +110,11 @@ func (s *Service) restoreFoldCheckpointNamed(ctx context.Context, cursorName str
 	if err != nil {
 		return 0, false, err
 	}
-	checkpoints, err := s.Store.LoadLatestFoldCheckpoints(ctx, cursorName, atOrBefore)
+	load := s.loadFoldCheckpointsFn
+	if load == nil {
+		load = s.Store.LoadLatestFoldCheckpoints
+	}
+	checkpoints, err := load(ctx, cursorName, atOrBefore)
 	if err != nil {
 		return 0, false, err
 	}
@@ -134,6 +143,51 @@ func (s *Service) restoreFoldCheckpointNamed(ctx context.Context, cursorName str
 		if err != nil {
 			return 0, false, err
 		}
+		delete(expected, checkpoint.AdapterID)
+		// A restored accumulator carries the builds it was folded with; they
+		// pass the same version gate as a gold hydrate. A refusal holds the
+		// protocol from the ledger after the checkpoint.
+		registerStateAssets(reg, state)
+		if reg.Versions != nil {
+			// The checkpoint's builds are trusted on the same terms as stored
+			// builds: only when an enforcing relay folded through its ledger
+			// (a checkpoint written by a non-enforcing image carries none).
+			// Otherwise every watched contract is read again at the ledger.
+			stored, err := s.storedBuildsAsOf(ctx, reg.Versions.Protocol(), nil, ledger)
+			if err != nil {
+				return 0, false, fmt.Errorf("hydrate verified builds %s: %w", reg.AdapterID, err)
+			}
+			if stored == nil {
+				stored = versions.Builds{}
+			}
+			for id, b := range state.Builds {
+				stored[id] = b
+			}
+			marker, found, err := s.buildsVerifiedThrough(ctx)
+			if err != nil {
+				return 0, false, fmt.Errorf("read builds marker: %w", err)
+			}
+			builds, recs, report, err := s.verifyBuildsAt(ctx, reg, state, stored, ledger, found && marker >= ledger, marker)
+			if err != nil {
+				return 0, false, err
+			}
+			state.Builds = builds
+			reg.startBuildRecords = recs
+			s.logBuildReport(report)
+			excludedState, exclRecs, err := s.excludeRefusedAtRestore(ctx, reg, state, ledger)
+			state = excludedState
+			reg.startBuildRecords = append(reg.startBuildRecords, exclRecs...)
+			if err != nil {
+				refused, ok := asRefusal(err)
+				if !ok {
+					return 0, false, fmt.Errorf("check checkpoint versions %s: %w", reg.AdapterID, err)
+				}
+				if err := s.holdRegistration(ctx, reg, refused, ledger+1, time.Time{}, time.Time{}); err != nil {
+					return 0, false, err
+				}
+				continue
+			}
+		}
 		reg.priorState = state
 		// Seed the tombstone diff's prior-keys cache from the restored
 		// accumulator — the one-time O(users) conversion that keeps the diff
@@ -142,7 +196,6 @@ func (s *Service) restoreFoldCheckpointNamed(ctx context.Context, cursorName str
 		// after a checkpoint restore would miss the cache and (in from-floor
 		// chunks, where the gold fallback is disarmed) silently skip closes.
 		reg.priorKeysByPair = priorKeysFromUsers(state.Users)
-		delete(expected, checkpoint.AdapterID)
 	}
 	if len(expected) != 0 {
 		return 0, false, fmt.Errorf("checkpoint set is missing %d registered adapters", len(expected))

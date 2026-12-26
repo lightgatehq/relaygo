@@ -195,6 +195,20 @@ func (s *Service) runReplayChunked(ctx context.Context, startLedger, endLedger i
 	if err := g.Wait(); err != nil {
 		return err
 	}
+	// A chunk that held a protocol on a contract-version refusal folded the
+	// other protocols to its end, but the range is not complete for the held
+	// one: the main cursor is not reconciled over it.
+	for i, child := range children {
+		if refusals := child.HeldRefusals(); len(refusals) > 0 {
+			return fmt.Errorf("chunk [%d, %d]: %w; main cursor not reconciled", plans[i].Start, plans[i].End, refusals[0])
+		}
+		// A chunk that excluded a pool folded the chunks after it without
+		// the exclusion (they started from checkpoints taken before it): the
+		// range must be folded serially to carry it.
+		if child.newExclusions > 0 {
+			return fmt.Errorf("chunk [%d, %d]: excluded %d contract(s) from the fold; main cursor not reconciled: re-fold the range serially (replay.parallel_chunks <= 1)", plans[i].Start, plans[i].End, child.newExclusions)
+		}
+	}
 
 	// Boundary repair: every chunk's writes are committed, so the true
 	// predecessor of each chunk's first-per-key snapshot row is now visible —
@@ -225,7 +239,9 @@ func (s *Service) runReplayChunked(ctx context.Context, startLedger, endLedger i
 		return fmt.Errorf("reconcile main cursor after chunked replay: %w", err)
 	}
 	s.Logger.Info("chunked replay complete: cursor reconciled", "cursor", s.Config.Cursor.Name, "ledger", endLedger)
-	return nil
+	// No chunk held a protocol (checked above), so a pinned re-fold over a
+	// held protocol's frontier has rebuilt its range: delete its hold row.
+	return s.clearRefoldedHolds(ctx, endLedger)
 }
 
 // buildChunkChild wires one chunk's child Service: the parent's Config copied
@@ -248,7 +264,8 @@ func (s *Service) buildChunkChild(p chunkPlan) (*Service, error) {
 	cfg.Replay.ParallelChunks = 0 // children take the normal replay path
 	cfg.Cursor.Name = p.CursorName
 	return &Service{
-		Config: &cfg,
+		Config:   &cfg,
+		holdBase: s.holdBaseName(),
 		// The chunk's change-only baseline stops at its own range: a sibling
 		// chunk's commit state can never skew this chunk's snapshot writes.
 		// The redundant boundary rows this admits are removed by the parent's
@@ -262,6 +279,7 @@ func (s *Service) buildChunkChild(p chunkPlan) (*Service, error) {
 		Health:          s.Health,
 		Logger:          s.Logger.With("chunk_start", p.Start, "chunk_end", p.End),
 		RPCURL:          s.RPCURL,
+		BuildSeeder:     s.BuildSeeder,
 		// Children also start a watchCoverage ticker in runReplay; park theirs
 		// effectively forever so the parent's stays the only refresher — K
 		// tickers would multiply the COUNT(*) coverage scans for no signal.
@@ -270,6 +288,7 @@ func (s *Service) buildChunkChild(p chunkPlan) (*Service, error) {
 		handleBundlePre:      s.handleBundlePre,
 		decodeLedgerAhead:    s.decodeLedgerAhead,
 		persistBatchFn:       s.persistBatchFn,
+		buildsMarkerReader:   s.buildsMarkerReader,
 	}, nil
 }
 

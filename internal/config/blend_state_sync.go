@@ -51,7 +51,9 @@ type BlendStateSyncRuntimeConfig struct {
 
 // BlendStateSyncDiscoveryConfig lists the contract sets discovery scans
 // for: factories to watch for deploys, plus the known backstop, emitter,
-// and pool contracts and the V2 WASM hashes that identify pool code.
+// and pool contracts. V2WasmHashes is RETIRED: pool builds are approved only
+// in the relay's checked-in contract-version allow-list, and setting it is a
+// load error.
 type BlendStateSyncDiscoveryConfig struct {
 	FactoryContracts  []string `yaml:"factory_contracts"`
 	BackstopContracts []string `yaml:"backstop_contracts"`
@@ -86,6 +88,9 @@ func LoadBlendStateSync(path string) (*BlendStateSyncConfig, error) {
 	}
 	if cfg.Range.EndLedger > 0 && cfg.Range.StartLedger > 0 && cfg.Range.EndLedger < cfg.Range.StartLedger {
 		return nil, fmt.Errorf("range.end_ledger must be >= range.start_ledger")
+	}
+	if len(cfg.Discovery.V2WasmHashes) > 0 {
+		return nil, fmt.Errorf("discovery.v2_wasm_hashes is retired: contract versions come only from the checked-in allow-list (internal/contractversions/allowlist.yaml); remove the key")
 	}
 	return &cfg, nil
 }

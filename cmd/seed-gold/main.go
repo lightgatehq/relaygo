@@ -28,10 +28,12 @@ import (
 	"os"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lightgatehq/lidapters/bindings"
 	"github.com/lightgatehq/lidapters/blend"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/lightgatehq/lidapters/versions"
 
+	"github.com/orion/lightgate-relay/internal/contractversions"
 	relaystate "github.com/orion/lightgate-relay/internal/relay/state"
 	"github.com/orion/lightgate-relay/internal/store/orion"
 )
@@ -117,13 +119,42 @@ func run(ctx context.Context, dsn, bronzePath, gtPath string) error {
 	// to gold. The pool and oracle are both registered as owned so the oracle price
 	// entries reach the decoder (what the live registry does once it discovers the
 	// pool's oracle binding).
-	adapter, err := blend.New(blend.Config{AllowUnknownV2: true})
+	//
+	// The fold runs under the relay's checked-in contract-version allow-list,
+	// like every other fold: a testnet build that is not approved there is
+	// refused, and nothing is seeded.
+	allow, err := contractversions.Embedded()
+	if err != nil {
+		return err
+	}
+	policy, err := allow.Policy("blend")
+	if err != nil {
+		return fmt.Errorf("contract versions for blend: %w", err)
+	}
+	gate, err := versions.NewGate(policy)
+	if err != nil {
+		return err
+	}
+	if err := gate.Bind(versions.RolePool, gt.Meta.PoolContract); err != nil {
+		return err
+	}
+	if err := gate.Bind(versions.RoleOracle, gt.Meta.OracleContract); err != nil {
+		return err
+	}
+	v2 := map[string]struct{}{}
+	for _, a := range policy.ForRole(versions.RolePool) {
+		v2[a.Hash] = struct{}{}
+	}
+	adapter, err := blend.New(blend.Config{V2WasmHashes: v2})
 	if err != nil {
 		return fmt.Errorf("new blend adapter: %w", err)
 	}
 	adapter.RegisterContracts(gt.Meta.PoolContract, gt.Meta.OracleContract)
 
-	projector := relaystate.NewProjector(adapter, testnetPassphrase)
+	projector, err := relaystate.NewProjector(adapter, gate, testnetPassphrase)
+	if err != nil {
+		return err
+	}
 	ledgerState, err := projector.Project(nil, rawMeta, ledgerSeq)
 	if err != nil {
 		return fmt.Errorf("project bronze: %w", err)

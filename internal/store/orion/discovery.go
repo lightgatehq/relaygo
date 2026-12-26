@@ -101,6 +101,18 @@ func (s *Store) LoadLiveDiscoveredContracts(ctx context.Context, protocol string
 	`, protocol)
 }
 
+// LoadAutoRatifiedDiscoveredContracts returns the live discovered contracts
+// that auto_ratify ratified (ratified_by = 'auto_ratify'): live, but never
+// reviewed by an operator. A restart keeps them excludable.
+func (s *Store) LoadAutoRatifiedDiscoveredContracts(ctx context.Context, protocol string) ([]string, error) {
+	return s.discoveredContractIDs(ctx, `
+		SELECT contract_id
+		FROM discovered_contracts
+		WHERE protocol = $1 AND live = true AND ratified_by = 'auto_ratify'
+		ORDER BY contract_id
+	`, protocol)
+}
+
 // LoadPendingDiscoveredContracts returns the discovered-but-never-ratified
 // contract IDs (live=false, ratified_by IS NULL) — the auto-ratify work-list a
 // cold-started relay re-seeds so the admission floor keeps being re-evaluated as

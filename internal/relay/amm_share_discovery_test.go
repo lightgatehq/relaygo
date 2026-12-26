@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"github.com/orion/lightgate-relay/internal/contractversions/cvtest"
 	"io"
 	"log/slog"
 	"testing"
@@ -40,7 +41,7 @@ func poolInstanceChange(t *testing.T, poolID, shareToken string) bindings.Contra
 
 func newAMMRegistration(t *testing.T) (*AdapterRegistration, *aquarius.Adapter) {
 	t.Helper()
-	adapter, err := aquarius.NewWithConfig(aquarius.Config{AdapterID: "aquarius", Protocol: "aquarius"})
+	adapter, err := aquarius.NewWithConfig(aquarius.Config{AdapterID: "aquarius", Protocol: "aquarius", PoolWasmHashes: map[string]string{cvtest.FixtureBuild: "constant_product"}})
 	if err != nil {
 		t.Fatalf("build aquarius adapter: %v", err)
 	}

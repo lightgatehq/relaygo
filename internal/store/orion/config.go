@@ -106,3 +106,40 @@ func (s *Store) LoadConfig(ctx context.Context) ([]bindings.ConfigRecord, error)
 	}
 	return out, nil
 }
+
+// LoadConfigKindAsOf returns, for one config kind, the record in force at
+// ledger per entity_key (its latest at or before ledger), tombstones
+// excluded. Restored verified builds are read this way, as of the resume
+// point, never as of whatever gold folded last.
+func (s *Store) LoadConfigKindAsOf(ctx context.Context, kind string, ledger int64) ([]bindings.ConfigRecord, error) {
+	table, ok := s.configTables[kind]
+	if !ok {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
+		SELECT entity_key, ledger, payload
+		FROM (
+			SELECT DISTINCT ON (entity_key) entity_key, ledger, payload, removed
+			FROM %s
+			WHERE ledger <= $1
+			ORDER BY entity_key, ledger DESC
+		) latest
+		WHERE NOT removed
+		ORDER BY entity_key
+	`, table), ledger)
+	if err != nil {
+		return nil, fmt.Errorf("load config %s as of %d: %w", kind, ledger, err)
+	}
+	defer rows.Close()
+	var out []bindings.ConfigRecord
+	for rows.Next() {
+		var entityKey string
+		var l int64
+		var payload []byte
+		if err := rows.Scan(&entityKey, &l, &payload); err != nil {
+			return nil, err
+		}
+		out = append(out, bindings.ConfigRecord{Kind: kind, EntityKey: entityKey, Ledger: uint32(l), Payload: payload})
+	}
+	return out, rows.Err()
+}

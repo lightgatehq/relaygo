@@ -2,6 +2,7 @@ package orion
 
 import (
 	"context"
+	"github.com/orion/lightgate-relay/internal/contractversions/cvtest"
 	"testing"
 	"time"
 
@@ -165,7 +166,7 @@ func TestConfig_RoundTripAndAnalytics(t *testing.T) {
 	}
 
 	// The adapter rehydrates a seed LedgerState from the loaded records.
-	adapter, _ := blend.New(blend.Config{AllowUnknownV2: true})
+	adapter, _ := blend.New(blend.Config{V2WasmHashes: cvtest.BlendV2Builds()})
 	recs, _ := store.LoadConfig(ctx)
 	seed, err := adapter.HydrateConfig(recs)
 	if err != nil {
