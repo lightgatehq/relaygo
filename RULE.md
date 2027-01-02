@@ -1,8 +1,8 @@
 # RULE v3: contract-version enforcement, both engines
 
 This file is the rule the code enforces, with amendments A1-A7 folded in:
-A7 ("no-trust runs stop on a refusal") and the blend comet row are the
-latest additions.
+A7 ("no-trust runs stop on a refusal"), the blend comet row, the two A7
+condition-2 cases and the A5 status line are the latest additions.
 
 ## Unchanged from v2
 
@@ -182,3 +182,24 @@ fold.
      before, and does not stop;
   5. the Rust engine behaves the same.
 
+**A7, condition 2: two cases.**
+- A discovered pool at an address the gate already binds to another role is
+  refused for its role, not for a build. Its message says "build not read"
+  and names the contract, both roles (the bound one and the discovered one),
+  the factory where the record names it, the pools involved, the ledger and
+  what to run instead. No extra read is made for the message.
+- A missing build says "has no build on record". Every other stop names the
+  build hash.
+- In the Rust engine the batch folds (`aquarius-fold`, `soroswap-fold`,
+  `phoenix-fold`, `fxdao-fold`) are no-trust runs. They stop on any refusal
+  they would hold or exclude.
+
+**A5 status: no path ends an exclusion, in either engine.**
+- There is no load yet. No running relay, seed step or restart lifts an
+  exclusion (E5), so A5's overlap check has nothing to guard.
+- Evidence: Rust `an_excluded_pool_stays_excluded_across_a_restart_and_a_pin`
+  (crates/cli/tests/follow_versions.rs; `--readmit` is refused, and no
+  `readmitted` row is written); Go `TestRecordedTwiceExclusionStaysThroughARefold`.
+- Rollout prerequisite: the load that ends an exclusion (`load-exclusion`,
+  both engines, one design, with the overlap check) must be reviewed READY
+  before enforcement goes live. Protocols do upgrade (Aquarius at 65,860,011).
