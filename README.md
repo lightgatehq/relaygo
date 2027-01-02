@@ -5,8 +5,8 @@ folds protocol state through in-memory adapters, and maintains a
 Postgres/TimescaleDB read-model ("gold") that the Orion API serves. Protocol
 decoding and state math live in the adapter packages under
 [`internal/lidapters`](internal/lidapters/README.md), which were the separate
-`github.com/lightgatehq/lidapters` module until they moved into this repository
-with their history; the rest of the repo owns the pipeline — sources, routing,
+`github.com/orion/lightgate-relay/internal/lidapters` module until they moved into this repository
+with their history (the copy here is the module at commit `9c994fa`); the rest of the repo owns the pipeline — sources, routing,
 the ordered fold, contract discovery, gold writes, cursors, and observability.
 
 ## Pipeline
