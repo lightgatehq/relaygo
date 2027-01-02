@@ -2,10 +2,12 @@ package state
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 	"github.com/orion/lightgate-relay/internal/lidapters/versions"
+	"github.com/stellar/go-stellar-sdk/xdr"
 )
 
 // Projector is the relay-owned, protocol-agnostic state core. It is the harness
@@ -108,6 +110,17 @@ func (p *Projector) ProjectExtractedWithConfig(prior *bindings.LedgerState, chan
 	if err != nil {
 		return nil, nil, err
 	}
+
+	// Archived, not deleted (PR #22): see IsPersistentArchival. The fold keeps
+	// the entry's last value; a later restore arrives as a live change.
+	kept := owned[:0]
+	for _, change := range owned {
+		if IsPersistentArchival(change, ledgerSeq) {
+			continue
+		}
+		kept = append(kept, change)
+	}
+	owned = kept
 
 	// Prefer the close-time-aware decode when the adapter offers it. The close
 	// time is decoded from the same raw meta as the changes (fold input, not a
@@ -220,4 +233,35 @@ func (p *Projector) UnverifiedContracts(prior *bindings.LedgerState, changes []b
 func (p *Projector) ConfigStateful() (bindings.ConfigStateful, bool) {
 	cs, ok := p.adapter.(bindings.ConfigStateful)
 	return cs, ok
+}
+
+// IsPersistentArchival reports whether a change only says that a PERSISTENT
+// contract_data entry was archived: evicted to the hot archive (the close meta's
+// evicted-key set, synthesized here as ChangeType "evicted" or forced not-live on
+// an in-stream change) or past its TTL (LiveUntilLedgerSeq < ledger). Soroban
+// (Protocol 23, CAP-0062) keeps an archived persistent entry's value and
+// restores it on the next touch, so it is still the owner's state: a fold must
+// never read it as a delete (which closed real Blend positions and tombstoned a
+// live reserve's config). Such changes are withheld from the adapter.
+//
+// What still reaches the fold as not-live:
+//   - a TEMPORARY entry that is evicted or past its TTL: Soroban deletes it for
+//     good (e.g. Reflector round prices), so it is gone;
+//   - an explicit on-chain delete (ChangeType LedgerEntryRemoved, a contract's
+//     storage remove) of either durability: a real delete.
+//
+// Durability comes from the ledger key (ContractDataDurability), which both the
+// change stream and the evicted-key set carry.
+func IsPersistentArchival(change bindings.ContractDataChange, ledgerSeq int64) bool {
+	if change.Durability != xdr.ContractDataDurabilityPersistent.String() {
+		return false
+	}
+	if strings.HasSuffix(change.ChangeType, "Removed") {
+		return false
+	}
+	live := change.Live && change.ValueXDR != nil
+	if change.LiveUntilLedgerSeq != nil && int64(*change.LiveUntilLedgerSeq) < ledgerSeq {
+		live = false
+	}
+	return !live
 }
