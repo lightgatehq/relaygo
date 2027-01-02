@@ -10,6 +10,7 @@ import (
 	"github.com/stellar/go-stellar-sdk/network"
 
 	"github.com/orion/lightgate-relay/internal/db"
+	"github.com/orion/lightgate-relay/internal/store/orion"
 )
 
 type rpcDown struct{}
@@ -144,10 +145,18 @@ func TestPinnedStartHoldSurvivesTheNextStart(t *testing.T) {
 		seeder[c.contract] = bindings.ContractBuild{Executable: c.build, Ledger: 10}
 	}
 	seeder[realCases[0].contract] = bindings.ContractBuild{Executable: buildUnknown, Ledger: 14}
-	s1 := e.mustRun(e2eOpt{start: 16, end: 16, seeder: seeder})
-	if r, _ := s1.Registry.Get("blend"); r.hold == nil {
-		t.Fatal("pinned start past the upgrade folded the unapproved build")
+	// A start at 16 with the cursor at 13 skips ledgers: an operator-only
+	// replay that binds no trust (RULE.md E6). The unapproved build it meets
+	// stops it (A7) with nothing written; the hold belongs to the next
+	// normal start, which re-verifies from the cursor.
+	before := e.e6TrustState()
+	if _, err := e.run(e2eOpt{start: 16, end: 16, seeder: seeder}); !errors.Is(err, orion.ErrBindsNoTrust) {
+		t.Fatalf("pinned start past the cursor over an unapproved build: err = %v, want ErrBindsNoTrust", err)
 	}
+	if after := e.e6TrustState(); after != before {
+		t.Fatalf("the stopped pinned start wrote trust:\nbefore %s\nafter  %s", before, after)
+	}
+	e.requireMain(13)
 	for i := 0; i < 2; i++ {
 		e.exec(`TRUNCATE relay_fold_checkpoints`)
 		s := e.mustRun(e2eOpt{end: 18, seeder: seeder})

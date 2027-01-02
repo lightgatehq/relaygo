@@ -33,7 +33,8 @@ package relay
 //       model knows was verified since the last gap (rewind included): read
 //       at a ledger, or carried by an enforcing fold;
 //   R3  the seed step exits 0 only if every watched contract is verified;
-//   R4  an enforcing start never fails as a whole;
+//   R4  an enforcing start never fails as a whole, except (A7) a run that
+//       binds no trust: it stops at a hold or a refusal and commits nothing;
 //   X1  a discovered pool on an unapproved build is excluded, never folded
 //       and never holds its protocol (the protocol folds on);
 //   X2  no gold row of a discovered pool comes from an unapproved build;
@@ -56,6 +57,7 @@ import (
 	"log/slog"
 	"math/rand"
 	"os"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -736,6 +738,7 @@ func (m *modelRun) enforce(what string, start int64, ep *modelEndpoint, afterGap
 	}
 	svc := m.service(o, m.chain.tip, ep)
 	rowsBefore := m.poolRowsAll()
+	trustBefore := m.e.e6TrustState()
 	ctx, cancel := context.WithCancel(context.Background())
 	err := svc.Run(ctx)
 	cancel()
@@ -747,6 +750,20 @@ func (m *modelRun) enforce(what string, start int64, ep *modelEndpoint, afterGap
 			m.fail("R4c", "%s: a chunked re-fold refused (%s) but moved the main cursor %d -> %d", what, firstLine(err.Error()), cur, now)
 		}
 		m.checkTrust(what)
+		return
+	}
+	if err != nil && (m.runMode != "" || m.ahead) && (errors.Is(err, orion.ErrBindsNoTrust) || errors.As(err, new(*versions.RefusedError))) {
+		// A7: a run that binds no trust (chunked, no gold, skipping past the
+		// cursor) stops at a hold or a refusal, and commits nothing.
+		if now, _ := m.e.cursor("main"); now != cur {
+			m.fail("A7", "%s: a no-trust run stopped (%s) but moved the main cursor %d -> %d", what, firstLine(err.Error()), cur, now)
+		}
+		if after := m.e.e6TrustState(); after != trustBefore {
+			m.fail("A7", "%s: a no-trust run stopped (%s) but wrote trust:\nbefore %s\nafter  %s", what, firstLine(err.Error()), trustBefore, after)
+		}
+		if after := m.poolRowsAll(); !reflect.DeepEqual(after, rowsBefore) {
+			m.fail("A7", "%s: a no-trust run stopped (%s) but changed gold rows", what, firstLine(err.Error()))
+		}
 		return
 	}
 	if err != nil {

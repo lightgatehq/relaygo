@@ -227,6 +227,9 @@ func (s *Service) projectWithExclusions(ctx context.Context, reg *AdapterRegistr
 		if len(add) == 0 || attempt > 1+len(changes) {
 			return next, records, err
 		}
+		if stop := s.noTrustStop(refused, "exclude"); stop != nil {
+			return nil, nil, stop
+		}
 		excl = append(excl, s.excludeContracts(ctx, reg, add, ledger)...)
 	}
 }
@@ -342,6 +345,9 @@ func (s *Service) excludeRefusedAtRestore(ctx context.Context, reg *AdapterRegis
 		add := exclusionFor(reg, st, refused)
 		if len(add) == 0 || attempt > len(builds) {
 			return st, recs, err
+		}
+		if stop := s.noTrustStop(refused, "exclude"); stop != nil {
+			return nil, nil, stop
 		}
 		next := withExclusions(st, add)
 		recs = append(recs, state.ExclusionRecords(reg.Versions.Protocol(), excluded, next.Excluded, ledger+1)...)

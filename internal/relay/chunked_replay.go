@@ -286,6 +286,9 @@ func (s *Service) buildChunkChild(p chunkPlan) (*Service, error) {
 		decodeLedgerAhead:    s.decodeLedgerAhead,
 		persistBatchFn:       s.persistBatchFn,
 		buildsMarkerReader:   s.buildsMarkerReader,
+		// The parent's store binds no trust for the whole chunked run; the
+		// children (one range each from their own cursor) inherit why.
+		noTrustWhy: s.noTrustWhy,
 	}, nil
 }
 

@@ -134,6 +134,9 @@ func (s *Service) holdRegistration(ctx context.Context, reg *AdapterRegistration
 	if reg.hold != nil {
 		return nil
 	}
+	if err := s.noTrustStop(refused, "hold"); err != nil {
+		return err
+	}
 	frontier := ledger - 1
 	persisted := false
 	if frontier > 0 && (s.Store != nil || s.advanceCursor != nil) && !s.ActivityManifestMode {
@@ -564,6 +567,7 @@ func (s *Service) catchUp(ctx context.Context, adapterID string, frontier, curso
 		buildsMarkerReader:   s.buildsMarkerReader,
 		holdBase:             s.holdBaseName(),
 		catchUpFor:           adapterID,
+		noTrustWhy:           s.noTrustWhy,
 	}
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()

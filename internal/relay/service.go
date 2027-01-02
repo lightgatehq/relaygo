@@ -176,6 +176,8 @@ type Service struct {
 	// (a chunk child's are not reconciled by its parent; see
 	// chunked_replay.go).
 	newExclusions int
+	// noTrustWhy is why this run binds no trust (RULE.md E6), "" when it binds trust.
+	noTrustWhy string
 	// buildsMarkerReader overrides the gold read of the builds marker
 	// (tests): it gets the main cursor name.
 	buildsMarkerReader func(ctx context.Context, cursorName string) (int64, bool, error)
@@ -348,6 +350,7 @@ func (s *Service) runReplay(ctx context.Context) error {
 		return err
 	} else if why != "" && s.Store != nil {
 		s.Store = s.Store.BindingNothing(trustKinds)
+		s.noTrustWhy = why
 		s.Logger.Warn("this run binds no contract-build trust (RULE.md E6): the next start checks the builds again", "why", why)
 	}
 	if startLedger > 0 {

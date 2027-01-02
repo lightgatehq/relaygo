@@ -64,8 +64,8 @@ func runRelay(args []string) {
 	if err := runRelayComposition(configPath, defaultRelayComposition()); err != nil {
 		slog.Error("run relay", "error", err)
 		// 1 for any failure; the seed step's verdicts exit 3 (unverified)
-		// or 4 (refused).
-		os.Exit(relay.SeedExitCode(err))
+		// or 4 (refused); a no-trust run stopped at a refusal (RULE.md A7) 5.
+		os.Exit(relay.RunExitCode(err))
 	}
 }
 
