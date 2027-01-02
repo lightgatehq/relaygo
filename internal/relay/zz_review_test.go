@@ -97,9 +97,12 @@ func TestZZStaleNoSeedStep(t *testing.T) {
 func TestZZPinnedStartThenResume(t *testing.T) {
 	e := newE2E(t, 18, map[int64]string{14: buildUnknown})
 	e.mustRun(e2eOpt{start: 10, end: 13})
-	s1 := e.mustRun(e2eOpt{start: 16, end: 16, seeder: tipSeeder(14)})
-	r1, _ := s1.Registry.Get("blend")
-	t.Logf("pinned hold=%v", r1.hold != nil)
+	// A start past the ledger after the cursor binds no trust: over the
+	// unknown build it stops (RULE.md A7) and the resume holds.
+	_, err := e.run(e2eOpt{start: 16, end: 16, seeder: tipSeeder(14)})
+	if !errors.As(err, new(*NoTrustStopError)) {
+		t.Fatalf("pinned start past the cursor = %v, want the A7 stop", err)
+	}
 	e.exec(`TRUNCATE relay_fold_checkpoints`)
 	s2 := e.mustRun(e2eOpt{end: 18, seeder: tipSeeder(14)})
 	reg, _ := s2.Registry.Get("blend")

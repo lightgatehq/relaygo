@@ -1,6 +1,8 @@
 # RULE v3: contract-version enforcement, both engines
 
-This file is the rule the code enforces, with amendments A1-A6 folded in.
+This file is the rule the code enforces, with amendments A1-A7 folded in:
+A7 ("no-trust runs stop on a refusal") and the blend comet row are the
+latest additions.
 
 ## Unchanged from v2
 
@@ -37,7 +39,8 @@ asset does not count. The list:
 | blend | oracle, oracle_feed | YES: storage (prices, Reflector rounds) | reserve USD prices | HOLD |
 | blend | factory | YES: `deploy` events | the set of pools folded | HOLD |
 | blend | asset (reserve SACs) | NO: the instance is read for symbol and name only; balances are discarded, and decimals come from the pool's ResConfig | labels, no number | WATCHED: no exclusion, no hold |
-| blend | comet | NO: LP supply and reserves are not read | none | WATCHED |
+| blend [Rust] | comet | NO: no comet is configured or owned; LP supply and reserves are not read | none | WATCHED |
+| blend [Go #183] | comet | YES: storage AllTokenVec, AllRecordData (Record.balance), TotalShares (lidapters 9c994fa blend/state_comet.go) | backstop LP value: blend_backstop_snapshots BLND/USDC amounts and USD value, backstop position USD values, deposited USD and net APY | HOLD |
 | aquarius | pool | YES: storage (reserves, TotalShares, fees, amp, rewards, Position) and events | reserves, supply, positions | configured: HOLD; discovered: exclude the pool |
 | aquarius | share_token | YES: storage `Balance` | LP positions | of a configured pool: HOLD; of a discovered pool used by no other pool: exclude it and its pool; used by any other pool: HOLD |
 | aquarius | router | YES: events (swap, deposit, withdraw, claim) | activity amounts | HOLD |
@@ -50,7 +53,10 @@ asset does not count. The list:
 | phoenix (Rust) | multihop | NO: bookkeeping keys only | none | WATCHED |
 | fxdao | vault | YES: storage (Vault, VaultIndex, VaultsInfo) | collateral, debt, index | HOLD |
 
-The table is the same for Go and Rust wherever a protocol exists in both.
+The table is the same for Go and Rust wherever a protocol exists in both,
+except where a row names its lines in brackets: such a row holds only for
+the lines it names (Go #183 = this tree, adapters at 9c994fa; Rust = the
+Rust engine). The blend comet is the one such row: this Go line reads it.
 
 A role not listed under "reads from" for a protocol is never checked as a
 dependency of that protocol's pools. A token issuer upgrading such a token
@@ -146,3 +152,33 @@ trust.**
 surprise an operator: any run that leaves the marker unbound prints, at its
 END, that the next start needs a seed step (`seed-builds`) before it can
 fold.
+
+**A7. No-trust runs stop on a refusal.** (Named amendment to E6.)
+- WHICH runs are no-trust (exactly these four):
+  1. a start past the ledger after the cursor (start > cursor + 1);
+  2. a window that ends before the cursor (end < cursor, a back-fill);
+  3. a chunked or parallel run (more than one chunk);
+  4. a run that writes no gold (gold_writes=false).
+- Every other run binds trust. In particular a re-fold window that starts
+  at or before cursor + 1 and ends at or past the cursor binds trust, and so
+  do a resume from the cursor, the live follow and a version hold's
+  catch-up.
+- Code path: only the replay path makes a store that binds no trust (Go:
+  `Service.runReplay`, `bindsNoTrust`; the live follow never reaches it).
+- A no-trust run may neither hold nor exclude (both are trust, E6). When it
+  meets a refused build it STOPS, before it writes the hold or the
+  exclusion:
+  1. it exits non-zero (Go: exit 5);
+  2. its message names the contract, its build hash, the ledger, the reason,
+     why the run binds no trust, and what to run instead: the seed step
+     (`seed-builds`), then one normal start that writes gold, from the
+     cursor, in one range;
+  3. nothing from the refused ledger on is committed: no trust row (build
+     rows, tombstones, exclusion records, hold frontiers, builds marker,
+     cursor bindings), no cursor row and no gold row at or past that ledger.
+     Ledgers before it may be committed (they are E6 writes, and the next
+     writing start re-verifies);
+  4. a normal run never takes this path: it HOLDS (or excludes, per E1) as
+     before, and does not stop;
+  5. the Rust engine behaves the same.
+

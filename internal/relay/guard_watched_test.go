@@ -19,6 +19,9 @@ import (
 
 // watchedRows returns the Go rows RULE.md lists as WATCHED, as
 // "protocol|role" (the role's first word).
+// ruleLine is this branch's name in RULE.md rows that name their lines.
+const ruleLine = "Go #183"
+
 func watchedRows(t *testing.T) []string {
 	t.Helper()
 	raw, err := os.ReadFile("../../RULE.md")
@@ -34,6 +37,19 @@ func watchedRows(t *testing.T) []string {
 		protocol := strings.TrimSpace(cells[1])
 		if strings.Contains(protocol, "(Rust)") {
 			continue
+		}
+		// "blend [Rust]": a row that names its lines holds only
+		// for those lines.
+		if i := strings.Index(protocol, "["); i >= 0 {
+			lines := strings.TrimSuffix(strings.TrimSpace(protocol[i+1:]), "]")
+			protocol = strings.TrimSpace(protocol[:i])
+			mine := false
+			for _, l := range strings.Split(lines, ",") {
+				mine = mine || strings.TrimSpace(l) == ruleLine
+			}
+			if !mine {
+				continue
+			}
 		}
 		out = append(out, protocol+"|"+strings.Fields(cells[2])[0])
 	}
@@ -253,4 +269,54 @@ func approvedFor(t *testing.T, allow *contractversions.Allowlist, protocol strin
 	}
 	t.Fatalf("no %s approval for %s", role, protocol)
 	return ""
+}
+
+// RULE.md A1, blend comet on this line (Go #183): the comet is READ. RULE.md
+// must not list it as WATCHED here, and with a comet configured (the
+// production config pins the backstop's BToken) its TotalShares and
+// AllRecordData writes move the blend fold: they are the backstop LP value.
+func TestGuardCometIsReadOnThe183Line(t *testing.T) {
+	t.Parallel()
+	for _, row := range watchedRows(t) {
+		if row == "blend|comet" {
+			t.Errorf("RULE.md lists blend comet as WATCHED for the %s line, which reads it", ruleLine)
+		}
+	}
+	allow, err := contractversions.Embedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	comet := seededContract(t, 0x64)
+	cfg := realRegistryConfig()
+	cfg.Blend.CometContracts = []config.ContractRef{{ID: comet}}
+	registry, err := NewRegistryWithVersions(cfg, nil, network.TestNetworkPassphrase, allow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, _ := registry.Get("blend")
+	if role, ok := reg.Versions.RoleOf(comet); !ok || role != versions.RoleComet {
+		t.Fatalf("configured comet bound as %q (%v), want comet", role, ok)
+	}
+	sym := xdr.ScSymbol("TotalShares")
+	vec := xdr.ScVec{{Type: xdr.ScValTypeScvSymbol, Sym: &sym}}
+	pvec := &vec
+	amt := xdr.Int128Parts{Lo: 7_000_000}
+	addr, err := xdr.NewScAddress(xdr.ScAddressTypeScAddressTypeContract, xdr.ContractId(hashOf(t, comet)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shares := xdr.LedgerEntry{Data: xdr.LedgerEntryData{Type: xdr.LedgerEntryTypeContractData, ContractData: &xdr.ContractDataEntry{
+		Contract:   addr,
+		Key:        xdr.ScVal{Type: xdr.ScValTypeScvVec, Vec: &pvec},
+		Val:        xdr.ScVal{Type: xdr.ScValTypeScvI128, I128: &amt},
+		Durability: xdr.ContractDataDurabilityPersistent,
+	}}}
+	changes := []bindings.ContractDataChange{
+		guardChange(t, instanceEntry(t, realCases[0].hash(t), realCases[0].build)),
+		guardChange(t, instanceEntry(t, hashOf(t, comet), approvedFor(t, allow, "blend", versions.RoleComet))),
+		guardChange(t, shares),
+	}
+	if !foldMoves(t, "blend|comet", reg, nil, changes, 66_000_000, map[string]bool{comet: true}) {
+		t.Error("a comet TotalShares write does not move the blend fold on the #183 line: is the comet still read?")
+	}
 }

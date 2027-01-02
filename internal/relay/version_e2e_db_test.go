@@ -333,11 +333,17 @@ func TestE2EChunkedReplayHeldChunkDoesNotReconcile(t *testing.T) {
 	// A serial fold writes the checkpoint lattice the chunk plan seeds from.
 	e.mustRun(e2eOpt{start: 10, end: 15, checkpoint: 5})
 	e.requireMain(15)
+	// A chunked run binds no trust: the chunk that meets the unknown build
+	// stops (RULE.md A7) without writing the hold, and the main cursor is
+	// not reconciled.
 	_, err := e.run(e2eOpt{start: 10, end: 20, chunks: 2, checkpoint: 5})
-	if err == nil || !strings.Contains(err.Error(), "main cursor not reconciled") {
-		t.Fatalf("chunked run = %v, want the held chunk to stop the reconciliation", err)
+	if !errors.As(err, new(*NoTrustStopError)) {
+		t.Fatalf("chunked run = %v, want the A7 stop of the chunk that meets the refusal", err)
 	}
 	e.requireMain(15)
+	e.requireNotHeld("blend")
+	// The serial resume holds it.
+	e.mustRun(e2eOpt{end: 20, checkpoint: 5})
 	e.requireHeldAt("blend", 17)
 }
 
