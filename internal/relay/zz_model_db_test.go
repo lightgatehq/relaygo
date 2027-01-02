@@ -550,10 +550,9 @@ func (m *modelRun) checkExclusions(what string) {
 			// (approval plus a pinned re-fold) does not
 			m.fail("A5", "%s: exclusion of %s (ledger %d) lifted by a live readmission (v3: only a load ends it)", what, id[:8], seen)
 			// X4 (T11): readmitted, so its rows are back from the exclusion ledger on
-			// (v3: observer fix 4 undone, as the review asked: a readmitting
-			// re-fold folds the pool from its exclusion ledger, so its rows are
-			// in [seen, after]; "any row through after" hid starts inside an
-			// exclusion)
+			// (v3: a readmitting re-fold folds the pool from its exclusion ledger,
+			// so its rows are in [seen, after]; "any row through after" hid starts
+			// inside an exclusion)
 			if after, _ := m.progress("aquarius"); after >= seen {
 				if rows := m.poolRows(id, seen, after); len(rows) == 0 {
 					m.fail("X4", "%s: %s readmitted, but gold has no row of it in [%d, %d] (excluded at %d)", what, id[:8], seen, after, seen)
@@ -1200,8 +1199,8 @@ func runModelSequence(t *testing.T, seed int64, steps int) []modelFailure {
 				what += fmt.Sprintf(" inside the exclusion of %s (since %d)", id[:8], l)
 			} else if m.qrng.Intn(4) == 0 && cur+3 < chain.tip {
 				// v3: an operator re-fold from a later ledger: the start skips
-				// (cur, s), so an upgrade there is never folded (the reviewer's
-				// skipped-upgrade case)
+				// (cur, s), so an upgrade there is never folded (the skipped-upgrade
+				// case)
 				s = cur + 2 + int64(m.qrng.Intn(2))
 				what += " (ahead)"
 				m.ahead = true

@@ -2,12 +2,10 @@ package relay
 
 import "testing"
 
-// SUPERSEDED BY A1. These are the v3 copies of two earlier reviewer tests
-// whose originals predate A1. Under
-// RULE.md A1 a reserve asset is WATCHED: the relay does not check its build,
-// so a refused asset excludes no pool and holds nothing. The incident job
-// reports it. The scripts are the originals'; only the expectation flips.
-// The reviewer decides whether that is right.
+// SUPERSEDED BY A1. These two tests predate A1 and keep their scripts; only
+// the expectation flips. Under RULE.md A1 a reserve asset is WATCHED: the
+// relay does not check its build, so a refused asset excludes no pool and
+// holds nothing. The incident job reports it.
 
 // v3 of TestRgoConfiguredPoolListsAlreadyExcludedAsset (superseded by A1).
 func TestRgoV3ConfiguredPoolListsAlreadyExcludedAsset(t *testing.T) {

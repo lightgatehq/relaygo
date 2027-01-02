@@ -190,16 +190,15 @@ fold.
   what to run instead. No extra read is made for the message.
 - A missing build says "has no build on record". Every other stop names the
   build hash.
-- In the Rust engine the batch folds (`aquarius-fold`, `soroswap-fold`,
-  `phoenix-fold`, `fxdao-fold`) are no-trust runs. They stop on any refusal
-  they would hold or exclude.
+- In the Rust engine the batch folds are no-trust runs. They stop on any
+  refusal they would hold or exclude.
 
 **A5 status: no path ends an exclusion, in either engine.**
 - There is no load yet. No running relay, seed step or restart lifts an
   exclusion (E5), so A5's overlap check has nothing to guard.
-- Evidence: Rust `an_excluded_pool_stays_excluded_across_a_restart_and_a_pin`
-  (crates/cli/tests/follow_versions.rs; `--readmit` is refused, and no
-  `readmitted` row is written); Go `TestRecordedTwiceExclusionStaysThroughARefold`.
-- Rollout prerequisite: the load that ends an exclusion (`load-exclusion`,
-  both engines, one design, with the overlap check) must be reviewed READY
-  before enforcement goes live. Protocols do upgrade (Aquarius at 65,860,011).
+- An excluded pool stays excluded across a restart and a pinned start, in
+  both engines: a readmission request is refused and no readmitted row is
+  written (Go: `TestRecordedTwiceExclusionStaysThroughARefold`).
+- Rollout prerequisite: the load that ends an exclusion (both engines, one
+  design, with the overlap check) must exist before enforcement goes live.
+  Protocols do upgrade (Aquarius at 65,860,011).

@@ -21,8 +21,9 @@ import (
 // 65,934,119..66,151,049 (testdata/backstop-evictions, from the close meta's
 // evicted-key set, with each entry's archived value from RPC
 // getLedgerEntries). The holders still own those shares. A build that folds
-// these ledgers through the projector (PR #22's archival filter) and emits
-// dirty backstops must write NO closed backstop row, warm or cold. A real
+// these ledgers through the projector (the persistent-archival filter: an
+// entry whose TTL lapsed is archival, not removed) and emits dirty
+// backstops must write NO closed backstop row, warm or cold. A real
 // on-chain delete of the same keys must still close.
 
 const (

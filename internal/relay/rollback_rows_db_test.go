@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// Rust item 5, the same in Go: an image that ignores exclusions (a rollback
+// The same rule in both engines: an image that ignores exclusions (a rollback
 // to generation 0) folds an excluded Blend pool and writes its rows. On the
 // roll-forward the start finds them, holds Blend alone, and its health names
 // each table, the contract, the ledger range and the count. The other

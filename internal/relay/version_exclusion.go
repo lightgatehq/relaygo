@@ -469,8 +469,8 @@ func (s *Service) holdConfiguredExcluded(ctx context.Context, reg *AdapterRegist
 const reasonRollbackRows versions.Reason = "rollback_rows"
 
 // holdRollbackRows holds reg's protocol at start when gold holds rows of one
-// of its excluded contracts at or past the exclusion ledger (Rust item 5,
-// the same in Go). Only that protocol is held; the others fold on. The
+// of its excluded contracts at or past the exclusion ledger; the rule is
+// the same in both engines. Only that protocol is held; the others fold on. The
 // refusal names every table, the contract, the ledger range and the count,
 // and the hold stays until the written repair procedure removes the rows.
 func (s *Service) holdRollbackRows(ctx context.Context, reg *AdapterRegistration, cursor int64) (bool, error) {

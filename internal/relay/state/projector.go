@@ -128,7 +128,8 @@ func (p *Projector) ProjectExtractedWithConfig(prior *bindings.LedgerState, chan
 		return nil, nil, err
 	}
 
-	// Archived, not deleted (PR #22): see IsPersistentArchival. The fold keeps
+	// Archived, not deleted: an entry whose TTL lapsed is archival, not removed
+	// (see IsPersistentArchival). The fold keeps
 	// the entry's last value; a later restore arrives as a live change.
 	kept := owned[:0]
 	for _, change := range owned {
