@@ -790,22 +790,9 @@ only per named token (`stellar_asset: true` with `contract:`).
   patches the Deployment once, image and config volume in the same pod
   template. A rollback is the same command with the old image and the old
   config.
-- **Building without a go.work.** The enforcing relay needs lidapters with
-  the `versions` package (the enforcement branch, not v0.12.1). Once that
-  commit is tagged (say `vX.Y.Z`):
-
-  ```
-  go mod edit -require=github.com/orion/lightgate-relay/internal/lidapters@vX.Y.Z
-  GOWORK=off go mod tidy
-  GOWORK=off go build ./... && GOWORK=off go test ./...
-  ```
-
-  and commit go.mod and go.sum; the Dockerfile's `go mod download` then
-  fetches the tag and no `replace` or go.work is involved. Before the tag,
-  a local build can point at a checkout with
-  `go mod edit -replace=github.com/orion/lightgate-relay/internal/lidapters=../lidapters` (never
-  committed). Proven offline with the enforcement commit served as a tag
-  from a file module proxy (`GOPROXY=file://...`, `GOWORK=off`).
+- **Building.** The adapters, including the `versions` package the enforcing
+  relay needs, live in this module under `internal/lidapters`: there is no
+  separate module to pin, no `replace` directive and no go.work.
 
 Defaults matter:
 
