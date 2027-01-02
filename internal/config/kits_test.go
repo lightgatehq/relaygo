@@ -36,10 +36,10 @@ func TestCheckKitsRefusesARelayChangeOutsideTheReleaseScript(t *testing.T) {
 		return code, string(out)
 	}
 	bad := map[string]map[string]string{
-		"image patch": {"kit/README.md": "1. Apply: `kubectl patch deployment relay -n gold --type strategic --patch-file relay.patch.yaml`\n"},
+		"image patch":               {"kit/README.md": "1. Apply: `kubectl patch deployment relay -n gold --type strategic --patch-file relay.patch.yaml`\n"},
 		"config apply then restart": {"kit/40-relay-config.configmap.yaml": "# Apply: kubectl apply -f <this>; then kubectl -n gold rollout restart deploy/relay\n"},
-		"set image": {"kit/roll.sh": "kubectl -n gold set image deployment/relay relay=img:2\n"},
-		"manifest with an image": {"kit/relay.yaml": "kind: Deployment\nmetadata:\n  name: relay\nspec:\n  template:\n    spec:\n      containers:\n        - name: relay\n          image: img:2\n"},
+		"set image":                 {"kit/roll.sh": "kubectl -n gold set image deployment/relay relay=img:2\n"},
+		"manifest with an image":    {"kit/relay.yaml": "kind: Deployment\nmetadata:\n  name: relay\nspec:\n  template:\n    spec:\n      containers:\n        - name: relay\n          image: img:2\n"},
 	}
 	for name, files := range bad {
 		t.Run(name, func(t *testing.T) {
@@ -51,7 +51,7 @@ func TestCheckKitsRefusesARelayChangeOutsideTheReleaseScript(t *testing.T) {
 	}
 	good := map[string]map[string]string{
 		"through the release script": {"kit/README.md": "1. scripts/relay-release.sh apply --image img:2 --config relay.yaml --namespace gold --deployment relay --container relay --config-volume config\n"},
-		"another deployment": {"kit/README.md": "kubectl -n gold patch deployment wing-relay --patch-file p.yaml\nkubectl -n gold rollout restart deploy/relay-poller\n"},
+		"another deployment":         {"kit/README.md": "kubectl -n gold patch deployment wing-relay --patch-file p.yaml\nkubectl -n gold rollout restart deploy/relay-poller\n"},
 	}
 	for name, files := range good {
 		t.Run(name, func(t *testing.T) {
