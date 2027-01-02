@@ -59,7 +59,11 @@ type Service struct {
 	// BuildSeeder, when set, establishes the build of a contract the fold
 	// writes to before any instance write of it was folded (see
 	// contract_builds.go). Nil: such a write refuses as a missing build.
-	BuildSeeder          BuildSeeder
+	BuildSeeder BuildSeeder
+	// GapVerifier checks a range folded without enforcement (a rollback) in
+	// the ledger lake at a start, instead of trusting or skipping it. Nil:
+	// such a range is read again through BuildSeeder at the resume point.
+	GapVerifier          GapVerifier
 	CoverageRefreshEvery time.Duration
 	// RegistryFactory builds a FRESH Registry (adapters carry mutable owned
 	// sets, so two Services must never share one). Chunked replay uses it to
@@ -338,6 +342,9 @@ func (s *Service) runReplay(ctx context.Context) error {
 		// A pinned re-fold rebuilds a held protocol's range from the start
 		// ledger; its hold row is deleted once the run commits past it.
 		if err := s.adoptHoldsForPinnedRefold(ctx, startLedger); err != nil {
+			return err
+		}
+		if err := s.dropStoredBuildsForPinnedStart(ctx, startLedger); err != nil {
 			return err
 		}
 	}
@@ -745,6 +752,11 @@ func (s *Service) seedConfigState(ctx context.Context, cursor int64) error {
 			}
 			seed.Excluded = excluded
 			s.announceExclusions(reg, excluded)
+			if held, err := s.holdConfiguredExcluded(ctx, reg, excluded, cursor); err != nil {
+				return err
+			} else if held {
+				continue
+			}
 		}
 		// After a restart the builds come from gold, not from instance writes:
 		// they pass the same gate. A refusal holds the protocol at the ledger
@@ -760,13 +772,9 @@ func (s *Service) seedConfigState(ctx context.Context, cursor int64) error {
 				if !ok {
 					return fmt.Errorf("check hydrated versions %s: %w", reg.AdapterID, err)
 				}
-				// The protocol may already be behind the cursor (held by an
-				// earlier run): its frontier must not move up to the cursor.
-				holdAt := cursor + 1
-				if prev, found, err := s.holdFrontier(ctx, reg); err != nil {
+				holdAt, err := s.restoreHoldLedger(ctx, reg, cursor)
+				if err != nil {
 					return err
-				} else if found && prev < cursor {
-					holdAt = prev + 1
 				}
 				if err := s.holdRegistration(ctx, reg, refused, holdAt, time.Time{}, time.Time{}); err != nil {
 					return err
@@ -1026,6 +1034,14 @@ func (s *Service) applyDiscoveries(ctx context.Context, ledgerSeq int64, foundBy
 		// Unratified until ratified: a refusal of its build, or of a reserve
 		// asset only it lists, excludes the pool, never the protocol. A
 		// discovered contract that config already names is not.
+		// A discovered pool address the gate already binds to another role
+		// (a pool listed it as a reserve before it was deployed) cannot be
+		// bound as a pool. That is the listing pools' doing, so it excludes
+		// them, and the new pool, instead of failing the fold.
+		ids = s.excludeDiscoveryRoleConflicts(ctx, reg, ids, ledgerSeq)
+		if len(ids) == 0 {
+			continue
+		}
 		fresh := unboundContracts(reg, ids)
 		if err := bindDiscovered(reg, ids); err != nil {
 			return fmt.Errorf("discovered contracts %s ledger %d: %w", reg.AdapterID, ledgerSeq, err)
@@ -1307,10 +1323,9 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 				reg.startBuildRecords = nil
 			}
 			if projErr == nil && len(reg.liftedExclusions) > 0 {
-				// Tombstones first: an exclusion this re-fold makes again
-				// overwrites its own.
-				records = append(reg.liftedExclusions, records...)
-				reg.liftedExclusions = nil
+				var tombstones []bindings.ConfigRecord
+				next, tombstones, projErr = s.decideReadmissions(reg, next, records, bundle.LedgerSeq)
+				records = append(records, tombstones...)
 			}
 		}
 		if projErr != nil {

@@ -344,7 +344,7 @@ func (s *Store) persistLedgersBoundedFresh(
 	if err := upsertCursor(ctx, tx, cursorName, cursorKind, cursorLedger); err != nil {
 		return err
 	}
-	if err := upsertCursor(ctx, tx, BuildsMarkerName(cursorName), cursorKind, cursorLedger); err != nil {
+	if err := upsertBuildsMarker(ctx, tx, cursorName, cursorKind, cursorLedger); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -382,7 +382,7 @@ func (s *Store) AdvanceCursor(ctx context.Context, cursorName, cursorKind string
 	if err := upsertCursor(ctx, tx, cursorName, cursorKind, ledgerSeq); err != nil {
 		return err
 	}
-	if err := upsertCursor(ctx, tx, BuildsMarkerName(cursorName), cursorKind, ledgerSeq); err != nil {
+	if err := upsertBuildsMarker(ctx, tx, cursorName, cursorKind, ledgerSeq); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -395,17 +395,64 @@ func (s *Store) AdvanceCursor(ctx context.Context, cursorName, cursorKind string
 // the cursor and the stored builds are not trusted at the cursor.
 func BuildsMarkerName(cursorName string) string { return cursorName + ":contract_builds" }
 
-// BuildsVerifiedThrough reads the builds marker of a cursor.
+// IndexedCloseTime returns the close time a cursor's freshness row records
+// for ledger, when that row is at exactly that ledger.
+func (s *Store) IndexedCloseTime(ctx context.Context, cursorName string, ledger int64) (time.Time, bool, error) {
+	var at *time.Time
+	err := s.pool.QueryRow(ctx, `SELECT last_indexed_at FROM relay_fold_freshness WHERE cursor_name = $1 AND last_indexed_ledger = $2`,
+		cursorName, ledger).Scan(&at)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && at == nil) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	return *at, true, nil
+}
+
+// BuildsVerifiedThrough reads the builds marker of a cursor. It returns
+// the marker's ledger, and bound: whether the marker still covers the cursor,
+// that is, its ledger equals the cursor's and it was written with the
+// cursor's current write (the cursor row's xmin is the one the marker
+// recorded). Any cursor write since, by any image, or a logical restore,
+// leaves bound false: a gap.
 func (s *Store) BuildsVerifiedThrough(ctx context.Context, cursorName string) (int64, bool, error) {
 	var ledger int64
-	err := s.pool.QueryRow(ctx, `SELECT ledger FROM cursors WHERE name = $1`, BuildsMarkerName(cursorName)).Scan(&ledger)
+	var bound bool
+	err := s.pool.QueryRow(ctx, `SELECT m.ledger, coalesce(m.bound_generation = c.xmin::text AND m.ledger = c.ledger, false)
+		FROM cursors m LEFT JOIN cursors c ON c.name = $2 WHERE m.name = $1`, BuildsMarkerName(cursorName), cursorName).Scan(&ledger, &bound)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}
 	if err != nil {
 		return 0, false, err
 	}
-	return ledger, true, nil
+	return ledger, bound, nil
+}
+
+// upsertBuildsMarker writes a cursor's builds marker in the transaction that
+// wrote the cursor: at the ledger this write verified, bound to the cursor
+// row's current xmin (this transaction's) only when the cursor stands at that
+// ledger. A cursor already past it (the upsert keeps the greater ledger)
+// leaves the marker unbound: a gap, never a claim over ledgers this write
+// did not verify.
+func upsertBuildsMarker(ctx context.Context, tx pgx.Tx, cursorName, cursorKind string, ledger int64) error {
+	tag, err := tx.Exec(ctx, `
+		INSERT INTO cursors (name, kind, ledger, event_index, paging_token, polled_at, updated_at, bound_generation)
+		SELECT $1, $2::cursor_kind, $4::bigint, 0, NULL, NULL, now(),
+			CASE WHEN c.ledger = $4::bigint THEN c.xmin::text END FROM cursors c WHERE c.name = $3
+		ON CONFLICT (name) DO UPDATE SET
+			kind = EXCLUDED.kind,
+			ledger = EXCLUDED.ledger,
+			updated_at = EXCLUDED.updated_at,
+			bound_generation = EXCLUDED.bound_generation`, BuildsMarkerName(cursorName), cursorKind, cursorName, ledger)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("builds marker of %s: cursor row missing", cursorName)
+	}
+	return nil
 }
 
 // WriteVerifiedBuilds is the contract-build migration step's write: the
@@ -420,7 +467,14 @@ func (s *Store) WriteVerifiedBuilds(ctx context.Context, cursorName, cursorKind 
 	if err := s.putConfig(ctx, tx, records); err != nil {
 		return err
 	}
-	if err := upsertCursor(ctx, tx, BuildsMarkerName(cursorName), cursorKind, ledger); err != nil {
+	var cursorLedger int64
+	if err := tx.QueryRow(ctx, `SELECT ledger FROM cursors WHERE name = $1`, cursorName).Scan(&cursorLedger); err != nil {
+		return fmt.Errorf("read cursor %s for the builds marker: %w", cursorName, err)
+	}
+	if cursorLedger != ledger {
+		return fmt.Errorf("builds verified at %d but cursor %s is at %d", ledger, cursorName, cursorLedger)
+	}
+	if err := upsertBuildsMarker(ctx, tx, cursorName, cursorKind, ledger); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -863,6 +917,11 @@ type VersionHold struct {
 	CloseTime  time.Time
 	// Metadata is the binding row's metadata (JSON): the refusal.
 	Metadata []byte
+	// Records are config records that must be durable with the hold: the
+	// builds verified (or removed as unverified) at the resume point of a
+	// protocol held before it folded a ledger. Without them a later start or
+	// catch-up would restore the builds the hold refused.
+	Records []bindings.ConfigRecord
 }
 
 // HoldBindingPurpose is the protocol_cursor_bindings purpose a hold binds.
@@ -882,6 +941,9 @@ func (s *Store) RecordVersionHold(ctx context.Context, hold VersionHold) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := s.putConfig(ctx, tx, hold.Records); err != nil {
+		return err
+	}
 	if err := upsertFoldFreshnessIndexedAt(ctx, tx, hold.CursorName, hold.Frontier, hold.CloseTime); err != nil {
 		return err
 	}

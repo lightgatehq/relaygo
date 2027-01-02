@@ -43,6 +43,11 @@ func main() {
 		case "discover-pools":
 			runDiscoverPools(args[1:])
 			return
+		case "config-generation":
+			// The config generation this image runs (the release script reads it
+			// when the image has no label).
+			fmt.Println(config.ImageConfigGeneration)
+			return
 		}
 	}
 	runRelay(args)
@@ -53,12 +58,14 @@ func runRelay(args []string) {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	fs.StringVar(&configPath, "config", "relay.yaml", "path to relay config")
 	fs.BoolVar(&seedContractBuildsOnly, "seed-contract-builds", false,
-		"contract-build migration step: verify every watched contract's build at the committed cursor through LIGHTGATE_RPC_URL, write them with the builds marker, print the report and exit (run with the relay stopped); exits 1 only when a build is refused, unverified contracts are a warning")
+		"contract-build migration step: verify every watched contract's build at the committed cursor through LIGHTGATE_RPC_URL, write them with the builds marker, print the report and exit (run with the relay stopped); exit 4 when a build is refused, exit 3 when contracts are left unverified (named in the report, an endpoint down, partial or behind included), exit 1 when the step itself fails, 0 only when every contract is verified")
 	fs.Parse(args)
 
 	if err := runRelayComposition(configPath, defaultRelayComposition()); err != nil {
 		slog.Error("run relay", "error", err)
-		os.Exit(1)
+		// 1 for any failure; the seed step's verdicts exit 3 (unverified)
+		// or 4 (refused).
+		os.Exit(relay.SeedExitCode(err))
 	}
 }
 
@@ -98,6 +105,9 @@ func defaultRelayComposition() *relayComposition {
 func runRelayComposition(configPath string, comp *relayComposition) error {
 	cfg, err := config.LoadRelay(configPath)
 	if err != nil {
+		return fmt.Errorf("load relay config: %w", err)
+	}
+	if err := cfg.CheckConfigGeneration(); err != nil {
 		return fmt.Errorf("load relay config: %w", err)
 	}
 	slog.Info("relay startup", "build", buildinfo.Summary(), "pipeline", cfg.Pipeline, "mode", cfg.Mode, "source", cfg.Replay.Source, "cursor", cfg.Cursor.Name)
@@ -213,6 +223,18 @@ func buildAndRunService(ctx context.Context, cfg *config.RelayConfig, bronze, go
 		entries := relay.NewLedgerEntriesClient(buildRPC)
 		defer func() { _ = entries.Close() }()
 		buildSeeder = relay.NewLedgerEntryBuildSeeder(entries)
+		// A contract written after the ledger being verified (a price feed
+		// rewrites its instance every round) has no usable entry at the
+		// endpoint; with the ledger lake configured its instance at that
+		// ledger is read from the lake instead.
+		if cfg.Replay.Source == config.ReplaySourceCDP {
+			buildSeeder = relay.NewLakeFallbackSeeder(buildSeeder, relay.NewCDPLakeReaderOpener(cfg, slog.Default()),
+				cfg.NetworkPassphrase, relay.DefaultLakeSeedWindow, slog.Default())
+		}
+	}
+	var gapVerifier relay.GapVerifier
+	if cfg.Replay.Source == config.ReplaySourceCDP {
+		gapVerifier = relay.NewLakeGapVerifier(relay.NewCDPLakeReaderOpener(cfg, slog.Default()), cfg.NetworkPassphrase, relay.DefaultLakeMaxGap)
 	}
 	svc := &relay.Service{
 		Config:               cfg,
@@ -225,6 +247,7 @@ func buildAndRunService(ctx context.Context, cfg *config.RelayConfig, bronze, go
 		Logger:               slog.Default(),
 		RPCURL:               os.Getenv("LIGHTGATE_RPC_URL"),
 		BuildSeeder:          buildSeeder,
+		GapVerifier:          gapVerifier,
 		CoverageRefreshEvery: 30 * time.Second,
 		// Chunked replay builds one fresh registry per chunk child (adapters
 		// carry mutable owned-sets) — same inputs as the registry above.
@@ -235,6 +258,11 @@ func buildAndRunService(ctx context.Context, cfg *config.RelayConfig, bronze, go
 	if seedContractBuildsOnly {
 		reports, err := svc.SeedContractBuilds(ctx)
 		if err != nil {
+			if reports != nil {
+				enc := json.NewEncoder(os.Stdout)
+				enc.SetIndent("", "  ")
+				_ = enc.Encode(reports)
+			}
 			return fmt.Errorf("seed contract builds: %w", err)
 		}
 		enc := json.NewEncoder(os.Stdout)
@@ -346,6 +374,10 @@ func runMigrate(args []string) {
 
 	cfg, err := config.LoadRelay(configPath)
 	if err != nil {
+		slog.Error("load relay config", "error", err)
+		os.Exit(1)
+	}
+	if err := cfg.CheckConfigGeneration(); err != nil {
 		slog.Error("load relay config", "error", err)
 		os.Exit(1)
 	}

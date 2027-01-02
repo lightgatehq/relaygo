@@ -1,3 +1,8 @@
+# The release this config is written for: the image refuses another generation
+# (config.ImageConfigGeneration), and scripts/relay-release.sh changes the image
+# and this config together.
+config_generation: 1
+
 mode: live
 pipeline: lightgate-relay
 

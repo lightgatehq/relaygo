@@ -14,8 +14,13 @@ import (
 // replay window, storage DSNs, queue transport, the protocol registry, and
 // the fold cursor. LoadRelay is the only constructor.
 type RelayConfig struct {
-	Mode     string `yaml:"mode"`
-	Pipeline string `yaml:"pipeline"`
+	// ConfigGeneration names the release this config is written for. An
+	// image runs only a config of its own generation (ImageConfigGeneration):
+	// an image and a config from different releases refuse to start rather
+	// than fold with a registry the image does not read the same way.
+	ConfigGeneration int    `yaml:"config_generation"`
+	Mode             string `yaml:"mode"`
+	Pipeline         string `yaml:"pipeline"`
 	// NetworkPassphrase is the Stellar network passphrase the in-process projector
 	// needs to decode bronze raw_meta into contract_data changes. Defaults to
 	// mainnet; set it for testnet runs and the conformance harness.
@@ -758,4 +763,23 @@ func applyRelayDefaults(cfg *RelayConfig) {
 	if cfg.Storage.Postgres.MinConns == 0 {
 		cfg.Storage.Postgres.MinConns = 2
 	}
+}
+
+// ImageConfigGeneration is the config generation this image runs. It is 1
+// from contract-version enforcement on (the release that retired
+// registry.blend.allow_unknown_v2 and v2_wasm_hashes); a config without the
+// key is generation 0, written for the images before it. The image carries
+// the same number as the label org.lightgate.relay.config-generation
+// (Dockerfile), which the release script compares with the config before it
+// changes either. Bump both, and every config, when a release changes what a
+// config means to the image.
+const ImageConfigGeneration = 1
+
+// CheckConfigGeneration refuses a config written for another release.
+func (c *RelayConfig) CheckConfigGeneration() error {
+	if c.ConfigGeneration != ImageConfigGeneration {
+		return fmt.Errorf("config_generation is %d but this image runs generation %d: change the image and the config together "+
+			"(scripts/relay-release.sh), never one without the other", c.ConfigGeneration, ImageConfigGeneration)
+	}
+	return nil
 }

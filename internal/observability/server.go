@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -44,6 +45,10 @@ type HealthState struct {
 	// folding its other contracts; an excluded pool's data is as of the
 	// ledger before its exclusion.
 	ExcludedContracts map[string]map[string]string `json:"excluded_contracts,omitempty"`
+	// ConfiguredExcluded are the excluded contracts the configuration names
+	// (protocol -> contract -> reason, which names the asset and ledger):
+	// the health reads "unhealthy" while there is one.
+	ConfiguredExcluded map[string]map[string]string `json:"configured_excluded,omitempty"`
 }
 
 // HealthSnapshot is an immutable copy of HealthState, safe to serialize
@@ -71,9 +76,33 @@ type HealthSnapshot struct {
 	// ExcludedContracts maps a protocol to its excluded contracts and the
 	// refusal of each.
 	ExcludedContracts map[string]map[string]string `json:"excluded_contracts,omitempty"`
-	// Status is "degraded" while any protocol is held, and absent otherwise
-	// (a healthy snapshot is unchanged).
+	// ConfiguredExcluded are the excluded contracts the configuration names
+	// (protocol -> contract -> reason, which names the asset and ledger):
+	// the health reads "unhealthy" while there is one.
+	ConfiguredExcluded map[string]map[string]string `json:"configured_excluded,omitempty"`
+	// Status is "degraded" while any protocol is held or any contract is
+	// excluded, "unhealthy" while a configured contract is excluded, and
+	// absent otherwise (a healthy snapshot is unchanged).
 	Status string `json:"status,omitempty"`
+	// Held and Excluded say which of the two makes it degraded.
+	Held     bool `json:"held,omitempty"`
+	Excluded int  `json:"excluded_count,omitempty"`
+}
+
+// HealthCode is the /healthz status code for a snapshot: 200, or 503 when
+// the query asks a check to fail on a held protocol (held=fail) or on an
+// excluded contract (excluded=fail) and there is one.
+func HealthCode(snap HealthSnapshot, query url.Values) int {
+	if snap.Held && query.Get("held") == "fail" {
+		return http.StatusServiceUnavailable
+	}
+	if snap.Excluded > 0 && query.Get("excluded") == "fail" {
+		return http.StatusServiceUnavailable
+	}
+	if snap.Status == "unhealthy" && (query.Get("excluded") == "fail" || query.Get("configured") == "fail") {
+		return http.StatusServiceUnavailable
+	}
+	return http.StatusOK
 }
 
 // Update runs fn under the write lock; fn must not retain the pointer.
@@ -87,12 +116,22 @@ func (h *HealthState) Update(fn func(*HealthState)) {
 func (h *HealthState) Snapshot() HealthSnapshot {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
+	held := len(h.VersionRefusals) > 0
+	excluded := 0
+	for _, m := range h.ExcludedContracts {
+		excluded += len(m)
+	}
 	status := ""
-	if len(h.VersionRefusals) > 0 {
+	if held || excluded > 0 {
 		status = "degraded"
+	}
+	if len(h.ConfiguredExcluded) > 0 {
+		status = "unhealthy"
 	}
 	return HealthSnapshot{
 		Status:              status,
+		Held:                held,
+		Excluded:            excluded,
 		HeldFrontiers:       copyFrontiers(h.HeldFrontiers),
 		Pipeline:            h.Pipeline,
 		Source:              h.Source,
@@ -108,6 +147,7 @@ func (h *HealthState) Snapshot() HealthSnapshot {
 		LastUpdatedAt:       h.LastUpdatedAt,
 		VersionRefusals:     copyRefusals(h.VersionRefusals),
 		ExcludedContracts:   copyExcluded(h.ExcludedContracts),
+		ConfiguredExcluded:  copyExcluded(h.ConfiguredExcluded),
 	}
 }
 
@@ -148,6 +188,9 @@ func StartMetricsServer(port int, reg *prometheus.Registry) *http.Server {
 // "degraded" with its refusal and frontier, at 200 so a liveness probe does
 // not restart a relay that is correctly holding one protocol; /healthz?held=fail
 // answers 503 while any protocol is held, for a check that must page on it.
+// An excluded contract (a pool the relay stopped folding) also reads as
+// "degraded", with excluded_contracts and excluded_count; /healthz?excluded=fail
+// answers 503 while any contract is excluded.
 // Runs in a background goroutine; returns the server for shutdown.
 func StartHealthServer(port int, db *pgxpool.Pool, state *HealthState) *http.Server {
 	mux := http.NewServeMux()
@@ -160,8 +203,8 @@ func StartHealthServer(port int, db *pgxpool.Pool, state *HealthState) *http.Ser
 		}
 		w.Header().Set("content-type", "application/json")
 		snap := state.Snapshot()
-		if snap.Status == "degraded" && r.URL.Query().Get("held") == "fail" {
-			w.WriteHeader(http.StatusServiceUnavailable)
+		if code := HealthCode(snap, r.URL.Query()); code != http.StatusOK {
+			w.WriteHeader(code)
 		}
 		_ = json.NewEncoder(w).Encode(snap)
 	})

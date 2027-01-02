@@ -108,6 +108,12 @@ type AdapterRegistration struct {
 	// pending ones and those auto_ratify made live. Their refusals exclude
 	// them instead of holding the protocol.
 	unratified map[string]struct{}
+	// configured are the contracts the configuration names (ContractIDs as
+	// registered, before any discovery adds to it). A configured contract
+	// that ends up excluded is an incident: over a reserve asset the health
+	// reads unhealthy, and an exclusion from before it was configured holds
+	// the protocol until a re-fold readmits it (RULE.md T12).
+	configured map[string]struct{}
 	// startBuildRecords are the builds verified at the resume point (seeded
 	// before folding); they persist with the first ledger folded.
 	startBuildRecords []bindings.ConfigRecord
@@ -115,7 +121,18 @@ type AdapterRegistration struct {
 	// folds, the exclusions recorded inside its range: the re-fold decides
 	// them again (see liftExclusionsForRefold).
 	liftedExclusions []bindings.ConfigRecord
-	Adapter          ProtocolAdapter
+	// readmitAt is the ledger at which a pinned re-fold decides the
+	// readmission of liftedExclusions (the cursor it started below): each is
+	// lifted only if the re-fold carries the contract then (it folded it, so
+	// its rows are back from the exclusion ledger) and did not exclude it
+	// again (RULE.md T11, amendment (c)). Until then they stay on record.
+	readmitAt int64
+	// readmitSeen are the lifted contracts a record of the re-fold named.
+	readmitSeen map[string]bool
+	// readmitKnown are the lifted contracts gold already has a record of
+	// (written before the exclusion, at or before the re-fold's cursor).
+	readmitKnown map[string]bool
+	Adapter      ProtocolAdapter
 	// Projector is the relay-owned, protocol-agnostic state core that folds each
 	// ledger's bronze raw_meta into typed state via the injected adapter's
 	// DecodeState. It replaces the retired cross-process DB round-trip state reader.
@@ -900,6 +917,12 @@ func bindingAssets(gate *versions.Gate, register func(ids ...string)) func(ids .
 }
 
 func (r *Registry) add(reg *AdapterRegistration) {
+	if reg.configured == nil {
+		reg.configured = make(map[string]struct{}, len(reg.ContractIDs))
+		for id := range reg.ContractIDs {
+			reg.configured[id] = struct{}{}
+		}
+	}
 	r.byAdapterID[reg.AdapterID] = reg
 	r.all = append(r.all, reg)
 }

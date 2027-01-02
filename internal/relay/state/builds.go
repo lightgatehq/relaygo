@@ -63,6 +63,27 @@ func BuildRecords(protocol string, prior, next versions.Builds, ledger int64) []
 	return out
 }
 
+// BuildTombstones returns a removal record, at ledger, for every build in
+// prior that next does not carry: a stored build that could not be verified
+// again. Unverified means no trusted build, so the stored one is removed
+// rather than left to be trusted later (a restart, a catch-up) once the
+// builds marker has moved past it.
+func BuildTombstones(protocol string, prior, next versions.Builds, ledger int64) []bindings.ConfigRecord {
+	var ids []string
+	for id := range prior {
+		if _, ok := next[id]; !ok {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	out := make([]bindings.ConfigRecord, 0, len(ids))
+	for _, id := range ids {
+		payload, _ := json.Marshal(buildPayload{Protocol: protocol, Contract: id, Executable: prior[id].Executable})
+		out = append(out, bindings.ConfigRecord{Kind: BuildKind, EntityKey: buildEntityKey(protocol, id), Ledger: uint32(ledger), Removed: true, Payload: payload})
+	}
+	return out
+}
+
 // HydrateBuilds rebuilds one protocol's verified builds from persisted build
 // records (the latest per contract), ignoring other protocols' records and
 // other kinds. A record whose key and payload disagree is an error.

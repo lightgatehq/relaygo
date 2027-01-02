@@ -6,6 +6,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 	"github.com/orion/lightgate-relay/internal/lidapters/versions"
@@ -108,7 +109,13 @@ func exclusionFor(reg *AdapterRegistration, prior *bindings.LedgerState, refused
 			return nil
 		}
 		for _, p := range pools {
-			out[p] = reason
+			// The pool's own record names the asset it was excluded over;
+			// a configured pool's says so (an incident, see configuredExcluded).
+			if _, ok := reg.configured[p]; ok {
+				out[p] = fmt.Sprintf("configured pool %s excluded over reserve asset %s at ledger %d: %s", p, refused.Contract, refused.Ledger, reason)
+			} else {
+				out[p] = fmt.Sprintf("pool %s excluded over reserve asset %s at ledger %d: %s", p, refused.Contract, refused.Ledger, reason)
+			}
 		}
 		out[refused.Contract] = reason
 	default:
@@ -235,6 +242,28 @@ func (s *Service) announceExclusions(reg *AdapterRegistration, excluded map[stri
 	if len(excluded) == 0 {
 		return
 	}
+	if configured := configuredExcluded(reg, excluded); len(configured) > 0 {
+		if s.Logger != nil {
+			for id, r := range configured {
+				s.Logger.Error("a configured contract is excluded from the fold", "adapter", reg.AdapterID, "contract", id, "reason", r)
+			}
+		}
+		if s.Health != nil {
+			s.Health.Update(func(h *observability.HealthState) {
+				if h.ConfiguredExcluded == nil {
+					h.ConfiguredExcluded = map[string]map[string]string{}
+				}
+				m := h.ConfiguredExcluded[reg.ProtocolID]
+				if m == nil {
+					m = map[string]string{}
+					h.ConfiguredExcluded[reg.ProtocolID] = m
+				}
+				for id, r := range configured {
+					m[id] = r
+				}
+			})
+		}
+	}
 	if s.Metrics != nil && s.Metrics.ContractExcluded != nil {
 		for id := range excluded {
 			s.Metrics.ContractExcluded.WithLabelValues(reg.AdapterID, id).Set(1)
@@ -345,6 +374,14 @@ func unboundContracts(reg *AdapterRegistration, ids []string) []string {
 // every stored exclusion recorded at or after startLedger that was not
 // already in force before it.
 func (s *Service) liftExclusionsForRefold(ctx context.Context, startLedger int64) error {
+	readmitAt := startLedger
+	if s.Store != nil && s.Config != nil {
+		if cursor, found, err := s.cursorStart(ctx); err != nil {
+			return err
+		} else if found && cursor > readmitAt {
+			readmitAt = cursor
+		}
+	}
 	all, err := s.exclusionRecordsAsOf(ctx, math.MaxInt64)
 	if err != nil {
 		return fmt.Errorf("load excluded contracts: %w", err)
@@ -377,8 +414,155 @@ func (s *Service) liftExclusionsForRefold(ctx context.Context, startLedger int64
 				"adapter", reg.AdapterID, "start_ledger", startLedger, "exclusions", len(lifted))
 		}
 		reg.liftedExclusions = lifted
+		reg.readmitAt = readmitAt
+		reg.readmitSeen = nil
+		reg.readmitKnown = nil
+		if len(lifted) > 0 {
+			known, err := s.contractsWithRecords(ctx, prefix, lifted, readmitAt)
+			if err != nil {
+				return err
+			}
+			reg.readmitKnown = known
+		}
 	}
 	return nil
+}
+
+// contractsWithRecords returns the lifted contracts that have a gold record
+// (other than a build or an exclusion) at or before ledger.
+func (s *Service) contractsWithRecords(ctx context.Context, prefix string, lifted []bindings.ConfigRecord, ledger int64) (map[string]bool, error) {
+	var records []bindings.ConfigRecord
+	var err error
+	switch {
+	case s.loadConfigFn != nil:
+		records, err = s.loadConfigFn(ctx)
+	case s.Store != nil:
+		records, err = s.Store.LoadConfig(ctx)
+	default:
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load config records: %w", err)
+	}
+	out := map[string]bool{}
+	for _, l := range lifted {
+		id := strings.TrimPrefix(l.EntityKey, prefix)
+		for _, rec := range records {
+			if rec.Kind == state.ExclusionKind || rec.Kind == state.BuildKind || rec.Removed || int64(rec.Ledger) > ledger {
+				continue
+			}
+			if strings.Contains(rec.EntityKey, id) {
+				out[id] = true
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+// decideReadmissions runs on each ledger a pinned re-fold folds while it has
+// exclusions to decide. It notes which lifted contracts this ledger's records
+// name; at readmitAt it lifts each one the fold carries and did not exclude
+// again (returning their tombstones), and keeps the others excluded, on
+// record and in the state.
+//
+// A configured contract that is not readmitted holds its protocol at this
+// ledger (T12): the returned error is that refusal.
+func (s *Service) decideReadmissions(reg *AdapterRegistration, next *bindings.LedgerState, records []bindings.ConfigRecord, ledger int64) (*bindings.LedgerState, []bindings.ConfigRecord, error) {
+	prefix := reg.Versions.Protocol() + "|"
+	if reg.readmitSeen == nil {
+		reg.readmitSeen = map[string]bool{}
+	}
+	for _, lifted := range reg.liftedExclusions {
+		id := strings.TrimPrefix(lifted.EntityKey, prefix)
+		for _, rec := range records {
+			if rec.Kind != state.ExclusionKind && rec.Kind != state.BuildKind && strings.Contains(rec.EntityKey, id) {
+				reg.readmitSeen[id] = true
+			}
+		}
+	}
+	var tombstones []bindings.ConfigRecord
+	var undecided []bindings.ConfigRecord
+	var held error
+	for _, lifted := range reg.liftedExclusions {
+		id := strings.TrimPrefix(lifted.EntityKey, prefix)
+		// decided once the re-fold reaches both the cursor it started below
+		// and the exclusion ledger
+		if ledger < reg.readmitAt || ledger < int64(lifted.Ledger) {
+			undecided = append(undecided, lifted)
+			continue
+		}
+		if next != nil {
+			if _, again := next.Excluded[id]; again {
+				continue // excluded again by this re-fold: its own record stands
+			}
+		}
+		if reg.readmitSeen[id] || reg.readmitKnown[id] || carriesContract(next, id) {
+			tombstones = append(tombstones, lifted)
+			if s.Logger != nil {
+				s.Logger.Info("contract readmitted: the pinned re-fold folded it from its exclusion ledger", "adapter", reg.AdapterID, "contract", id, "exclusion_ledger", lifted.Ledger, "ledger", ledger)
+			}
+			continue
+		}
+		reason := fmt.Sprintf("not readmitted: the pinned re-fold through ledger %d did not fold contract %s (excluded at %d)", ledger, id, lifted.Ledger)
+		if s.Logger != nil {
+			s.Logger.Error("contract stays excluded: the pinned re-fold wrote no row of it", "adapter", reg.AdapterID, "contract", id, "exclusion_ledger", lifted.Ledger, "ledger", ledger)
+		}
+		if next != nil {
+			if next.Excluded == nil {
+				next.Excluded = map[string]string{}
+			}
+			next.Excluded[id] = reason
+		}
+		s.announceExclusions(reg, map[string]string{id: reason})
+		if _, ok := reg.configured[id]; ok && held == nil {
+			held = &versions.RefusedError{Protocol: reg.ProtocolID, Contract: id, Ledger: ledger, Reason: reasonConfiguredExcluded}
+		}
+	}
+	reg.liftedExclusions = undecided
+	if len(undecided) == 0 {
+		reg.readmitSeen = nil
+		reg.readmitKnown = nil
+	}
+	if held != nil {
+		reg.liftedExclusions, reg.readmitSeen, reg.readmitKnown = nil, nil, nil
+		return next, nil, held
+	}
+	return next, tombstones, nil
+}
+
+// carriesContract reports whether a folded state carries a contract: a
+// pool, or an asset a carried pool lists or whose metadata it holds.
+func carriesContract(st *bindings.LedgerState, id string) bool {
+	if st == nil {
+		return false
+	}
+	for _, p := range st.Pools {
+		if p.ContractID == id {
+			return true
+		}
+		for _, r := range p.Reserves {
+			if r.AssetID == id {
+				return true
+			}
+		}
+	}
+	for _, a := range st.Assets {
+		if a.ContractID == id {
+			return true
+		}
+	}
+	for _, a := range st.AMMAssets {
+		if a.ContractID == id {
+			return true
+		}
+	}
+	for _, p := range st.AMMPools {
+		if p.ContractID == id {
+			return true
+		}
+	}
+	return false
 }
 
 // exclusionRecordsAsOf returns the exclusion records in force at ledger.
@@ -447,4 +631,118 @@ func (s *Service) excludeRefusedAtRestore(ctx context.Context, reg *AdapterRegis
 		}
 		s.announceExclusions(reg, add)
 	}
+}
+
+// excludeDiscoveryRoleConflicts returns the discovered contracts that can be
+// bound as pools. One the gate already binds to another role (a reserve
+// asset: a pool listed the address before the pool was deployed) is
+// excluded, with every pool that lists it, and the exclusion persists with
+// this ledger. A configured pool that lists it is excluded too, exactly as
+// for an unapproved reserve asset.
+func (s *Service) excludeDiscoveryRoleConflicts(ctx context.Context, reg *AdapterRegistration, ids []string, ledger int64) []string {
+	if reg.Versions == nil {
+		return ids
+	}
+	var already map[string]string
+	if reg.priorState != nil {
+		already = reg.priorState.Excluded
+	}
+	keep := ids[:0:0]
+	add := map[string]string{}
+	for _, id := range ids {
+		role, bound := reg.Versions.RoleOf(id)
+		if !bound || role == versions.RolePool {
+			keep = append(keep, id)
+			continue
+		}
+		if _, done := already[id]; done {
+			continue
+		}
+		reason := fmt.Sprintf("discovered pool %s is already bound as %s: a pool listed it before it was deployed", id, role)
+		add[id] = reason
+		for _, p := range poolsListing(reg.priorState, id, already) {
+			add[p] = reason
+		}
+	}
+	if len(add) > 0 {
+		reg.startBuildRecords = append(reg.startBuildRecords, s.excludeContracts(ctx, reg, add, ledger)...)
+	}
+	return keep
+}
+
+// configuredExcluded returns the excluded contracts the configuration names.
+func configuredExcluded(reg *AdapterRegistration, excluded map[string]string) map[string]string {
+	var out map[string]string
+	for id, r := range excluded {
+		if _, ok := reg.configured[id]; !ok {
+			continue
+		}
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[id] = r
+	}
+	return out
+}
+
+// reasonConfiguredExcluded: a contract the configuration names is excluded
+// by a record from before it was configured (a discovered pool excluded on
+// an unapproved build, then pinned). It holds its protocol until a pinned
+// re-fold from at or before the exclusion ledger readmits it (RULE.md T12).
+const reasonConfiguredExcluded versions.Reason = "configured_contract_excluded"
+
+// configuredBeforeExclusion returns a configured contract whose exclusion is
+// not one recorded while it was configured (those carry the "configured
+// pool" reason and read unhealthy instead of holding).
+func configuredBeforeExclusion(reg *AdapterRegistration, excluded map[string]string) (string, bool) {
+	ids := make([]string, 0, len(excluded))
+	for id := range excluded {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		if _, ok := reg.configured[id]; !ok {
+			continue
+		}
+		if strings.HasPrefix(excluded[id], "configured pool ") {
+			continue
+		}
+		return id, true
+	}
+	return "", false
+}
+
+// holdConfiguredExcluded is T12 at a resume point: an excluded contract that
+// is now configured, by an exclusion from before it was configured, holds
+// the protocol until a pinned re-fold from at or before the exclusion
+// readmits it. It reports whether it held the protocol.
+func (s *Service) holdConfiguredExcluded(ctx context.Context, reg *AdapterRegistration, excluded map[string]string, cursor int64) (bool, error) {
+	id, ok := configuredBeforeExclusion(reg, excluded)
+	if !ok {
+		return false, nil
+	}
+	holdAt, err := s.restoreHoldLedger(ctx, reg, cursor)
+	if err != nil {
+		return false, err
+	}
+	refused := &versions.RefusedError{Protocol: reg.ProtocolID, Contract: id, Ledger: holdAt, Reason: reasonConfiguredExcluded}
+	if err := s.holdRegistration(ctx, reg, refused, holdAt, time.Time{}, time.Time{}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// restoreHoldLedger is the ledger a refusal at a resume point holds a
+// protocol from: the one after the cursor, or after its existing hold
+// frontier when that is behind the cursor (its frontier never moves over
+// ledgers it did not fold).
+func (s *Service) restoreHoldLedger(ctx context.Context, reg *AdapterRegistration, cursor int64) (int64, error) {
+	prev, found, err := s.holdFrontier(ctx, reg)
+	if err != nil {
+		return 0, err
+	}
+	if found && prev < cursor {
+		return prev + 1, nil
+	}
+	return cursor + 1, nil
 }

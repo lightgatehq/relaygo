@@ -150,8 +150,26 @@ func (s *Service) holdRegistration(ctx context.Context, reg *AdapterRegistration
 		if frontierClose.IsZero() {
 			frontierClose = refusedClose
 		}
+		if frontierClose.IsZero() && s.Store != nil {
+			// A hold at start: the frontier is the cursor this run resumed
+			// from, whose freshness row carries its close time (production
+			// gold has no raw-ledger table to read it from).
+			for _, name := range []string{s.holdBaseName(), holdCursorName(s.holdBaseName(), reg.AdapterID)} {
+				if at, ok, err := s.Store.IndexedCloseTime(ctx, name, frontier); err == nil && ok {
+					frontierClose = at
+					break
+				}
+			}
+		}
 		if frontierClose.IsZero() {
-			return fmt.Errorf("hold %s at ledger %d: no close time for frontier ledger %d", reg.AdapterID, ledger, frontier)
+			// Still unknown: the hold is recorded anyway, its freshness at the
+			// epoch (as stale as it gets), rather than failing the whole
+			// relay. The close time only dates the held protocol's freshness.
+			frontierClose = time.Unix(0, 0).UTC()
+			if s.Logger != nil {
+				s.Logger.Warn("hold frontier close time unknown; the held protocol's freshness is recorded as the epoch",
+					"adapter", reg.AdapterID, "frontier", frontier)
+			}
 		}
 		if err := s.recordHold(ctx, reg, refused, frontier, frontierClose); err != nil {
 			return fmt.Errorf("record version hold frontier %s at ledger %d: %w", reg.AdapterID, frontier, err)
@@ -183,10 +201,16 @@ func (s *Service) recordHold(ctx context.Context, reg *AdapterRegistration, refu
 	if err != nil {
 		return err
 	}
-	return s.Store.RecordVersionHold(ctx, orion.VersionHold{
+	if err := s.Store.RecordVersionHold(ctx, orion.VersionHold{
 		Protocol: reg.ProtocolID, CursorName: name, CursorKind: s.Config.Cursor.Kind,
-		Frontier: frontier, CloseTime: closeTime, Metadata: meta,
-	})
+		Frontier: frontier, CloseTime: closeTime, Metadata: meta, Records: reg.startBuildRecords,
+	}); err != nil {
+		return err
+	}
+	// The resume point's builds (verified, refused or removed) are durable
+	// with the hold: a catch-up or the next start restores exactly them.
+	reg.startBuildRecords = nil
+	return nil
 }
 
 // announceHold makes a hold visible: the error log, the failure counter and
@@ -240,6 +264,12 @@ const (
 	// from an unchecked build, so it is not caught up automatically: run a
 	// pinned re-fold from the frontier.
 	reasonHoldOverrun versions.Reason = "hold_overrun"
+	// reasonPinnedAfterFrontier: a pinned start after a held protocol's
+	// frontier+1 does not cover (frontier, start). The protocol is not folded
+	// by that run and keeps its frontier; a catch-up from the frontier (the
+	// next normal start), or a pinned re-fold from at or before frontier+1,
+	// folds it.
+	reasonPinnedAfterFrontier versions.Reason = "pinned_start_after_frontier"
 )
 
 // relayHold holds a protocol for a reason the relay itself found, without
@@ -309,10 +339,12 @@ func (s *Service) adoptHoldsForPinnedRefold(ctx context.Context, startLedger int
 			continue
 		}
 		if frontier+1 < startLedger {
-			if s.Logger != nil {
-				s.Logger.Warn("pinned re-fold starts after a held protocol's frontier; its hold row is kept",
-					"adapter", reg.AdapterID, "frontier", frontier, "start_ledger", startLedger)
-			}
+			// The run does not cover (frontier, start): folding the protocol
+			// from start would leave that range unfolded, and a refusal at
+			// start would move the frontier over it. It stays held at its
+			// frontier for the whole run.
+			s.relayHold(ctx, reg, reasonPinnedAfterFrontier, frontier,
+				fmt.Errorf("pinned start %d is after the hold frontier %d + 1", startLedger, frontier))
 			continue
 		}
 		f := frontier

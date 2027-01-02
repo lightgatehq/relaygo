@@ -1,17 +1,16 @@
 package relay
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
 
-// The migration step's exit: a refused build stops the step (exit 1); an
-// unverified one does not. An unverified contract does not hold its protocol
-// at start: its next instance write establishes its build, and only a data
-// write that comes first refuses as a missing build. Saying "hold at start"
-// and exiting 1 for it sent operators after a problem the relay does not
-// have (the feeds CAFJ/CALI, last written after the cursor, are unverified
-// on every Blend seed and verify themselves on their next round).
+// The migration step's exit (RULE.md): refused 4, unverified 3, a failed
+// step 1, usage 2. A refused build exits 4. An
+// unverified contract has no trusted build (its stored one is removed), so
+// the step does not pass silently either: it names every unverified contract
+// and exits 3, distinct from a refusal. Only a fully verified report exits 0.
 func TestSeedStepOutcomeSeparatesRefusedFromUnverified(t *testing.T) {
 	unverified := []BuildReport{{Protocol: "blend", Ledger: 66140000, Entries: []BuildVerdict{
 		{Protocol: "blend", Contract: "CAFJ", Verdict: verdictUnverified},
@@ -19,27 +18,38 @@ func TestSeedStepOutcomeSeparatesRefusedFromUnverified(t *testing.T) {
 		{Protocol: "blend", Contract: "CAJJ", Verdict: verdictSeeded},
 	}}}
 	warning, err := SeedStepOutcome(unverified)
-	if err != nil {
-		t.Fatalf("unverified only: step failed (%v), want success with a warning", err)
+	var uv *SeedUnverifiedError
+	if !errors.As(err, &uv) || SeedExitCode(err) != SeedExitUnverified {
+		t.Fatalf("unverified only: (%v, exit %d), want a SeedUnverifiedError and exit %d", err, SeedExitCode(err), SeedExitUnverified)
 	}
-	for _, want := range []string{"2 contract(s) unverified", "instance write", "missing build"} {
-		if !strings.Contains(warning, want) {
-			t.Errorf("unverified warning %q lacks %q", warning, want)
+	for _, want := range []string{"blend/CAFJ", "blend/CALI", "no trusted build"} {
+		if !strings.Contains(err.Error(), want) || !strings.Contains(warning, want) {
+			t.Errorf("unverified outcome %q / warning %q lacks %q", err, warning, want)
 		}
 	}
-	if strings.Contains(warning, "hold at start") {
-		t.Errorf("unverified warning %q says the protocol holds at start; it does not", warning)
+	if strings.Contains(err.Error(), "CAJJ") {
+		t.Errorf("unverified outcome names the seeded CAJJ: %q", err)
 	}
 
 	refused := append(unverified, BuildReport{Protocol: "aquarius", Ledger: 66140000, Entries: []BuildVerdict{
 		{Protocol: "aquarius", Contract: "CROUTER", Verdict: verdictRefused},
 	}})
-	_, err = SeedStepOutcome(refused)
-	if err == nil || !strings.Contains(err.Error(), "1 contract(s) refused") {
-		t.Fatalf("refused: err = %v, want the step to fail naming 1 refused contract", err)
+	warning, err = SeedStepOutcome(refused)
+	var rf *SeedRefusedError
+	if !errors.As(err, &rf) || SeedExitCode(err) != SeedExitRefused || !strings.Contains(err.Error(), "aquarius/CROUTER") {
+		t.Fatalf("refused: (%v, exit %d), want a SeedRefusedError naming aquarius/CROUTER and exit %d", err, SeedExitCode(err), SeedExitRefused)
+	}
+	if !strings.Contains(warning, "blend/CAFJ") {
+		t.Errorf("refused report still lists its unverified contracts in the warning: %q", warning)
 	}
 
-	if w, err := SeedStepOutcome([]BuildReport{{Protocol: "blend", Entries: []BuildVerdict{{Contract: "CAJJ", Verdict: verdictStored}}}}); w != "" || err != nil {
-		t.Fatalf("all verified: (%q, %v), want silence", w, err)
+	if w, err := SeedStepOutcome([]BuildReport{{Protocol: "blend", Entries: []BuildVerdict{{Contract: "CAJJ", Verdict: verdictStored}}}}); w != "" || err != nil || SeedExitCode(err) != 0 {
+		t.Fatalf("all verified: (%q, %v), want silence and exit 0", w, err)
+	}
+	if SeedExitRefused != 4 || SeedExitUnverified != 3 || SeedExitFailed != 1 {
+		t.Fatalf("exit codes %d/%d/%d, want 4/3/1", SeedExitRefused, SeedExitUnverified, SeedExitFailed)
+	}
+	if SeedExitCode(errors.New("database down")) != SeedExitFailed {
+		t.Fatal("a failed step must exit 1")
 	}
 }

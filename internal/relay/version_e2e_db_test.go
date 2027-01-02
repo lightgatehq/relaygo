@@ -144,6 +144,7 @@ type e2eOpt struct {
 	seeder     BuildSeeder
 	repo       *fakeBronzeRepo
 	checkpoint int64
+	gap        GapVerifier
 }
 
 func (e *e2e) service(o e2eOpt) *Service {
@@ -193,6 +194,7 @@ func (e *e2e) service(o e2eOpt) *Service {
 		CoverageRefreshEvery: 1 << 40,
 		RegistryFactory:      factory,
 		BuildSeeder:          o.seeder,
+		GapVerifier:          o.gap,
 	}
 }
 
