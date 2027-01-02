@@ -25,13 +25,47 @@ type Repository struct {
 // own queries against bronze (the health server, the i4 harness).
 func (r *Repository) Pool() *pgxpool.Pool { return r.pool }
 
+// ApplicationName names every database session the relay opens, whatever
+// the DSN says. The role (lightgate) is shared with API reads; the name is
+// what tells the relay's sessions apart in pg_stat_activity, so a stopped
+// relay can be proven: no session of this name is left.
+const ApplicationName = "lightgate-relay"
+
+// The fixed application_name of each cmd/ tool that opens a database. Every
+// writer of gold (the relay and these tools) is named; an unnamed lightgate
+// session is an API read.
+const (
+	AppSeedGold          = "lightgate-seed-gold"
+	AppBackfillEntries   = "lightgate-backfill-entries"
+	AppRecoverActivities = "lightgate-recover-activities"
+	AppSchemaDrift       = "lightgate-schema-drift"
+)
+
+// OpenPool opens a pgx pool on dsn (default pool bounds) whose sessions
+// carry application_name app, whatever the DSN says.
+func OpenPool(ctx context.Context, dsn, app string) (*pgxpool.Pool, error) {
+	pcfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("parse postgres config: %w", err)
+	}
+	pcfg.ConnConfig.RuntimeParams["application_name"] = app
+	return pgxpool.NewWithConfig(ctx, pcfg)
+}
+
 // New connects to bronze with the configured pool bounds and verifies the
-// connection with a ping before returning.
+// connection with a ping before returning. Its sessions are the relay's
+// (ApplicationName).
 func New(ctx context.Context, cfg config.PostgresConfig) (*Repository, error) {
+	return NewNamed(ctx, cfg, ApplicationName)
+}
+
+// NewNamed is New with the sessions named app (a tool's own name).
+func NewNamed(ctx context.Context, cfg config.PostgresConfig, app string) (*Repository, error) {
 	pcfg, err := pgxpool.ParseConfig(cfg.ConnectionString)
 	if err != nil {
 		return nil, fmt.Errorf("parse postgres config: %w", err)
 	}
+	pcfg.ConnConfig.RuntimeParams["application_name"] = app
 	pcfg.MaxConns = cfg.MaxConns
 	pcfg.MinConns = cfg.MinConns
 	pool, err := pgxpool.NewWithConfig(ctx, pcfg)

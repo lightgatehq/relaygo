@@ -43,6 +43,98 @@ type Store struct {
 	// refuses unknown decimals rather than resolving them, which is the
 	// behaviour without a network client.
 	decimals TokenDecimalsResolver
+	// noTrust is set on a Store for a run that stores and binds no trust
+	// (RULE.md E6); trustGate reads it.
+	noTrust *TrustKinds
+}
+
+// TrustKinds names the config kinds that are trust records.
+type TrustKinds struct {
+	// Dropped are kinds a run that binds no trust does not write, and need
+	// not: verified builds and their tombstones. The next writing start
+	// checks the builds again (its marker is unbound).
+	Dropped []string
+	// Refused are kinds such a run may not drop: an exclusion record says
+	// the pool's gold stops at its ledger. A run that would write one stops
+	// with ErrBindsNoTrust, before it commits anything past it.
+	Refused []string
+}
+
+// ErrBindsNoTrust is the error of a trust write a run that binds no trust
+// may not drop: a version hold (its frontier, freshness and binding), an
+// exclusion record, a write under a hold cursor, or a seed step's verified
+// builds. The run stops; nothing past the refusal is committed.
+var ErrBindsNoTrust = errors.New("this run stores and binds no trust (RULE.md E6); start a run that writes gold, in one range, from the cursor")
+
+// BindingNothing returns a Store that writes gold as s does but stores and
+// binds no trust (RULE.md E6): a run that writes no gold, runs in chunks,
+// back-fills below the cursor or starts past it. Every trust write of the
+// relay goes through trustGate.
+func (s *Store) BindingNothing(kinds TrustKinds) *Store {
+	c := *s
+	c.noTrust = &kinds
+	return &c
+}
+
+// BindsTrust reports whether this Store stores and binds trust.
+func (s *Store) BindsTrust() bool { return s.noTrust == nil }
+
+// trustWrite is one kind of trust write.
+type trustWrite int
+
+const (
+	trustConfig     trustWrite = iota // a config record (kind given)
+	trustMarker                       // the builds marker with a cursor write
+	trustHold                         // a version hold's frontier, freshness and binding
+	trustHoldClear                    // deleting a resolved hold
+	trustHoldCursor                   // any write under a hold cursor (a catch-up)
+	trustSeedBuilds                   // the seed step's verified builds and marker
+)
+
+// trustGate is the one gate of every trust write (RULE.md E6). On a Store
+// that binds trust it allows everything. Otherwise it drops what the next
+// writing start verifies again (builds, tombstones, the marker) and keeps a
+// hold in place (a clear is skipped), and it refuses what may not be dropped:
+// the run stops before the cursor can pass a protocol or pool whose gold is
+// incomplete.
+func (s *Store) trustGate(w trustWrite, what string) (write bool, err error) {
+	if s.noTrust == nil {
+		return true, nil
+	}
+	switch w {
+	case trustConfig:
+		for _, k := range s.noTrust.Refused {
+			if k == what {
+				return false, fmt.Errorf("%s record: %w", what, ErrBindsNoTrust)
+			}
+		}
+		for _, k := range s.noTrust.Dropped {
+			if k == what {
+				return false, nil
+			}
+		}
+		return true, nil
+	case trustMarker, trustHoldClear:
+		return false, nil
+	default:
+		return false, fmt.Errorf("%s: %w", what, ErrBindsNoTrust)
+	}
+}
+
+// holdCursorInfix marks a version hold's cursor row: <cursor>:version_hold:<adapter>.
+const holdCursorInfix = ":version_hold:"
+
+// HoldCursorName is the cursor row of a protocol's version hold.
+func HoldCursorName(base, adapterID string) string { return base + holdCursorInfix + adapterID }
+
+// gateCursor refuses, on a Store that binds no trust, a write under a hold
+// cursor: a catch-up moves a hold's frontier.
+func (s *Store) gateCursor(cursorName string) error {
+	if !strings.Contains(cursorName, holdCursorInfix) {
+		return nil
+	}
+	_, err := s.trustGate(trustHoldCursor, "write under hold cursor "+cursorName)
+	return err
 }
 
 // WriterConfig is the composition-root input to NewWriter.
@@ -274,6 +366,9 @@ func (s *Store) persistLedgersBoundedFresh(
 	if len(batch) > 1000 {
 		return fmt.Errorf("gold transaction contains %d ledgers; maximum is 1000", len(batch))
 	}
+	if err := s.gateCursor(cursorName); err != nil {
+		return err
+	}
 	for i := range batch {
 		if batch[i].LedgerSeq <= 0 {
 			return fmt.Errorf("gold transaction ledger must be > 0")
@@ -344,8 +439,10 @@ func (s *Store) persistLedgersBoundedFresh(
 	if err := upsertCursor(ctx, tx, cursorName, cursorKind, cursorLedger); err != nil {
 		return err
 	}
-	if err := upsertCursor(ctx, tx, BuildsMarkerName(cursorName), cursorKind, cursorLedger); err != nil {
-		return err
+	if bind, _ := s.trustGate(trustMarker, "builds marker"); bind {
+		if err := upsertBuildsMarker(ctx, tx, cursorName, cursorKind, cursorLedger); err != nil {
+			return err
+		}
 	}
 	return tx.Commit(ctx)
 }
@@ -371,6 +468,9 @@ func (s *Store) AdvanceCursor(ctx context.Context, cursorName, cursorKind string
 	if closeTime.IsZero() {
 		return fmt.Errorf("gold cursor ledger %d requires its committed close time", ledgerSeq)
 	}
+	if err := s.gateCursor(cursorName); err != nil {
+		return err
+	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return err
@@ -380,9 +480,6 @@ func (s *Store) AdvanceCursor(ctx context.Context, cursorName, cursorKind string
 		return err
 	}
 	if err := upsertCursor(ctx, tx, cursorName, cursorKind, ledgerSeq); err != nil {
-		return err
-	}
-	if err := upsertCursor(ctx, tx, BuildsMarkerName(cursorName), cursorKind, ledgerSeq); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -395,23 +492,73 @@ func (s *Store) AdvanceCursor(ctx context.Context, cursorName, cursorKind string
 // the cursor and the stored builds are not trusted at the cursor.
 func BuildsMarkerName(cursorName string) string { return cursorName + ":contract_builds" }
 
-// BuildsVerifiedThrough reads the builds marker of a cursor.
+// IndexedCloseTime returns the close time a cursor's freshness row records
+// for ledger, when that row is at exactly that ledger.
+func (s *Store) IndexedCloseTime(ctx context.Context, cursorName string, ledger int64) (time.Time, bool, error) {
+	var at *time.Time
+	err := s.pool.QueryRow(ctx, `SELECT last_indexed_at FROM relay_fold_freshness WHERE cursor_name = $1 AND last_indexed_ledger = $2`,
+		cursorName, ledger).Scan(&at)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && at == nil) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	return *at, true, nil
+}
+
+// BuildsVerifiedThrough reads the builds marker of a cursor. It returns
+// the marker's ledger, and bound: whether the marker still covers the cursor,
+// that is, its ledger equals the cursor's and it was written with the
+// cursor's current write (the cursor row's xmin is the one the marker
+// recorded). Any cursor write since, by any image, or a logical restore,
+// leaves bound false: a gap.
 func (s *Store) BuildsVerifiedThrough(ctx context.Context, cursorName string) (int64, bool, error) {
 	var ledger int64
-	err := s.pool.QueryRow(ctx, `SELECT ledger FROM cursors WHERE name = $1`, BuildsMarkerName(cursorName)).Scan(&ledger)
+	var bound bool
+	err := s.pool.QueryRow(ctx, `SELECT m.ledger, coalesce(m.bound_generation = c.xmin::text AND m.ledger = c.ledger, false)
+		FROM cursors m LEFT JOIN cursors c ON c.name = $2 WHERE m.name = $1`, BuildsMarkerName(cursorName), cursorName).Scan(&ledger, &bound)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}
 	if err != nil {
 		return 0, false, err
 	}
-	return ledger, true, nil
+	return ledger, bound, nil
+}
+
+// upsertBuildsMarker writes a cursor's builds marker in the transaction that
+// wrote the cursor: at the ledger this write verified, bound to the cursor
+// row's current xmin (this transaction's) only when the cursor stands at that
+// ledger. A cursor already past it (the upsert keeps the greater ledger)
+// leaves the marker unbound: a gap, never a claim over ledgers this write
+// did not verify.
+func upsertBuildsMarker(ctx context.Context, tx pgx.Tx, cursorName, cursorKind string, ledger int64) error {
+	tag, err := tx.Exec(ctx, `
+		INSERT INTO cursors (name, kind, ledger, event_index, paging_token, polled_at, updated_at, bound_generation)
+		SELECT $1, $2::cursor_kind, $4::bigint, 0, NULL, NULL, now(),
+			CASE WHEN c.ledger = $4::bigint THEN c.xmin::text END FROM cursors c WHERE c.name = $3
+		ON CONFLICT (name) DO UPDATE SET
+			kind = EXCLUDED.kind,
+			ledger = EXCLUDED.ledger,
+			updated_at = EXCLUDED.updated_at,
+			bound_generation = EXCLUDED.bound_generation`, BuildsMarkerName(cursorName), cursorKind, cursorName, ledger)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("builds marker of %s: cursor row missing", cursorName)
+	}
+	return nil
 }
 
 // WriteVerifiedBuilds is the contract-build migration step's write: the
 // builds verified at ledger (records at that ledger) and the builds marker
 // at ledger, in one transaction. It does not move the cursor.
 func (s *Store) WriteVerifiedBuilds(ctx context.Context, cursorName, cursorKind string, ledger int64, records []bindings.ConfigRecord) error {
+	if _, err := s.trustGate(trustSeedBuilds, "seed step builds"); err != nil {
+		return err
+	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return err
@@ -420,7 +567,14 @@ func (s *Store) WriteVerifiedBuilds(ctx context.Context, cursorName, cursorKind 
 	if err := s.putConfig(ctx, tx, records); err != nil {
 		return err
 	}
-	if err := upsertCursor(ctx, tx, BuildsMarkerName(cursorName), cursorKind, ledger); err != nil {
+	var cursorLedger int64
+	if err := tx.QueryRow(ctx, `SELECT ledger FROM cursors WHERE name = $1`, cursorName).Scan(&cursorLedger); err != nil {
+		return fmt.Errorf("read cursor %s for the builds marker: %w", cursorName, err)
+	}
+	if cursorLedger != ledger {
+		return fmt.Errorf("builds verified at %d but cursor %s is at %d", ledger, cursorName, cursorLedger)
+	}
+	if err := upsertBuildsMarker(ctx, tx, cursorName, cursorKind, ledger); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -863,6 +1017,11 @@ type VersionHold struct {
 	CloseTime  time.Time
 	// Metadata is the binding row's metadata (JSON): the refusal.
 	Metadata []byte
+	// Records are config records that must be durable with the hold: the
+	// builds verified (or removed as unverified) at the resume point of a
+	// protocol held before it folded a ledger. Without them a later start or
+	// catch-up would restore the builds the hold refused.
+	Records []bindings.ConfigRecord
 }
 
 // HoldBindingPurpose is the protocol_cursor_bindings purpose a hold binds.
@@ -877,12 +1036,30 @@ func (s *Store) RecordVersionHold(ctx context.Context, hold VersionHold) error {
 	if hold.CloseTime.IsZero() {
 		return fmt.Errorf("version hold frontier %d requires its committed close time", hold.Frontier)
 	}
+	if _, err := s.trustGate(trustHold, "version hold "+hold.CursorName); err != nil {
+		return err
+	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := s.putConfig(ctx, tx, hold.Records); err != nil {
+		return err
+	}
+	// A hold's frontier is where the protocol stands, not a high-water mark:
+	// a pinned re-fold that holds again below an older hold moves it down, so
+	// the held protocol's age stays true (RULE.md A2).
+	if !hold.CloseTime.IsZero() {
+		if _, err := tx.Exec(ctx, `UPDATE relay_fold_freshness SET last_indexed_ledger = $2, last_indexed_at = $3, updated_at = now()
+			WHERE cursor_name = $1 AND last_indexed_ledger > $2`, hold.CursorName, hold.Frontier, hold.CloseTime.UTC()); err != nil {
+			return err
+		}
+	}
 	if err := upsertFoldFreshnessIndexedAt(ctx, tx, hold.CursorName, hold.Frontier, hold.CloseTime); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE cursors SET ledger = $2, updated_at = now() WHERE name = $1 AND ledger > $2`, hold.CursorName, hold.Frontier); err != nil {
 		return err
 	}
 	if err := upsertCursor(ctx, tx, hold.CursorName, hold.CursorKind, hold.Frontier); err != nil {
@@ -992,6 +1169,10 @@ func restoreHoldBinding(ctx context.Context, tx pgx.Tx, protocol, cursorName str
 // replaced, or is deleted when it replaced none; its freshness row and its
 // cursor row are deleted.
 func (s *Store) ClearVersionHold(ctx context.Context, protocol, cursorName string) error {
+	if clear, _ := s.trustGate(trustHoldClear, "clear version hold"); !clear {
+		// The hold stays; the next writing start resolves it.
+		return nil
+	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return err

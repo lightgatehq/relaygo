@@ -57,9 +57,10 @@ func TestAutoRatifiedOutsiderPoolStaysExcludable(t *testing.T) {
 		if got := exclusionFor(reg, state, own); got[poolID] == "" {
 			t.Errorf("%s: unknown build of the auto-ratified outsider pool holds Blend (exclusion %v), want the pool excluded", when, got)
 		}
-		asset := &versions.RefusedError{Protocol: "blend", Contract: assetID, Role: versions.RoleAsset, Reason: versions.ReasonMissing, Ledger: 600}
-		if got := exclusionFor(reg, state, asset); got[poolID] == "" || got[assetID] == "" {
-			t.Errorf("%s: missing build of an asset only the outsider pool lists holds Blend (exclusion %v), want pool and asset excluded", when, got)
+		// A reserve asset is WATCHED (RULE.md A1): the relay never binds it, so
+		// no refusal of it reaches here.
+		if _, bound := reg.Versions.RoleOf(assetID); bound {
+			t.Errorf("%s: reserve asset %s is bound to the gate", when, assetID)
 		}
 	}
 

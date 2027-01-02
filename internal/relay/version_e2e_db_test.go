@@ -144,6 +144,7 @@ type e2eOpt struct {
 	seeder     BuildSeeder
 	repo       *fakeBronzeRepo
 	checkpoint int64
+	gap        GapVerifier
 }
 
 func (e *e2e) service(o e2eOpt) *Service {
@@ -193,6 +194,7 @@ func (e *e2e) service(o e2eOpt) *Service {
 		CoverageRefreshEvery: 1 << 40,
 		RegistryFactory:      factory,
 		BuildSeeder:          o.seeder,
+		GapVerifier:          o.gap,
 	}
 }
 
@@ -331,11 +333,17 @@ func TestE2EChunkedReplayHeldChunkDoesNotReconcile(t *testing.T) {
 	// A serial fold writes the checkpoint lattice the chunk plan seeds from.
 	e.mustRun(e2eOpt{start: 10, end: 15, checkpoint: 5})
 	e.requireMain(15)
+	// A chunked run binds no trust: the chunk that meets the unknown build
+	// stops (RULE.md A7) without writing the hold, and the main cursor is
+	// not reconciled.
 	_, err := e.run(e2eOpt{start: 10, end: 20, chunks: 2, checkpoint: 5})
-	if err == nil || !strings.Contains(err.Error(), "main cursor not reconciled") {
-		t.Fatalf("chunked run = %v, want the held chunk to stop the reconciliation", err)
+	if !errors.As(err, new(*NoTrustStopError)) {
+		t.Fatalf("chunked run = %v, want the A7 stop of the chunk that meets the refusal", err)
 	}
 	e.requireMain(15)
+	e.requireNotHeld("blend")
+	// The serial resume holds it.
+	e.mustRun(e2eOpt{end: 20, checkpoint: 5})
 	e.requireHeldAt("blend", 17)
 }
 
@@ -353,9 +361,12 @@ func TestE2EFirstStartOnExistingGoldRunsTheSeedStep(t *testing.T) {
 	e.exec(`TRUNCATE relay_contract_builds`)
 	e.exec(`DELETE FROM cursors WHERE name = $1`, orion.BuildsMarkerName("main"))
 
-	if _, err := e.run(e2eOpt{end: 16}); err == nil || !strings.Contains(err.Error(), "-seed-contract-builds") {
-		t.Fatalf("start without builds = %v, want a refusal naming -seed-contract-builds", err)
+	// RULE.md A6: the start holds what it cannot verify (it does not stop
+	// the relay) and names the seed step at its end.
+	if s0, err := e.run(e2eOpt{end: 16}); err != nil || len(s0.needSeed) == 0 {
+		t.Fatalf("start without builds = %v, want a start that holds and names the seed step", err)
 	}
+
 	seeder := entriesSeeder{aquariusRouter: {Executable: aquariusRouterBuild, Ledger: 5}}
 	for _, c := range realCases {
 		seeder[c.contract] = bindings.ContractBuild{Executable: c.build, Ledger: 10}

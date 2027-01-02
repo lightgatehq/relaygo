@@ -174,6 +174,26 @@ func (s *Service) restoreFoldCheckpointNamed(ctx context.Context, cursorName str
 			state.Builds = builds
 			reg.startBuildRecords = recs
 			s.logBuildReport(report)
+			// A checkpoint behind the resume point is folded forward again
+			// over (ledger, atOrBefore]: the exclusions recorded there stay
+			// in force (a re-fold from an older checkpoint is not a pinned
+			// re-fold and readmits nothing).
+			if atOrBefore > ledger {
+				later, err := s.storedExclusionsAsOf(ctx, reg.Versions.Protocol(), nil, atOrBefore)
+				if err != nil {
+					return 0, false, fmt.Errorf("hydrate excluded contracts %s: %w", reg.AdapterID, err)
+				}
+				for id, r := range later {
+					if _, ok := state.Excluded[id]; ok {
+						continue
+					}
+					if state.Excluded == nil {
+						state.Excluded = map[string]string{}
+					}
+					state.Excluded[id] = r
+				}
+				s.announceExclusions(reg, later)
+			}
 			excludedState, exclRecs, err := s.excludeRefusedAtRestore(ctx, reg, state, ledger)
 			state = excludedState
 			reg.startBuildRecords = append(reg.startBuildRecords, exclRecs...)
@@ -182,9 +202,23 @@ func (s *Service) restoreFoldCheckpointNamed(ctx context.Context, cursorName str
 				if !ok {
 					return 0, false, fmt.Errorf("check checkpoint versions %s: %w", reg.AdapterID, err)
 				}
-				if err := s.holdRegistration(ctx, reg, refused, ledger+1, time.Time{}, time.Time{}); err != nil {
+				holdAt, err := s.restoreHoldLedger(ctx, reg, ledger)
+				if err != nil {
 					return 0, false, err
 				}
+				if err := s.holdRegistration(ctx, reg, refused, holdAt, time.Time{}, time.Time{}); err != nil {
+					return 0, false, err
+				}
+				continue
+			}
+			if held, err := s.holdConfiguredExcluded(ctx, reg, state.Excluded, ledger); err != nil {
+				return 0, false, err
+			} else if held {
+				continue
+			}
+			if held, err := s.holdRollbackRows(ctx, reg, ledger); err != nil {
+				return 0, false, err
+			} else if held {
 				continue
 			}
 		}

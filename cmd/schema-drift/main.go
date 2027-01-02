@@ -43,7 +43,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/orion/lightgate-relay/internal/db"
 	"github.com/orion/lightgate-relay/internal/schemadrift"
 )
 
@@ -80,7 +80,7 @@ func run(dsn, snapshotPath string, strict bool, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	pool, err := pgxpool.New(ctx, dsn)
+	pool, err := db.OpenPool(ctx, dsn, db.AppSchemaDrift)
 	if err != nil {
 		return fmt.Errorf("connect: %w", err)
 	}

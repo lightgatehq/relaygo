@@ -41,6 +41,11 @@ func (s *Store) putConfig(ctx context.Context, tx pgx.Tx, records []bindings.Con
 			// fail the ledger, so an adapter can emit richer kinds than a host stores.
 			continue
 		}
+		if write, err := s.trustGate(trustConfig, rec.Kind); err != nil {
+			return err
+		} else if !write {
+			continue
+		}
 		payload := rec.Payload
 		if len(payload) == 0 {
 			payload = []byte("{}")
