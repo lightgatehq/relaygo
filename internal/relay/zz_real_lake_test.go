@@ -1,3 +1,9 @@
+//go:build realrpc
+
+// Opt-in network test: go test -tags realrpc -run TestZZRealLakeSeedsFeeds ./internal/relay/
+// with RELAY_REAL_RPC set. Left out of the default build so the CI gate that
+// fails on a skipped test in this package stays strict.
+
 package relay
 
 import (
