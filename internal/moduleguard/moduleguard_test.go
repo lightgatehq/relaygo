@@ -10,10 +10,11 @@ import (
 	"testing"
 )
 
-// The adapter library moved from github.com/daccred/lidapters to
-// github.com/lightgatehq/lidapters. Both paths still resolve — the old one is
-// permanently cached by the module proxy — so a stale import would build green
-// and silently pull a different module. This test fails the build instead.
+// The adapter library moved twice: from github.com/daccred/lidapters to
+// github.com/lightgatehq/lidapters, then into this repository as
+// internal/lidapters. Both old module paths still resolve — the module proxy
+// caches them permanently — so a stale import would build green and silently
+// pull a different copy of the adapters. This test fails the build instead.
 //
 // Only files tracked by git are checked. Nested checkouts (scratch clones,
 // detached worktrees) live inside the repository directory but are not part of
@@ -21,8 +22,17 @@ import (
 func TestNoLegacyLidaptersImportPath(t *testing.T) {
 	self, root := selfAndRoot(t)
 
-	// Split so this file's own mention of the path doesn't trip the check.
-	legacy := "github.com/daccred" + "/lidapters"
+	// Split so this file's own mentions of the paths don't trip the check.
+	legacy := []string{
+		"github.com/daccred" + "/lidapters",
+		"github.com/lightgatehq" + "/lidapters",
+	}
+
+	// The docs that explain the move may name the old module.
+	explainsMove := map[string]bool{
+		"README.md":                    true,
+		"internal/lidapters/README.md": true,
+	}
 
 	for _, rel := range trackedFiles(t, root) {
 		switch filepath.Ext(rel) {
@@ -31,7 +41,7 @@ func TestNoLegacyLidaptersImportPath(t *testing.T) {
 			continue
 		}
 		path := filepath.Join(root, rel)
-		if path == self {
+		if path == self || explainsMove[rel] {
 			continue
 		}
 		b, err := os.ReadFile(path)
@@ -41,8 +51,10 @@ func TestNoLegacyLidaptersImportPath(t *testing.T) {
 			}
 			t.Fatalf("reading %s: %v", rel, err)
 		}
-		if strings.Contains(string(b), legacy) {
-			t.Errorf("%s references %s; rewrite it to github.com/lightgatehq/lidapters", rel, legacy)
+		for _, old := range legacy {
+			if strings.Contains(string(b), old) {
+				t.Errorf("%s references %s; rewrite it to github.com/orion/lightgate-relay/internal/lidapters", rel, old)
+			}
 		}
 	}
 }
