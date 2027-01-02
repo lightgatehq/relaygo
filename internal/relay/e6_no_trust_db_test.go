@@ -105,3 +105,29 @@ func TestE6WritingRunWritesTrust(t *testing.T) {
 		t.Fatalf("a writing run through a refusal left the trust rows as they were: %s", after)
 	}
 }
+
+// RULE.md E6: a run that binds no trust does not move a version hold's
+// cursor either. Blend is held at 16 (its refusal at 17) by a normal run;
+// a resume that writes no gold, under a list that now approves the build,
+// catches the held protocol up from its frontier. The catch-up writes under
+// the hold cursor, which is trust: it must leave every trust row, the hold
+// frontier included, where it was (the next writing start catches up).
+func TestE6NoTrustRunCatchUpWritesNoHoldCursor(t *testing.T) {
+	e := newE2E(t, 24, map[int64]string{17: buildUnknown})
+	e.mustRun(e2eOpt{start: 10, end: 14})
+	e.mustRun(e2eOpt{end: 20, seeder: e6GoodSeeder()})
+	e.requireHeldAt("blend", 16)
+	// The resume from the cursor (not from a fold checkpoint) is the path
+	// that catches a held protocol up.
+	e.exec(`TRUNCATE relay_fold_checkpoints`)
+	before := e.e6TrustState()
+	s := e.service(e2eOpt{end: 24, seeder: e6GoodSeeder(), allow: allowlistApprovingPool(t, buildUnknown)})
+	no := false
+	s.Config.Replay.GoldWrites = &no
+	err := s.Run(context.Background())
+	t.Logf("no-gold resume: %v", err)
+	if after := e.e6TrustState(); after != before {
+		t.Errorf("a no-trust run's catch-up wrote trust:\n before %s\n after  %s", before, after)
+	}
+	e.requireHeldAt("blend", 16)
+}
