@@ -17,7 +17,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/orion/lightgate-relay/internal/config"
 	"github.com/orion/lightgate-relay/internal/db"
 	"github.com/orion/lightgate-relay/internal/observability"
@@ -70,7 +69,7 @@ func run(args []string) error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	pool, err := pgxpool.New(ctx, dsn)
+	pool, err := db.OpenPool(ctx, dsn, db.AppRecoverActivities)
 	if err != nil {
 		return fmt.Errorf("open gold: %w", err)
 	}
@@ -143,13 +142,13 @@ func generateManifest(configPath, outputPath, runID, codeSHA, familyList string,
 	defer cancel()
 	var bronze *db.Repository
 	if cfg.Replay.Source != config.ReplaySourceCDP {
-		bronze, err = db.New(ctx, cfg.Storage.Postgres)
+		bronze, err = db.NewNamed(ctx, cfg.Storage.Postgres, db.AppRecoverActivities)
 		if err != nil {
 			return fmt.Errorf("open bronze source: %w", err)
 		}
 		defer bronze.Close()
 	}
-	gold, err := db.New(ctx, cfg.GoldPostgres())
+	gold, err := db.NewNamed(ctx, cfg.GoldPostgres(), db.AppRecoverActivities)
 	if err != nil {
 		return fmt.Errorf("open checkpoint gold: %w", err)
 	}

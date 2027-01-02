@@ -31,14 +31,41 @@ func (r *Repository) Pool() *pgxpool.Pool { return r.pool }
 // relay can be proven: no session of this name is left.
 const ApplicationName = "lightgate-relay"
 
+// The fixed application_name of each cmd/ tool that opens a database. Every
+// writer of gold (the relay and these tools) is named; an unnamed lightgate
+// session is an API read.
+const (
+	AppSeedGold          = "lightgate-seed-gold"
+	AppBackfillEntries   = "lightgate-backfill-entries"
+	AppRecoverActivities = "lightgate-recover-activities"
+	AppSchemaDrift       = "lightgate-schema-drift"
+)
+
+// OpenPool opens a pgx pool on dsn (default pool bounds) whose sessions
+// carry application_name app, whatever the DSN says.
+func OpenPool(ctx context.Context, dsn, app string) (*pgxpool.Pool, error) {
+	pcfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("parse postgres config: %w", err)
+	}
+	pcfg.ConnConfig.RuntimeParams["application_name"] = app
+	return pgxpool.NewWithConfig(ctx, pcfg)
+}
+
 // New connects to bronze with the configured pool bounds and verifies the
-// connection with a ping before returning.
+// connection with a ping before returning. Its sessions are the relay's
+// (ApplicationName).
 func New(ctx context.Context, cfg config.PostgresConfig) (*Repository, error) {
+	return NewNamed(ctx, cfg, ApplicationName)
+}
+
+// NewNamed is New with the sessions named app (a tool's own name).
+func NewNamed(ctx context.Context, cfg config.PostgresConfig, app string) (*Repository, error) {
 	pcfg, err := pgxpool.ParseConfig(cfg.ConnectionString)
 	if err != nil {
 		return nil, fmt.Errorf("parse postgres config: %w", err)
 	}
-	pcfg.ConnConfig.RuntimeParams["application_name"] = ApplicationName
+	pcfg.ConnConfig.RuntimeParams["application_name"] = app
 	pcfg.MaxConns = cfg.MaxConns
 	pcfg.MinConns = cfg.MinConns
 	pool, err := pgxpool.NewWithConfig(ctx, pcfg)
