@@ -25,6 +25,12 @@ type Repository struct {
 // own queries against bronze (the health server, the i4 harness).
 func (r *Repository) Pool() *pgxpool.Pool { return r.pool }
 
+// ApplicationName names every database session the relay opens, whatever
+// the DSN says. The role (lightgate) is shared with API reads; the name is
+// what tells the relay's sessions apart in pg_stat_activity, so a stopped
+// relay can be proven: no session of this name is left.
+const ApplicationName = "lightgate-relay"
+
 // New connects to bronze with the configured pool bounds and verifies the
 // connection with a ping before returning.
 func New(ctx context.Context, cfg config.PostgresConfig) (*Repository, error) {
@@ -32,6 +38,7 @@ func New(ctx context.Context, cfg config.PostgresConfig) (*Repository, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse postgres config: %w", err)
 	}
+	pcfg.ConnConfig.RuntimeParams["application_name"] = ApplicationName
 	pcfg.MaxConns = cfg.MaxConns
 	pcfg.MinConns = cfg.MinConns
 	pool, err := pgxpool.NewWithConfig(ctx, pcfg)
