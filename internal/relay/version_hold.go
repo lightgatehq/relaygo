@@ -171,6 +171,15 @@ func (s *Service) holdRegistration(ctx context.Context, reg *AdapterRegistration
 					"adapter", reg.AdapterID, "frontier", frontier)
 			}
 		}
+		if s.Store != nil {
+			// The same frontier recorded again (a hold restored at start, a
+			// re-fold refused at the same ledger) keeps the close time it was
+			// committed with: the freshness row of one ledger is one fact,
+			// and a second source for it must not read as a regression.
+			if at, ok, err := s.Store.IndexedCloseTime(ctx, holdCursorName(s.holdBaseName(), reg.AdapterID), frontier); err == nil && ok {
+				frontierClose = at
+			}
+		}
 		if err := s.recordHold(ctx, reg, refused, frontier, frontierClose); err != nil {
 			return fmt.Errorf("record version hold frontier %s at ledger %d: %w", reg.AdapterID, frontier, err)
 		}
