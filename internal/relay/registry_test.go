@@ -1,15 +1,15 @@
 package relay
 
 import (
-	"github.com/lightgatehq/lidapters/versions"
 	"github.com/orion/lightgate-relay/internal/contractversions"
 	"github.com/orion/lightgate-relay/internal/contractversions/cvtest"
+	"github.com/orion/lightgate-relay/internal/lidapters/versions"
 	"strings"
 	"testing"
 
-	"github.com/lightgatehq/lidapters/bindings"
-	"github.com/lightgatehq/lidapters/blend/contracts"
 	"github.com/orion/lightgate-relay/internal/config"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/blend/contracts"
 	"github.com/orion/lightgate-relay/internal/store/orion"
 )
 

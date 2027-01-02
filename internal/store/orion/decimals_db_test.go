@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/lightgatehq/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 )
 
 // reserveWithoutDecimals is the case the resolver exists for: an adapter that

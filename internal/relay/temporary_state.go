@@ -4,7 +4,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/lightgatehq/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 	"github.com/orion/lightgate-relay/internal/observability"
 )
 

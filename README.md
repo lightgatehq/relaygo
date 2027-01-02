@@ -3,10 +3,12 @@
 The Lightgate streaming engine for Stellar DeFi state. It reads Stellar ledgers,
 folds protocol state through in-memory adapters, and maintains a
 Postgres/TimescaleDB read-model ("gold") that the Orion API serves. Protocol
-decoding and state math come from the
-[lidapters](https://github.com/lightgatehq/lidapters) module, pinned as a
-semantic release; this repo owns the pipeline — sources, routing, the ordered
-fold, contract discovery, gold writes, cursors, and observability.
+decoding and state math live in the adapter packages under
+[`internal/lidapters`](internal/lidapters/README.md), which were the separate
+`github.com/lightgatehq/lidapters` module until they moved into this repository
+with their history (the copy here is the module at commit `9c994fa`); the
+rest of the repo owns the pipeline — sources, routing, the ordered fold,
+contract discovery, gold writes, cursors, and observability.
 
 ## Pipeline
 
@@ -133,9 +135,9 @@ discovery stays pending and is re-evaluated after every folded ledger.
   it up and ratify it. Remember the pinned-contract rule above for anything the
   pool depends on (its oracle, share token, …).
 - **A new protocol**: the decoder and state fold are implemented as an adapter
-  in [lidapters](https://github.com/lightgatehq/lidapters); this repo then adds
-  a registry config block, routing registration, and gold migrations for the
-  wing's tables. The four existing wings are the reference implementations.
+  package under `internal/lidapters`; the relay then adds a registry config
+  block, routing registration, and gold migrations for the wing's tables. The
+  four existing wings are the reference implementations.
 
 ## Configuration reference
 

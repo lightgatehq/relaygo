@@ -2,14 +2,14 @@ package i4
 
 import (
 	"errors"
-	"github.com/lightgatehq/lidapters/versions"
 	"github.com/orion/lightgate-relay/internal/contractversions/cvtest"
+	"github.com/orion/lightgate-relay/internal/lidapters/versions"
 	"math/big"
 	"strconv"
 	"testing"
 
-	"github.com/lightgatehq/lidapters/bindings"
-	"github.com/lightgatehq/lidapters/blend"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/blend"
 	"github.com/shopspring/decimal"
 	"github.com/stellar/go-stellar-sdk/xdr"
 )

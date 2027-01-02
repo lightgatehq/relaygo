@@ -7,10 +7,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/lightgatehq/lidapters/aquarius"
-	"github.com/lightgatehq/lidapters/bindings"
-	"github.com/lightgatehq/lidapters/blend"
-	"github.com/lightgatehq/lidapters/soroswap"
+	"github.com/orion/lightgate-relay/internal/lidapters/aquarius"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/blend"
+	"github.com/orion/lightgate-relay/internal/lidapters/soroswap"
 )
 
 // blendSchemas returns the blend adapter's declared config schema — the single

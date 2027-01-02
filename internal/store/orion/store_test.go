@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lightgatehq/lidapters/bindings"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 )
 
 // newTestPool opens a pool against RELAY_TEST_DATABASE_URL (a throwaway

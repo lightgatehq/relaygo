@@ -7,8 +7,8 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/lightgatehq/lidapters/aquarius"
-	"github.com/lightgatehq/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/aquarius"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
 

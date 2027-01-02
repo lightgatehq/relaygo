@@ -40,8 +40,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/lightgatehq/lidapters/bindings"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/orion/lightgate-relay/internal/db"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 
 	"github.com/orion/lightgate-relay/internal/relay"
 	relaystate "github.com/orion/lightgate-relay/internal/relay/state"
@@ -86,12 +87,12 @@ func main() {
 	}
 
 	ctx := context.Background()
-	bronze, err := pgxpool.New(ctx, *bronzeDSN)
+	bronze, err := db.OpenPool(ctx, *bronzeDSN, db.AppBackfillEntries)
 	if err != nil {
 		fatal("connect bronze: " + err.Error())
 	}
 	defer bronze.Close()
-	gold, err := pgxpool.New(ctx, *goldDSN)
+	gold, err := db.OpenPool(ctx, *goldDSN, db.AppBackfillEntries)
 	if err != nil {
 		fatal("connect gold: " + err.Error())
 	}

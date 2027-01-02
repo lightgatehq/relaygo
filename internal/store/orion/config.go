@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/lightgatehq/lidapters/bindings"
 	"github.com/jackc/pgx/v5"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 )
 
 // The relay's generic config-storage engine. It persists and reloads opaque
@@ -39,6 +39,11 @@ func (s *Store) putConfig(ctx context.Context, tx pgx.Tx, records []bindings.Con
 		if !ok {
 			// A kind with no declared table is not persistable here; skip rather than
 			// fail the ledger, so an adapter can emit richer kinds than a host stores.
+			continue
+		}
+		if write, err := s.trustGate(trustConfig, rec.Kind); err != nil {
+			return err
+		} else if !write {
 			continue
 		}
 		payload := rec.Payload

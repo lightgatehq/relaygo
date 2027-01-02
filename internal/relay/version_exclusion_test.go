@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lightgatehq/lidapters/bindings"
-	"github.com/lightgatehq/lidapters/blend/contracts"
-	"github.com/lightgatehq/lidapters/versions"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/blend/contracts"
+	"github.com/orion/lightgate-relay/internal/lidapters/versions"
 	"github.com/stellar/go-stellar-sdk/network"
 	"github.com/stellar/go-stellar-sdk/xdr"
 	"gopkg.in/yaml.v3"
@@ -168,12 +168,12 @@ func (e *exclusionRun) exclusionRows() map[int64][]string {
 	return out
 }
 
-// A discovered pool, never ratified, lists an unnamed SAC as its reserve.
-// The SAC's next transfer refuses (missing build without an endpoint,
-// unknown with one). The pool and the SAC are excluded; Blend is not held,
-// and the configured pools keep folding. The exclusion persists with the
-// ledger, and a restart hydrates it: the next transfer is not refused again.
-func TestRealBlendUnratifiedPoolWithUnnamedReserveIsExcluded(t *testing.T) {
+// RULE.md A1: a discovered pool, never ratified, lists an unnamed SAC as its
+// reserve. A reserve asset is WATCHED: the relay does not check it, so its
+// next transfer excludes nothing and holds nothing, with or without an
+// endpoint, and nothing is excluded after a restart either. (Before A1 the
+// pool and the SAC were excluded.)
+func TestRealBlendUnratifiedPoolWithUnnamedReserveFolds(t *testing.T) {
 	for _, withEndpoint := range []bool{false, true} {
 		withEndpoint := withEndpoint
 		t.Run(map[bool]string{false: "no_endpoint", true: "endpoint"}[withEndpoint], func(t *testing.T) {
@@ -194,15 +194,15 @@ func TestRealBlendUnratifiedPoolWithUnnamedReserveIsExcluded(t *testing.T) {
 			e.discover(t, 11, e.found)
 			e.fold(t, 11, 13)
 			requireFolding(t, e.enforcementRun, "blend")
-			e.requireExcluded(t, e.found, e.sac)
-			if got := e.exclusionRows()[12]; len(got) != 2 {
-				t.Fatalf("exclusion records at 12 = %v, want the pool and the SAC", e.exclusionRows())
+			e.requireExcluded(t)
+			if got := e.exclusionRows(); len(got) != 0 {
+				t.Fatalf("exclusion records = %v, want none", got)
 			}
-			if got := e.buildRows("blend"); len(got[12]) != 0 && !withEndpoint {
+			if got := e.buildRows("blend"); len(got[12]) != 0 {
 				t.Fatalf("builds recorded at 12: %v", got[12])
 			}
 
-			// Restart at 13: the exclusion comes back from gold.
+			// Restart at 13: still nothing excluded.
 			var records []bindings.ConfigRecord
 			for _, lp := range *e.persisted {
 				records = append(records, lp.ConfigRecords...)
@@ -219,7 +219,7 @@ func TestRealBlendUnratifiedPoolWithUnnamedReserveIsExcluded(t *testing.T) {
 			if reg, _ := r2.svc.Registry.Get("blend"); reg.hold != nil {
 				t.Fatalf("held after the restart: %v", reg.hold.Refusal)
 			}
-			r2.requireExcluded(t, r2.found, r2.sac)
+			r2.requireExcluded(t)
 			if got := r2.exclusionRows(); len(got) != 0 {
 				t.Fatalf("restart re-excluded: %v", got)
 			}
@@ -227,11 +227,11 @@ func TestRealBlendUnratifiedPoolWithUnnamedReserveIsExcluded(t *testing.T) {
 	}
 }
 
-// A ninth reserve on a live, configured pool: pool A's ResList gains an
-// unnamed SAC. Its next transfer refuses as unknown (the endpoint reads it as
-// a Stellar Asset Contract no allowance names). Pool A and the SAC are
-// excluded; pool B keeps folding and Blend is not held.
-func TestRealBlendNinthReserveOnALivePoolExcludesThatPool(t *testing.T) {
+// RULE.md A1: a ninth reserve on a live, configured pool: pool A's ResList
+// gains an unnamed SAC. The SAC is WATCHED, so its next transfer excludes
+// nothing; both pools keep folding and Blend is not held. (Before A1, pool
+// A and the SAC were excluded.)
+func TestRealBlendNinthReserveOnALivePoolIsWatched(t *testing.T) {
 	t.Parallel()
 	script := func(e *exclusionRun) map[int64][]ledgerChange {
 		s := map[int64][]ledgerChange{}
@@ -245,9 +245,9 @@ func TestRealBlendNinthReserveOnALivePoolExcludesThatPool(t *testing.T) {
 	e.svc.BuildSeeder = sacSeeder{e.sac}
 	e.fold(t, 10, 13)
 	requireFolding(t, e.enforcementRun, "blend")
-	e.requireExcluded(t, e.poolA, e.sac)
-	if got := e.exclusionRows()[12]; len(got) != 2 {
-		t.Fatalf("exclusion records at 12 = %v", e.exclusionRows())
+	e.requireExcluded(t)
+	if got := e.exclusionRows(); len(got) != 0 {
+		t.Fatalf("exclusion records = %v, want none", got)
 	}
 }
 
@@ -343,68 +343,6 @@ func resolveConfig(runs ...[]orion.LedgerPersist) []bindings.ConfigRecord {
 	return out
 }
 
-// Backfill after approval: the ninth reserve excluded pool A at 12. A
-// release approves the SAC; a pinned re-fold from 11 lifts the exclusion
-// (a tombstone at its own ledger), folds pool A's writes at 12 and 13 under
-// the new list, and a restart after it hydrates no exclusion. Without the
-// lift the stale record at 12 would exclude pool A again at the restart.
-func TestRealBlendExcludedPoolBackfilledByPinnedRefoldAfterApproval(t *testing.T) {
-	t.Parallel()
-	script := func(e *exclusionRun) map[int64][]ledgerChange {
-		s := map[int64][]ledgerChange{}
-		s[10] = append(e.pool(t, e.poolA, e.approvedSAC), e.pool(t, e.poolB, e.approvedSAC)...)
-		s[11] = []ledgerChange{e.relist(t, e.poolA, e.approvedSAC, e.sac), e.sacInstance(t, e.approvedSAC)}
-		s[12] = []ledgerChange{e.write(t, e.sac), e.write(t, e.poolA), e.write(t, e.poolB)}
-		s[13] = []ledgerChange{e.write(t, e.poolA)}
-		return s
-	}
-	first := newExclusionRun(t, script, 10, 13)
-	first.svc.BuildSeeder = sacSeeder{first.sac}
-	first.fold(t, 10, 13)
-	first.requireExcluded(t, first.poolA, first.sac)
-
-	gold := resolveConfig(*first.persisted)
-	refold := newExclusionRun(t, script, 10, 13)
-	approved, err := NewRegistryWithVersions(config.RelayRegistryConfig{Blend: config.RelayBlendConfig{Enabled: true, AdapterID: "blend", ProtocolID: "blend",
-		ContractIDs: config.ContractRefs(refold.poolA, refold.poolB)}}, nil, network.TestNetworkPassphrase, allowlistApproving(t, refold.sac))
-	if err != nil {
-		t.Fatal(err)
-	}
-	refold.svc.Registry, refold.svc.Router = approved, NewRouter(approved)
-	refold.svc.BuildSeeder = sacSeeder{refold.sac}
-	refold.svc.loadConfigFn = func(context.Context) ([]bindings.ConfigRecord, error) { return gold, nil }
-	if err := refold.svc.adoptHoldsForPinnedRefold(context.Background(), 11); err != nil {
-		t.Fatal(err)
-	}
-	if err := refold.svc.seedConfigState(context.Background(), 10); err != nil {
-		t.Fatal(err)
-	}
-	refold.fold(t, 11, 13)
-	requireFolding(t, refold.enforcementRun, "blend")
-	if got := refold.excluded(t); len(got) != 0 {
-		t.Fatalf("re-fold under the approving list excluded %v", got)
-	}
-	var tomb int
-	for _, lp := range *refold.persisted {
-		for _, c := range lp.ConfigRecords {
-			if c.Kind == state.ExclusionKind && c.Removed && c.Ledger == 12 {
-				tomb++
-			}
-		}
-	}
-	if tomb != 2 {
-		t.Fatalf("tombstones at 12 = %d, want the pool and the SAC", tomb)
-	}
-
-	after := resolveConfig(*first.persisted, *refold.persisted)
-	restart := newExclusionRun(t, script, 13, 13)
-	restart.svc.Registry, restart.svc.Router = approved, NewRouter(approved)
-	restart.svc.loadConfigFn = func(context.Context) ([]bindings.ConfigRecord, error) { return after, nil }
-	if ex, err := restart.svc.storedExclusionsAsOf(context.Background(), "blend", nil, 13); err != nil || len(ex) != 0 {
-		t.Fatalf("exclusions in force after the backfill = %v (%v), want none", ex, err)
-	}
-}
-
 // Shared contracts keep the protocol hold: a refusal in any role but a
 // pool's (unratified), its share token's, or a reserve asset's holds,
 // whatever the discovery state of the contract.
@@ -480,13 +418,11 @@ func TestRealAdaptersBoundUnownedContractsAreGated(t *testing.T) {
 	}
 }
 
-// A restored reserve build the list no longer approves: pool A folded with
-// a SAC reserve under a release that approved it; the next release revokes
-// the approval. At the restart the restored SAC build refuses (the restored
-// state's reserve assets are bound before the check), and pool A and the SAC
-// are excluded from the first ledger folded. Blend is not held and pool B
-// folds on.
-func TestRealBlendRevokedReserveAtRestartExcludesItsPool(t *testing.T) {
+// RULE.md A1: a restored reserve build the list no longer approves: pool A
+// folded with a SAC reserve under a release that approved it; the next
+// release revokes the approval. The SAC is WATCHED, so the restart excludes
+// nothing and holds nothing. (Before A1, pool A and the SAC were excluded.)
+func TestRealBlendRevokedReserveAtRestartIsWatched(t *testing.T) {
 	t.Parallel()
 	script := func(e *exclusionRun) map[int64][]ledgerChange {
 		s := map[int64][]ledgerChange{}
@@ -521,9 +457,9 @@ func TestRealBlendRevokedReserveAtRestartExcludesItsPool(t *testing.T) {
 	}
 	restart.fold(t, 13, 13)
 	requireFolding(t, restart.enforcementRun, "blend")
-	restart.requireExcluded(t, restart.poolA, restart.sac)
-	if got := restart.exclusionRows()[13]; len(got) != 2 {
-		t.Fatalf("exclusion records at 13 = %v, want the pool and the SAC", restart.exclusionRows())
+	restart.requireExcluded(t)
+	if got := restart.exclusionRows(); len(got) != 0 {
+		t.Fatalf("exclusion records = %v, want none", got)
 	}
 }
 

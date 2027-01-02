@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lightgatehq/lidapters/bindings"
-	"github.com/lightgatehq/lidapters/versions"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/versions"
 	"github.com/stellar/go-stellar-sdk/xdr"
 
 	"github.com/orion/lightgate-relay/internal/store/orion"

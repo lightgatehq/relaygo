@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lightgatehq/lidapters/bindings"
 	"github.com/orion/lightgate-relay/internal/config"
 	"github.com/orion/lightgate-relay/internal/db"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 

@@ -4,9 +4,9 @@ import (
 	"encoding/hex"
 	"testing"
 
-	"github.com/lightgatehq/lidapters/bindings"
-	"github.com/lightgatehq/lidapters/blend/contracts"
 	"github.com/orion/lightgate-relay/internal/contractversions/cvtest"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/blend/contracts"
 	state "github.com/orion/lightgate-relay/internal/relay/state"
 	"github.com/stellar/go-stellar-sdk/xdr"
 )

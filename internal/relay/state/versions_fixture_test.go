@@ -3,9 +3,9 @@ package state
 import (
 	"context"
 
-	"github.com/lightgatehq/lidapters/bindings"
-	"github.com/lightgatehq/lidapters/versions"
 	"github.com/orion/lightgate-relay/internal/contractversions/cvtest"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/versions"
 )
 
 // fixtureProjector folds fixtures under a cvtest gate. The fixtures start

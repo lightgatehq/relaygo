@@ -2,13 +2,12 @@ package relay
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"testing"
 	"time"
 
-	"github.com/lightgatehq/lidapters/bindings"
-	"github.com/lightgatehq/lidapters/versions"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/versions"
 	"github.com/stellar/go-stellar-sdk/network"
 	"gopkg.in/yaml.v3"
 
@@ -100,12 +99,11 @@ func blendReserveRegistration(t *testing.T, allow *contractversions.Allowlist) *
 	return reg
 }
 
-// Every one of the six ledgers refuses Blend under the old list (a reserve
-// token's instance write, asset role, built-in Stellar Asset Contract) and
-// folds under the checked-in list. The tokens' builds carried into each
-// ledger are the Stellar Asset Contract, as the relay verifies them on first
-// sight.
-func TestBlendReserveSACLedgersFoldWithPerTokenAllowances(t *testing.T) {
+// RULE.md A1: the six real ledgers carry a reserve token's instance write
+// (the built-in Stellar Asset Contract). A reserve asset is WATCHED, so each
+// folds under the checked-in list AND under a list that names no Blend asset
+// at all. (Before A1 every one refused Blend under the old list.)
+func TestBlendReserveSACLedgersFoldUnderAnyList(t *testing.T) {
 	t.Parallel()
 	ledgers := loadReserveLedgers(t)
 	carried := versions.Builds{}
@@ -128,40 +126,11 @@ func TestBlendReserveSACLedgersFoldWithPerTokenAllowances(t *testing.T) {
 			t.Fatalf("ledger %d: fixture has no reserve-token instance write", l.Ledger)
 		}
 
-		reg := blendReserveRegistration(t, old)
-		_, _, err := reg.Projector.ProjectExtractedWithConfig(&bindings.LedgerState{Builds: carried}, l.Changes, time.Unix(0, 0), l.Ledger)
-		var refused *versions.RefusedError
-		if !errors.As(err, &refused) || refused.Role != versions.RoleAsset || refused.Executable != versions.StellarAsset {
-			t.Fatalf("ledger %d under the old list: err = %v, want an asset-role refusal of the Stellar Asset Contract", l.Ledger, err)
-		}
-
-		reg = blendReserveRegistration(t, current)
-		next, _, err := reg.Projector.ProjectExtractedWithConfig(&bindings.LedgerState{Builds: carried}, l.Changes, time.Unix(0, 0), l.Ledger)
-		if err != nil {
-			t.Fatalf("ledger %d under the checked-in list: %v", l.Ledger, err)
-		}
-		for _, id := range blendReserveSACs {
-			if next.Builds[id].Executable != versions.StellarAsset {
-				t.Fatalf("ledger %d: %s build = %+v after the fold", l.Ledger, id, next.Builds[id])
+		for name, list := range map[string]*contractversions.Allowlist{"old": old, "checked-in": current} {
+			reg := blendReserveRegistration(t, list)
+			if _, _, err := reg.Projector.ProjectExtractedWithConfig(&bindings.LedgerState{Builds: carried}, l.Changes, time.Unix(0, 0), l.Ledger); err != nil {
+				t.Fatalf("ledger %d under the %s list: %v", l.Ledger, name, err)
 			}
 		}
-	}
-}
-
-// A Stellar Asset Contract that is not one of the eight named tokens is still
-// refused in the asset role: the approval is per token, not for the built-in
-// executable as such.
-func TestBlendUnnamedSACRefused(t *testing.T) {
-	t.Parallel()
-	current, err := contractversions.Embedded()
-	if err != nil {
-		t.Fatal(err)
-	}
-	reg := blendReserveRegistration(t, current)
-	other := seededContract(t, 0x5a)
-	reg.RegisterOwnedAssets(other)
-	var refused *versions.RefusedError
-	if err := reg.Versions.Check(other, versions.StellarAsset, 66_000_000); !errors.As(err, &refused) || refused.Reason != versions.ReasonUnknown {
-		t.Fatalf("unnamed SAC: err = %v, want unknown_version", err)
 	}
 }

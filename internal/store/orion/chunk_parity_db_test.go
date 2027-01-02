@@ -23,8 +23,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lightgatehq/lidapters/bindings"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 )
 
 func chunkCloseTime(l int64) time.Time { return time.Unix(1_700_000_000+l, 0).UTC() }

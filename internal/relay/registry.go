@@ -6,15 +6,15 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/lightgatehq/lidapters/aquarius"
-	"github.com/lightgatehq/lidapters/bindings"
-	"github.com/lightgatehq/lidapters/blend"
-	"github.com/lightgatehq/lidapters/blend/discovery"
-	"github.com/lightgatehq/lidapters/fxdao"
-	"github.com/lightgatehq/lidapters/soroswap"
-	"github.com/lightgatehq/lidapters/versions"
 	"github.com/orion/lightgate-relay/internal/config"
 	"github.com/orion/lightgate-relay/internal/contractversions"
+	"github.com/orion/lightgate-relay/internal/lidapters/aquarius"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/blend"
+	"github.com/orion/lightgate-relay/internal/lidapters/blend/discovery"
+	"github.com/orion/lightgate-relay/internal/lidapters/fxdao"
+	"github.com/orion/lightgate-relay/internal/lidapters/soroswap"
+	"github.com/orion/lightgate-relay/internal/lidapters/versions"
 	"github.com/orion/lightgate-relay/internal/relay/state"
 	"github.com/orion/lightgate-relay/internal/store/orion"
 	"github.com/stellar/go-stellar-sdk/xdr"
@@ -108,14 +108,15 @@ type AdapterRegistration struct {
 	// pending ones and those auto_ratify made live. Their refusals exclude
 	// them instead of holding the protocol.
 	unratified map[string]struct{}
+	// configured are the contracts the configuration names (ContractIDs as
+	// registered, before any discovery adds to it). A configured contract
+	// that ends up excluded is an incident: an exclusion from before it was
+	// configured holds the protocol (RULE.md E2; only a load ends the exclusion, E5).
+	configured map[string]struct{}
 	// startBuildRecords are the builds verified at the resume point (seeded
 	// before folding); they persist with the first ledger folded.
 	startBuildRecords []bindings.ConfigRecord
-	// liftedExclusions tombstone, with the first ledger a pinned re-fold
-	// folds, the exclusions recorded inside its range: the re-fold decides
-	// them again (see liftExclusionsForRefold).
-	liftedExclusions []bindings.ConfigRecord
-	Adapter          ProtocolAdapter
+	Adapter           ProtocolAdapter
 	// Projector is the relay-owned, protocol-agnostic state core that folds each
 	// ledger's bronze raw_meta into typed state via the injected adapter's
 	// DecodeState. It replaces the retired cross-process DB round-trip state reader.
@@ -406,7 +407,7 @@ func NewRegistryWithVersions(cfg config.RelayRegistryConfig, pool *pgxpool.Pool,
 			DiscoveryAutoRatify:     cfg.Blend.Discovery.AutoRatify,
 			PendingRatification:     map[string]struct{}{},
 			RegisterOwned:           adapter.RegisterContracts,
-			RegisterOwnedAssets:     bindingAssets(gate, adapter.RegisterAssetContracts),
+			RegisterOwnedAssets:     watchingAssets(projector, adapter.RegisterAssetContracts),
 		}
 		// The Blend admission floor, and the one floor that is also a genuine
 		// pricing precondition: the pool's folded config must name an oracle
@@ -527,11 +528,6 @@ func NewRegistryWithVersions(cfg config.RelayRegistryConfig, pool *pgxpool.Pool,
 				return nil, err
 			}
 		}
-		if asset := strings.TrimSpace(cfg.Aquarius.RewardAsset); asset != "" {
-			if err := bindRole(gate, versions.RoleAsset, asset); err != nil {
-				return nil, err
-			}
-		}
 		// The pool build -> pool type table is the allow-list's pool role
 		// (each approval's class), so classification and approval are one list.
 		poolWasmHashes := map[string]string{}
@@ -590,7 +586,7 @@ func NewRegistryWithVersions(cfg config.RelayRegistryConfig, pool *pgxpool.Pool,
 			DiscoveryAutoRatify: cfg.Aquarius.Discovery.AutoRatify,
 			PendingRatification: map[string]struct{}{},
 			RegisterOwned:       adapter.RegisterContracts,
-			RegisterOwnedAssets: bindingAssets(gate, adapter.RegisterAssetContracts),
+			RegisterOwnedAssets: watchingAssets(projector, adapter.RegisterAssetContracts),
 		}
 		// A share token the adapter learns from its pool's instance (mirrored
 		// into AMMShareTokens before the fold) plays the share-token role.
@@ -691,7 +687,6 @@ func NewRegistryWithVersions(cfg config.RelayRegistryConfig, pool *pgxpool.Pool,
 
 		for role, ids := range map[versions.Role][]string{
 			versions.RoleFactory: keys(factories),
-			versions.RoleRouter:  keys(routers),
 			versions.RolePool:    pairs,
 		} {
 			if err := bindRole(gate, role, ids...); err != nil {
@@ -719,11 +714,13 @@ func NewRegistryWithVersions(cfg config.RelayRegistryConfig, pool *pgxpool.Pool,
 		if err != nil {
 			return nil, err
 		}
+		// The soroswap router is WATCHED (RULE.md A1): not checked here.
+		projector.Watch(keys(routers)...)
 		// Pairs the adapter registers itself from the factory's pair registry
 		// are pairs: the only contracts it owns besides the bound factories
 		// and routers.
 		gate.SetResolver(func(id string) (versions.Role, bool) {
-			if adapter.OwnsContract(id) {
+			if adapter.OwnsContract(id) && !projector.Watched(id) {
 				return versions.RolePool, true
 			}
 			return "", false
@@ -761,7 +758,7 @@ func NewRegistryWithVersions(cfg config.RelayRegistryConfig, pool *pgxpool.Pool,
 			FactoryContract:     map[string]struct{}{},
 			DiscoveryAutoRatify: cfg.Soroswap.Discovery.AutoRatify,
 			PendingRatification: map[string]struct{}{},
-			RegisterOwnedAssets: bindingAssets(gate, adapter.RegisterAssetContracts),
+			RegisterOwnedAssets: watchingAssets(projector, adapter.RegisterAssetContracts),
 		}
 		// Ownership registration doubles as the share-token identity-map
 		// update: a discovered pair's Balance writes must attribute to the
@@ -885,21 +882,23 @@ func keys(set map[string]struct{}) []string {
 	return out
 }
 
-// bindingAssets wraps an adapter's asset registration so every registered
-// token contract is also bound to the asset role on the version gate.
-func bindingAssets(gate *versions.Gate, register func(ids ...string)) func(ids ...string) {
+// watchingAssets wraps an adapter's asset registration: a token contract is
+// WATCHED (RULE.md A1), so the relay does not check its build. An id bound
+// to a checked role keeps it. The fold's output is unchanged.
+func watchingAssets(p *state.Projector, register func(ids ...string)) func(ids ...string) {
 	return func(ids ...string) {
-		for _, id := range ids {
-			// An id already bound to another role keeps that role: its
-			// instance is checked against it. Registration with the adapter
-			// is unchanged either way, so the fold's output is too.
-			_ = gate.Bind(versions.RoleAsset, id)
-		}
+		p.Watch(ids...)
 		register(ids...)
 	}
 }
 
 func (r *Registry) add(reg *AdapterRegistration) {
+	if reg.configured == nil {
+		reg.configured = make(map[string]struct{}, len(reg.ContractIDs))
+		for id := range reg.ContractIDs {
+			reg.configured[id] = struct{}{}
+		}
+	}
 	r.byAdapterID[reg.AdapterID] = reg
 	r.all = append(r.all, reg)
 }

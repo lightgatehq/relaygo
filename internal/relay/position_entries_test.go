@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/lightgatehq/lidapters/bindings"
-	"github.com/lightgatehq/lidapters/blend"
-	"github.com/lightgatehq/lidapters/blend/contracts"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/blend"
+	"github.com/orion/lightgate-relay/internal/lidapters/blend/contracts"
 )
 
 func pendingEntry(address, pool string, archived bool, archivedAt int64) contracts.PendingUserPosition {

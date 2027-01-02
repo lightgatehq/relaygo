@@ -6,7 +6,7 @@ Primary references in this repo:
 
 - `lightgate-relay/cmd/lightgate-relay/main.go`
 - `lightgate-relay/internal/relay/*`
-- `github.com/lightgatehq/lidapters/*`
+- `internal/lidapters/*`
 
 ---
 
@@ -94,7 +94,7 @@ This gives you end-to-end coverage that the relay/router/adapter can consume the
 ### Blend-specific pieces
 
 - `lightgate-relay/internal/relay/state/*` — optional Blend state snapshot reader (`db|fixture_db|none`, default is `db`)
-- `github.com/lightgatehq/lidapters/*` — Blend adapter transform, decoding, V2 math, quarantines
+- `internal/lidapters/*` — Blend adapter transform, decoding, V2 math, quarantines
 
 ---
 
@@ -370,43 +370,43 @@ File: `lightgate-relay/internal/relay/state/noop.go`
 
 ---
 
-## 8) Blend adapter control flow: `github.com/lightgatehq/lidapters/*`
+## 8) Blend adapter control flow: `internal/lidapters/*`
 
-The Blend adapter is a standalone module (`github.com/lightgatehq/lidapters/go.mod`) and is imported by the relay registry.
+The Blend adapter lives in `internal/lidapters` and is imported by the relay registry.
 
 ### 8.1 Adapter entry points
 
-- Constructor: `github.com/lightgatehq/lidapters/adapter.go:New(cfg)`
-- Transform: `github.com/lightgatehq/lidapters/adapter.go:(*Adapter).Transform(input)`
+- Constructor: `internal/lidapters/adapter.go:New(cfg)`
+- Transform: `internal/lidapters/adapter.go:(*Adapter).Transform(input)`
 
 ### 8.2 Transform pipeline (high level)
 
-File: `github.com/lightgatehq/lidapters/adapter.go`
+File: `internal/lidapters/adapter.go`
 
 `Transform(input)`:
 
 1. Initializes an empty `TransformOutput` with pre-sized slices.
 2. For each `RawEventEnvelope` in `input.Events`:
-   - `decoded := decodeEvent(evt)` (`github.com/lightgatehq/lidapters/decode.go`)
+   - `decoded := decodeEvent(evt)` (`internal/lidapters/decode.go`)
    - If `decoded.isBlend` is false: skip
    - If it “looks like Blend” but cannot be classified:
      - Emit a `QuarantineEvent` (unknown shape) and continue
    - Else:
      - Emit an `Activity` with stable, deterministic ID
 3. If `input.State != nil`:
-   - Calls `a.computeState(input, out)` (`github.com/lightgatehq/lidapters/math.go`)
+   - Calls `a.computeState(input, out)` (`internal/lidapters/math.go`)
    - This enriches output with:
      - `Contracts`, `Reserves`, `Positions`, `Summaries`
    - If `input.State == nil`, this is a no-op.
 
 Note: the normalized output schema has evolved:
 
-- `Activity` now supports optional fields like `asset_symbol`, `share_type`, and `counterparty` (see `github.com/lightgatehq/lidapters/contracts/types.go`).
+- `Activity` now supports optional fields like `asset_symbol`, `share_type`, and `counterparty` (see `internal/lidapters/contracts/types.go`).
 - `Position` includes typed `Q4WEntries` for backstop queue entries (also in `types.go`).
 
 ### 8.3 Event decoding (`decodeEvent`)
 
-File: `github.com/lightgatehq/lidapters/decode.go`
+File: `internal/lidapters/decode.go`
 
 Decoding is layered, with progressive enrichment:
 
@@ -424,7 +424,7 @@ Decoding is layered, with progressive enrichment:
 
 ### 8.4 State math (`computeState`)
 
-File: `github.com/lightgatehq/lidapters/math.go`
+File: `internal/lidapters/math.go`
 
 `computeState` only runs when `input.State != nil`.
 
@@ -482,7 +482,7 @@ If an adapter fails before persistence (state read or transform), the relay call
 
 Positions and snapshots persist metadata as JSON. For backstop queue entries, the relay now prefers a **typed** representation:
 
-- Adapter emits typed `Position.Q4WEntries` (`github.com/lightgatehq/lidapters/contracts/types.go`)
+- Adapter emits typed `Position.Q4WEntries` (`internal/lidapters/contracts/types.go`)
 - Store writes a JSON array under metadata key `q4w_entries` (via `mapJSONAny`) in:
   - `positions.metadata`
   - `blend_position_snapshots.metadata`
@@ -640,44 +640,94 @@ only per named token (`stellar_asset: true` with `contract:`).
   Verified builds ride the fold state, fold checkpoints and chunk seeds, and
   are persisted per ledger in `relay_contract_builds`. A write to a contract
   with no verified build refuses as `missing_version`.
-- **Builds tied to the ledger.** Every advance of the main cursor also moves
-  the builds marker `<cursor>:contract_builds` to the same ledger, in the
-  same transaction. A restart (or a checkpoint restore) loads the builds in
-  force at its resume point (`relay_contract_builds` as of that ledger) and
-  trusts them only if the marker is at or past it: an enforcing relay folded
-  through it. Otherwise (gold advanced by a relay without enforcement, a
-  checkpoint from one, a pinned start past an upgrade) every watched
-  contract is read again as a ledger entry at the resume point; with no
-  endpoint the start fails and names the migration step below.
+- **Builds tied to the cursor write.** Every write of the main cursor also
+  writes the builds marker `<cursor>:contract_builds`, in the same
+  transaction: at the cursor's ledger, with `bound_generation` set to the
+  cursor row's `xmin` (migration 035). A restart (or a checkpoint restore)
+  loads the builds in force at its resume point (`relay_contract_builds` as
+  of that ledger) and trusts them only if the marker is bound to the cursor
+  as it stands: the same ledger and the same `xmin`. Any later write of the
+  cursor row by any image (one before enforcement included, even one that
+  folds forward to exactly the marker's ledger) gives the row a new `xmin`;
+  a pg_dump/pg_restore rewrites every row. Both read as a gap. `VACUUM
+  FULL`, `CLUSTER`, freezing, a physical replica and a CNPG failover keep
+  the `xmin`, so they do not. A marker written by an earlier enforcing image
+  has no `bound_generation` and reads as a gap once (the first start reads
+  the builds again). Otherwise (gold advanced by a relay without enforcement, a
+  checkpoint from one) the range is not trusted and never skipped:
+  - with the ledger lake configured (`replay.source: cdp`, the `replay.cdp` datastore) and a range of at
+    most 20,000 ledgers, every ledger of (marker, resume point] is read from
+    the lake: a contract with no instance change there keeps its stored
+    build, a changed one takes its last write (then checked against the
+    list), a removed one has none;
+  - otherwise every watched contract is read again as a ledger entry at the
+    resume point (see Seeding). A stored build that cannot be verified is
+    removed at the resume point (a tombstone in `relay_contract_builds`), so
+    the first write that depends on it refuses and holds its protocol. A
+    failed endpoint does not fail the start: the protocols that need a build
+    hold, the others fold on.
+  A pinned start (`replay.start_ledger`) folds from empty state and verifies
+  its own builds: the builds stored before it are removed at start-1, so a
+  later start or a hold's catch-up never restores a build from before the
+  skipped range, and a hold the pinned run records survives the next start.
+  A protocol held at a frontier F with a pinned start after F+1 is not
+  folded by that run: it stays held at F (`pinned_start_after_frontier`),
+  and its frontier never moves over (F, start), which nothing folded. A
+  refusal at a resume point holds from the ledger after the existing
+  frontier when that is behind the cursor, for the same reason.
 - **Contract-build migration step.** `lightgate-relay -seed-contract-builds`
   (relay stopped; `LIGHTGATE_RPC_URL` required) reads every watched
   contract's instance at the committed cursor, checks it against the list,
   writes the builds with the marker at the cursor in one transaction, and
   prints a JSON report (`stored`, `seeded`, `unverified` or `refused` per
-  contract). It exits non-zero if any contract is refused or unverified;
-  those protocols hold at start. It does not fold or move the cursor. Run it
-  once before the first enforcing start on existing gold.
+  contract). It does not fold or move the cursor. Run it once before the
+  first enforcing start on existing gold. Exit codes (RULE.md): 0 when every
+  contract is verified; 4 when a build is refused (those protocols hold at
+  start, or the pools exclude); 1 when the step itself failed (database,
+  config); 2 for a usage error; 3 when none is refused but some are
+  unverified, an endpoint that is down, partial or behind included (the
+  report names the cause per contract): it names them, they carry no trusted
+  build, and the first write that depends on one refuses and holds its
+  protocol. With the ledger lake configured a contract written after the
+  cursor (a price feed rewrites its instance every round) is read from the
+  lake at the cursor, so a healthy protocol is not left unverified.
 - **Seeding.** With `LIGHTGATE_RPC_URL` set, a contract seen without a
   verified build has its instance read as a ledger entry; the build is
   accepted only if the endpoint's latest ledger is at or past the ledger
   being folded, the entry was last modified at or before it, and it passes
-  the same gate. A failed read is retried (0.2 s, 1 s, 3 s); if it still
-  fails, nothing is seeded, the writes refuse as `missing_version` and only
-  the protocols that needed the read are held.
+  the same gate. An entry modified after the ledger says nothing about it:
+  with the ledger lake configured, the ledgers (ledger-1000, ledger] are read
+  and the contract's last instance write there is its build at the ledger
+  (older than the window: unverified). A failed read is retried (0.2 s, 1 s,
+  3 s); if it still fails, nothing is seeded, the writes refuse as
+  `missing_version` and only the protocols that needed the read are held.
 - **Pool exclusion.** A refusal that is one pool's alone excludes that pool
   instead of holding the protocol: a discovered pool not yet ratified
   (its own build, or any write of it), the share token of such an AMM pool,
   and a reserve asset refused as unknown or wrong role (every pool listing
   it is excluded, configured pools included, with the assets only excluded
   pools list). A missing asset build excludes only if every pool listing it
-  is unratified. Any other refusal holds the protocol: the shared contracts
+  is unratified. A discovered pool whose address the gate already binds to
+  another role (a pool listed it as a reserve before it was deployed)
+  excludes that pool and every pool listing it, instead of failing the fold.
+  A configured pool excluded over a reserve asset is recorded as
+  `configured pool <P> excluded over reserve asset <A> at ledger <L>`:
+  `/healthz` reads `status: unhealthy` with `configured_excluded` (still
+  200 unless `?configured=fail` or `?excluded=fail`, so a liveness probe
+  does not restart the relay), the relay logs an error, and the incident
+  job files it as urgent. A pool excluded while it was discovered that is
+  later configured (`contract_ids`) holds its own protocol from the next
+  start (`configured_contract_excluded`) until a pinned re-fold readmits it.
+  Any other refusal holds the protocol: the shared contracts
   (factory, router, manager, backstop, oracle and feeds, vault, stake,
   comet) and a configured or ratified pool's own build. The excluded
   contracts' changes are dropped before the gate and the adapter see them,
   and the ledger is folded again without them; the exclusion persists in
   `relay_contract_exclusions` at its ledger, rides the fold state and
   checkpoints, and is hydrated as of the resume point. Visible as
-  `excluded_contracts` in `/healthz`, `lightgate_relay_contract_excluded{adapter_id,contract}`
+  `excluded_contracts` and `excluded_count` in `/healthz` (status `degraded`;
+  `/healthz?excluded=fail` answers 503 while any contract is excluded), the
+  incident job's `contract-excluded` issue, `lightgate_relay_contract_excluded{adapter_id,contract}`
   and a warning. An excluded pool's gold stays as of the ledger before the
   exclusion: no row is written for it after that ledger, so nothing
   unverified reaches gold, and its earlier rows were folded under an
@@ -685,9 +735,16 @@ only per named token (`stellar_asset: true` with `contract:`).
   main cursor (later chunks started without it); fold that range serially.
 - **Backfill after approval.** Approve the build or asset in a reviewed
   release, then run a pinned re-fold of the protocol from at or before the
-  exclusion ledger. The re-fold tombstones the exclusions recorded inside
-  its range and folds the pool's writes under the new list; anything the new
-  list still refuses is excluded again at the same ledger.
+  exclusion ledger. The re-fold folds the pool's writes under the new list
+  (the exclusions recorded inside its range are not in its starting state);
+  anything the new list still refuses is excluded again. The exclusion
+  stays on record until the re-fold reaches both the cursor it started
+  below and the exclusion ledger; it is then lifted (tombstoned) only if the
+  pool has rows: a record of it written by the re-fold or already in gold
+  at or before that cursor, or the pool in the folded state. Otherwise it stays excluded and the relay logs an error:
+  approval alone never readmits. A run that stops earlier lifts nothing. A
+  chunked re-fold does not readmit (its children start without the
+  exclusions to decide); run the re-fold serially.
 - **Hold.** A refusal holds that protocol only. Before the hold takes
   effect, every folded ledger is committed and the frontier (the last ledger
   the protocol folded) is recorded in one transaction: cursor
@@ -719,6 +776,23 @@ only per named token (`stellar_asset: true` with `contract:`).
   holds the protocol as `hold_overrun`, and does
   not catch it up. Rebuild the range with a pinned re-fold from the
   frontier.
+- **Image and config change together.** An image before enforcement reads
+  an enforcing config without complaint, folds Blend with no v2 build list,
+  writes no Blend positions and still moves the cursor. So every config
+  carries `config_generation` (1 from enforcement on; absent = 0) and the
+  image runs only its own (`config.ImageConfigGeneration`, also the image
+  label `org.lightgate.relay.config-generation`): the enforcing image
+  refuses any other config at start. The other direction (an old image)
+  cannot check, so rollout and rollback go through
+  `scripts/relay-release.sh apply --image IMG --config FILE ...`: it reads
+  both generations, refuses a mismatch with exit 2 before touching the
+  cluster, then creates a ConfigMap named after the config's hash and
+  patches the Deployment once, image and config volume in the same pod
+  template. A rollback is the same command with the old image and the old
+  config.
+- **Building.** The adapters, including the `versions` package the enforcing
+  relay needs, live in this module under `internal/lidapters`: there is no
+  separate module to pin, no `replace` directive and no go.work.
 
 Defaults matter:
 
@@ -792,6 +866,6 @@ If you want to manually review the relay with maximum leverage, a good order is:
 4. `lightgate-relay/internal/relay/router.go` — routing logic + quarantine
 5. `lightgate-relay/internal/relay/registry.go` — adapter registration and state source selection
 6. `lightgate-relay/internal/relay/state/*` — state reader and its failure behavior
-7. `github.com/lightgatehq/lidapters/adapter.go` + `decode.go` — what becomes activity vs quarantine
-8. `github.com/lightgatehq/lidapters/math.go` + `decimal.go` — when state math can error
+7. `internal/lidapters/adapter.go` + `decode.go` — what becomes activity vs quarantine
+8. `internal/lidapters/math.go` + `decimal.go` — when state math can error
 9. `lightgate-relay/internal/store/orion/store.go` — transactionality, upserts, cursor writes

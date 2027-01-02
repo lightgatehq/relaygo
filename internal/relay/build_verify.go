@@ -2,11 +2,13 @@ package relay
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
+	"strings"
 
-	"github.com/lightgatehq/lidapters/bindings"
-	"github.com/lightgatehq/lidapters/versions"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/versions"
 
 	"github.com/orion/lightgate-relay/internal/relay/state"
 	"github.com/orion/lightgate-relay/internal/store/orion"
@@ -58,6 +60,53 @@ type BuildReport struct {
 	Trusted  bool           `json:"stored_builds_trusted"`
 	Marker   int64          `json:"builds_marker"`
 	Entries  []BuildVerdict `json:"contracts"`
+	// SeedError is the endpoint error when the contracts could not be read
+	// (their verdict is then unverified).
+	SeedError string `json:"seed_error,omitempty"`
+	// GapChecked says the unverified range (builds marker, ledger] was read
+	// from the ledger lake: GapChanged contracts changed their instance in it.
+	GapChecked bool     `json:"gap_checked_in_lake,omitempty"`
+	GapChanged []string `json:"gap_changed,omitempty"`
+}
+
+// verifyGapFromLake checks the range (marker, ledger] in the ledger lake for
+// the watched contracts. It returns the builds in force at ledger: the stored
+// ones, with each contract whose instance changed in the range at its last
+// write and each removed one dropped. It reports false when there is no lake,
+// no marker to start from, the range is too long, or the read failed.
+func (s *Service) verifyGapFromLake(ctx context.Context, reg *AdapterRegistration, watched []string, stored versions.Builds, marker, ledger int64, report *BuildReport) (versions.Builds, bool) {
+	if s.GapVerifier == nil || marker <= 0 || ledger <= marker || ledger-marker > s.GapVerifier.MaxGap() {
+		return nil, false
+	}
+	changed, removed, err := s.GapVerifier.VerifyGap(ctx, watched, marker, ledger)
+	if err != nil {
+		if s.Logger != nil {
+			s.Logger.Warn("ledger lake check of the unverified range failed; reading the builds again at the resume point",
+				"adapter", reg.AdapterID, "from", marker+1, "to", ledger, "error", err)
+		}
+		return nil, false
+	}
+	out := versions.Builds{}
+	for id, b := range stored {
+		out[id] = b
+	}
+	for id := range removed {
+		delete(out, id)
+	}
+	for id, b := range changed {
+		out[id] = b
+		report.GapChanged = append(report.GapChanged, id)
+	}
+	for id := range removed {
+		report.GapChanged = append(report.GapChanged, id)
+	}
+	sort.Strings(report.GapChanged)
+	report.GapChecked = true
+	if s.Logger != nil {
+		s.Logger.Info("unverified range checked in the ledger lake", "adapter", reg.AdapterID,
+			"from", marker+1, "to", ledger, "watched", len(watched), "changed", len(changed), "removed", len(removed))
+	}
+	return out, true
 }
 
 // buildsVerifiedThrough reads the builds marker of this service's main
@@ -97,25 +146,14 @@ func (s *Service) storedBuildsAsOf(ctx context.Context, protocol string, records
 	return state.HydrateBuilds(protocol, inForce)
 }
 
-// watchedContracts is every contract whose build a protocol needs before it
-// folds: the contracts bound to a role, the reserve assets and share tokens
-// its restored state names, and the contracts with a stored build.
-func watchedContracts(reg *AdapterRegistration, seed *bindings.LedgerState, stored versions.Builds) []string {
+// checkedContracts is every contract whose build a protocol needs before it
+// folds: the contracts bound to a role, its share tokens, and the contracts
+// with a stored build. A WATCHED contract (a reserve asset) is not checked
+// by the relay (RULE.md A1).
+func checkedContracts(reg *AdapterRegistration, seed *bindings.LedgerState, stored versions.Builds) []string {
 	set := map[string]struct{}{}
 	for _, id := range reg.Versions.Bound() {
 		set[id] = struct{}{}
-	}
-	if seed != nil {
-		for _, p := range seed.Pools {
-			if _, excluded := seed.Excluded[p.ContractID]; excluded {
-				continue
-			}
-			for _, r := range p.Reserves {
-				if r.AssetID != "" {
-					set[r.AssetID] = struct{}{}
-				}
-			}
-		}
 	}
 	for id := range reg.AMMShareTokens {
 		set[id] = struct{}{}
@@ -144,7 +182,26 @@ func watchedContracts(reg *AdapterRegistration, seed *bindings.LedgerState, stor
 // can read them again.
 func (s *Service) verifyBuildsAt(ctx context.Context, reg *AdapterRegistration, seed *bindings.LedgerState, stored versions.Builds, ledger int64, trusted bool, marker int64) (versions.Builds, []bindings.ConfigRecord, BuildReport, error) {
 	report := BuildReport{Protocol: reg.ProtocolID, Ledger: ledger, Trusted: trusted, Marker: marker}
-	watched := watchedContracts(reg, seed, stored)
+	watched := checkedContracts(reg, seed, stored)
+	storedAtStart := stored
+	// A held protocol's stored builds cover it only through its hold
+	// frontier, not through the marker: the range it held over is checked,
+	// never trusted (RULE.md E4).
+	if frontier, held, err := s.holdFrontier(ctx, reg); err != nil {
+		return nil, nil, report, err
+	} else if held && frontier < marker {
+		marker, trusted = frontier, false
+		report.Marker, report.Trusted = marker, false
+	}
+	if !trusted {
+		// The range (marker, ledger] was folded without enforcement (a
+		// rollback, a restore). When the ledger lake can read it, it is
+		// checked, not skipped: a contract with no instance change there ran
+		// its stored build at ledger; a changed one runs its last write.
+		if checked, ok := s.verifyGapFromLake(ctx, reg, watched, stored, marker, ledger, &report); ok {
+			stored, trusted = checked, true
+		}
+	}
 	var need []string
 	for _, id := range watched {
 		if _, ok := stored[id]; trusted && ok {
@@ -162,18 +219,32 @@ func (s *Service) verifyBuildsAt(ctx context.Context, reg *AdapterRegistration, 
 	if len(need) > 0 {
 		if s.BuildSeeder == nil {
 			if !trusted {
-				return nil, nil, report, fmt.Errorf("contract builds of %s are not verified at ledger %d (builds marker %d): "+
-					"run the contract-build migration step (lightgate-relay -seed-contract-builds) or configure LIGHTGATE_RPC_URL", reg.ProtocolID, ledger, marker)
+				// No endpoint: the same as one that is down (RULE.md A6).
+				// The protocol starts with these contracts unverified, so
+				// their first write holds it alone; the run ends saying the
+				// next start needs a seed.
+				report.SeedError = fmt.Sprintf("no endpoint (LIGHTGATE_RPC_URL) and builds marker %d does not cover ledger %d", marker, ledger)
+				s.needSeed = append(s.needSeed, reg.ProtocolID)
+				if s.Logger != nil {
+					s.Logger.Warn("contract builds are not verified at start and no endpoint can read them; unverified contracts refuse on their first write and hold this protocol",
+						"adapter", reg.AdapterID, "ledger", ledger, "builds_marker", marker, "contracts", len(need))
+				}
 			}
 		} else {
 			got, err := s.seedWithRetry(ctx, need, ledger)
 			if err != nil {
+				// The endpoint is down (or behind). This protocol starts with
+				// the contracts it could not read unverified, so their first
+				// write refuses and holds this protocol alone; the other
+				// protocols start. Untrusted stored builds are removed below,
+				// never carried.
+				report.SeedError = err.Error()
 				if !trusted {
-					return nil, nil, report, fmt.Errorf("verify contract builds of %s at ledger %d: %w", reg.ProtocolID, ledger, err)
+					s.needSeed = append(s.needSeed, reg.ProtocolID)
 				}
 				if s.Logger != nil {
-					s.Logger.Warn("contract build seeding at start failed; unverified contracts refuse on their first write",
-						"adapter", reg.AdapterID, "ledger", ledger, "contracts", len(need), "error", err)
+					s.Logger.Warn("contract build seeding at start failed; unverified contracts refuse on their first write and hold this protocol",
+						"adapter", reg.AdapterID, "ledger", ledger, "contracts", len(need), "stored_trusted", trusted, "error", err)
 				}
 			} else {
 				seeded = got
@@ -191,6 +262,9 @@ func (s *Service) verifyBuildsAt(ctx context.Context, reg *AdapterRegistration, 
 		case !ok:
 			v.Verdict = verdictUnverified
 			v.Detail = "no ledger entry at or before the ledger"
+			if report.SeedError != "" {
+				v.Detail = "not read: " + report.SeedError
+			}
 		case seeded != nil && seeded[id] == b:
 			v.Verdict, v.Executable, v.Ledger = verdictSeeded, b.Executable, b.Ledger
 		default:
@@ -209,7 +283,17 @@ func (s *Service) verifyBuildsAt(ctx context.Context, reg *AdapterRegistration, 
 	if trusted {
 		prior = stored
 	}
+	if report.GapChecked {
+		prior = storedAtStart
+	}
 	records := state.BuildRecords(reg.Versions.Protocol(), prior, out, ledger)
+	if !trusted || report.GapChecked {
+		// Unverified means no trusted build: a stored build that was not read
+		// again here is removed at the resume point. Left in place, it would be
+		// trusted by the next start (the marker moves with this one) and fold
+		// a build nobody verified.
+		records = append(records, state.BuildTombstones(reg.Versions.Protocol(), storedAtStart, out, ledger)...)
+	}
 	return out, records, report, nil
 }
 
@@ -262,8 +346,16 @@ func (s *Service) SeedContractBuilds(ctx context.Context) ([]BuildReport, error)
 	if !found || cursor <= 0 {
 		return nil, fmt.Errorf("seed contract builds: cursor %s does not exist; a first fold verifies builds as it goes", s.Config.Cursor.Name)
 	}
-	marker, _, err := s.buildsVerifiedThrough(ctx)
+	marker, markerFound, err := s.buildsVerifiedThrough(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if !markerFound {
+		marker = 0
+	}
+	// The discovered pools are bound first, as a start binds them: the step
+	// verifies or names every contract the next start will check.
+	if err := s.seedDiscoveredContracts(ctx); err != nil {
 		return nil, err
 	}
 	records, err := s.Store.LoadConfig(ctx)
@@ -277,12 +369,12 @@ func (s *Service) SeedContractBuilds(ctx context.Context) ([]BuildReport, error)
 			continue
 		}
 		var seed *bindings.LedgerState
+		var mine []bindings.ConfigRecord
 		if cs, ok := reg.Projector.ConfigStateful(); ok {
 			kinds := map[string]struct{}{}
 			for _, schema := range cs.ConfigSchema() {
 				kinds[schema.Kind] = struct{}{}
 			}
-			var mine []bindings.ConfigRecord
 			for _, rec := range records {
 				if _, ok := kinds[rec.Kind]; ok {
 					mine = append(mine, rec)
@@ -302,8 +394,22 @@ func (s *Service) SeedContractBuilds(ctx context.Context) ([]BuildReport, error)
 		if err != nil {
 			return nil, err
 		}
+		// A3: the seed binds the marker over rows written without
+		// enforcement; it names them first.
+		s.reportUnverifiedRows(reg, mine, marker, cursor, marker >= cursor)
+		// An endpoint that is down, partial or behind is not a step failure:
+		// the contracts it could not read are UNVERIFIED (exit 3), and the
+		// report names the cause.
 		reports = append(reports, report)
 		all = append(all, recs...)
+	}
+	if outcome := endpointUnverified(reports); outcome != nil {
+		// Nothing new was read: the step writes nothing (no builds, no
+		// marker), so the next start reads them again.
+		for _, r := range reports {
+			s.logBuildReport(r)
+		}
+		return reports, outcome
 	}
 	if err := s.Store.WriteVerifiedBuilds(ctx, s.Config.Cursor.Name, s.Config.Cursor.Kind, cursor, all); err != nil {
 		return nil, fmt.Errorf("write verified builds at %d: %w", cursor, err)
@@ -328,34 +434,85 @@ func BuildReportProblems(reports []BuildReport) int {
 	return n
 }
 
+// Exit codes of the contract-build migration step.
+// (RULE.md): 0 every watched contract is trusted or unborn; 1 the step
+// itself failed (database, config); 2 is left to usage errors (the flag
+// package exits 2 on a bad argument); 3 contracts are unverified and none is
+// refused (an endpoint down, partial or behind included); 4 a build is
+// refused.
+const (
+	SeedExitFailed     = 1
+	SeedExitUnverified = 3
+	SeedExitRefused    = 4
+)
+
+// SeedRefusedError is the migration step's verdict when a build is refused:
+// from the start each refused contract holds its protocol or excludes the
+// pools that list it.
+type SeedRefusedError struct{ Contracts []string }
+
+func (e *SeedRefusedError) Error() string {
+	return fmt.Sprintf("seed contract builds: %d contract(s) refused: %s; from the start each holds its protocol "+
+		"or excludes the pools that list it (see the report)", len(e.Contracts), strings.Join(e.Contracts, ", "))
+}
+
+// SeedUnverifiedError is the migration step's verdict when no build is
+// refused but some contracts have none: neither the endpoint nor the ledger
+// lake could read their instance at the cursor. They carry no trusted build
+// (a stored one is removed), so the first write that depends on one refuses
+// and holds its protocol. The step does not pass silently: it names them and
+// exits with SeedExitUnverified.
+type SeedUnverifiedError struct{ Contracts []string }
+
+func (e *SeedUnverifiedError) Error() string {
+	return fmt.Sprintf("seed contract builds: %d contract(s) unverified at the cursor: %s; they have no trusted build, "+
+		"and the first write that depends on one refuses and holds its protocol (configure the ledger lake to read "+
+		"an instance written after the cursor, see the report)", len(e.Contracts), strings.Join(e.Contracts, ", "))
+}
+
+// SeedExitCode maps the migration step's outcome to its exit code (see the
+// constants above).
+func SeedExitCode(err error) int {
+	var unverified *SeedUnverifiedError
+	var refused *SeedRefusedError
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &refused):
+		return SeedExitRefused
+	case errors.As(err, &unverified):
+		return SeedExitUnverified
+	default:
+		return SeedExitFailed
+	}
+}
+
 // SeedStepOutcome is the contract-build migration step's verdict on its
-// reports. A refused build fails the step: from the start it holds its
-// protocol, or excludes the pools that list it. An unverified contract (no
-// ledger entry at or before the cursor: it was last written after it) does
-// not: its next instance write establishes its build, and only a data write
-// that comes first refuses as a missing build. It is a warning, and the step
-// succeeds.
+// reports: a *SeedRefusedError when a build is refused, else a
+// *SeedUnverifiedError when contracts are unverified, else nil. The warning
+// names the unverified contracts whenever there are any, refusal or not.
 func SeedStepOutcome(reports []BuildReport) (warning string, err error) {
-	refused, unverified := 0, 0
+	var refused, unverified []string
 	for _, r := range reports {
 		for _, e := range r.Entries {
 			switch e.Verdict {
 			case verdictRefused:
-				refused++
+				refused = append(refused, e.Protocol+"/"+e.Contract)
 			case verdictUnverified:
-				unverified++
+				unverified = append(unverified, e.Protocol+"/"+e.Contract)
 			}
 		}
 	}
-	if unverified > 0 {
-		warning = fmt.Sprintf("seed contract builds: %d contract(s) unverified (last written after the cursor); "+
-			"each verifies on its next instance write, and a data write before that refuses as a missing build (see the report)", unverified)
+	if len(unverified) > 0 {
+		warning = (&SeedUnverifiedError{Contracts: unverified}).Error()
 	}
-	if refused > 0 {
-		err = fmt.Errorf("seed contract builds: %d contract(s) refused; from the start each holds its protocol "+
-			"or excludes the pools that list it (see the report)", refused)
+	switch {
+	case len(refused) > 0:
+		return warning, &SeedRefusedError{Contracts: refused}
+	case len(unverified) > 0:
+		return warning, &SeedUnverifiedError{Contracts: unverified}
 	}
-	return warning, err
+	return warning, nil
 }
 
 // storedExclusionsAsOf restores a protocol's excluded contracts as of
@@ -376,4 +533,59 @@ func (s *Service) hasStoredExclusions(reg *AdapterRegistration, records []bindin
 	}
 	ex, _ := state.HydrateExclusions(reg.Versions.Protocol(), records)
 	return len(ex) > 0
+}
+
+// dropStoredBuildsForPinnedStart runs before a pinned start (replay with an
+// explicit start ledger). Such a run folds from an empty state: every build
+// it uses is verified inside the run (an instance write, or a seeded entry no
+// newer than the ledger), none is restored. The builds stored before the
+// start are not what the run carries, and the ledgers it skips were never
+// checked, so the stored builds in force at start-1 are removed there. The
+// builds marker the run advances then describes exactly the builds stored:
+// nothing from before the skipped range is trusted by a later start or a
+// catch-up.
+func (s *Service) dropStoredBuildsForPinnedStart(ctx context.Context, startLedger int64) error {
+	if s.Registry == nil || s.catchUpFor != "" || s.holdBase != "" || startLedger <= 1 {
+		return nil
+	}
+	if s.Store == nil && s.loadConfigFn == nil {
+		return nil
+	}
+	for _, reg := range s.Registry.All() {
+		if reg.Versions == nil {
+			continue
+		}
+		stored, err := s.storedBuildsAsOf(ctx, reg.Versions.Protocol(), nil, startLedger-1)
+		if err != nil {
+			return fmt.Errorf("read stored builds %s before pinned start %d: %w", reg.AdapterID, startLedger, err)
+		}
+		if len(stored) == 0 {
+			continue
+		}
+		reg.startBuildRecords = append(reg.startBuildRecords, state.BuildTombstones(reg.Versions.Protocol(), stored, nil, startLedger-1)...)
+		if s.Logger != nil {
+			s.Logger.Info("pinned start: stored builds before the start are removed; the run verifies its own",
+				"adapter", reg.AdapterID, "start_ledger", startLedger, "removed", len(stored))
+		}
+	}
+	return nil
+}
+
+// endpointUnverified is the seed step's verdict when the endpoint failed for
+// some protocol: every contract it could not read is UNVERIFIED (exit 3,
+// unless another is refused: exit 4), with the endpoint's error as cause.
+func endpointUnverified(reports []BuildReport) error {
+	failed := false
+	for _, r := range reports {
+		if r.SeedError != "" {
+			failed = true
+		}
+	}
+	if !failed {
+		return nil
+	}
+	if _, err := SeedStepOutcome(reports); err != nil {
+		return err
+	}
+	return &SeedUnverifiedError{}
 }

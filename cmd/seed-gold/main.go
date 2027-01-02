@@ -28,10 +28,10 @@ import (
 	"os"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/lightgatehq/lidapters/bindings"
-	"github.com/lightgatehq/lidapters/blend"
-	"github.com/lightgatehq/lidapters/versions"
+	"github.com/orion/lightgate-relay/internal/db"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/blend"
+	"github.com/orion/lightgate-relay/internal/lidapters/versions"
 
 	"github.com/orion/lightgate-relay/internal/contractversions"
 	relaystate "github.com/orion/lightgate-relay/internal/relay/state"
@@ -164,7 +164,7 @@ func run(ctx context.Context, dsn, bronzePath, gtPath string) error {
 		return fmt.Errorf("transform: %w", err)
 	}
 
-	pool, err := pgxpool.New(ctx, dsn)
+	pool, err := db.OpenPool(ctx, dsn, db.AppSeedGold)
 	if err != nil {
 		return fmt.Errorf("connect target DSN: %w", err)
 	}

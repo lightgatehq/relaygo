@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,6 +67,8 @@ func (p *compositionProbe) composition() *relayComposition {
 func writeMainConfig(t *testing.T, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "relay.yaml")
+	// The config generation this image runs (relay-release.sh pairs them).
+	content = fmt.Sprintf("config_generation: %d\n", config.ImageConfigGeneration) + content
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatalf("write config: %v", err)
 	}

@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/lightgatehq/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 )
 
 // The relay is a generic config-storage host: it renders and writes config tables
