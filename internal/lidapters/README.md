@@ -1,6 +1,7 @@
-# lidapters
+# Adapters
 
-Protocol adapters for Stellar and Soroban DeFi protocols, as a Go module.
+Protocol adapters for Stellar and Soroban DeFi protocols, as packages of the
+relay module under `internal/lidapters`.
 
 Each adapter takes what a ledger close produces for a protocol's contracts
 (contract-data changes and contract events) and turns it into typed protocol
@@ -9,13 +10,10 @@ reserves, pools, vaults, and activity. It is written for indexers and services
 that need protocol-aware decoding but bring their own ledger source, storage and
 runtime. The adapters do no I/O: no database, network, clock or randomness.
 
-Requires Go 1.25 or later.
-
-## Install
-
-```sh
-go get github.com/lightgatehq/lidapters@v0.16.1
-```
+These packages were the separate `github.com/lightgatehq/lidapters` module
+(last release v0.16.5). They moved into this repository with their history so
+the relay and its adapters change together; import them as
+`github.com/orion/lightgate-relay/internal/lidapters/...`.
 
 ## Packages
 
@@ -65,7 +63,7 @@ not yet curated.
 The table is embedded in the root package at build time:
 
 ```go
-import "github.com/lightgatehq/lidapters"
+import "github.com/orion/lightgate-relay/internal/lidapters"
 
 pins := lidapters.DeployPins() // []lidapters.DeployPin, every row
 
@@ -75,37 +73,29 @@ ledger, ok := lidapters.DeployLedger("public", contractID)
 
 ## Development
 
+From the repository root:
+
 ```sh
-make test   # go test ./...
-make lint   # go vet ./..., plus golangci-lint when installed
-make run    # go build ./... (the module has no binary; this is a compile check)
-make tidy   # go mod tidy
+go test ./internal/lidapters/...
+go vet ./internal/lidapters/...
 ```
 
-CI runs the build, `go test -race ./...`, `go vet`, a `go mod tidy` diff check
-and `govulncheck` on every pull request.
+The adapters run under the relay's CI (build, `go test -race`, `go vet`, a
+`go mod tidy` diff check and `govulncheck`) on every pull request.
 
 ## Versioning
 
-The module follows semantic versioning and is pre-1.0:
-
-- A minor release (`v0.x.0`) may change exported types and signatures. Pin a
-  tag and read the release notes before moving to a new minor version.
-- A patch release (`v0.x.y`) does not change exported signatures or the meaning
-  of existing rows in `deployments.toml`.
-
-Releases are cut by pushing a `v*` tag; the release workflow builds the module,
-runs the tests and publishes a GitHub release with generated notes.
-
-v0.16.1 is the first tag that carries the LICENSE file; earlier tags fetch the
-same code without it.
+The adapters version with the relay; there are no separate tags or releases.
+The standalone module's tags (up to v0.16.5) stay on the old repository for
+anything that still pins them.
 
 ## Contributing
 
-- Run `make test` and `make lint` before opening a pull request.
+- Run `make test` and `make lint` from the repository root before opening a
+  pull request.
 - Run `make tidy` and commit any change to `go.mod` and `go.sum`; CI fails if
   they are out of date.
-- Keep adapters free of I/O. The module's only direct dependencies are the Stellar Go
+- Keep adapters free of I/O. The adapters' only direct dependencies are the Stellar Go
   SDK, `shopspring/decimal` and `BurntSushi/toml`; adapters do not import
   database, network, message-queue or service-runtime packages. This is a review
   rule, not an automated check.

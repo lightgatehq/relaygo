@@ -6,7 +6,7 @@ Primary references in this repo:
 
 - `lightgate-relay/cmd/lightgate-relay/main.go`
 - `lightgate-relay/internal/relay/*`
-- `github.com/lightgatehq/lidapters/*`
+- `internal/lidapters/*`
 
 ---
 
@@ -94,7 +94,7 @@ This gives you end-to-end coverage that the relay/router/adapter can consume the
 ### Blend-specific pieces
 
 - `lightgate-relay/internal/relay/state/*` — optional Blend state snapshot reader (`db|fixture_db|none`, default is `db`)
-- `github.com/lightgatehq/lidapters/*` — Blend adapter transform, decoding, V2 math, quarantines
+- `internal/lidapters/*` — Blend adapter transform, decoding, V2 math, quarantines
 
 ---
 
@@ -370,43 +370,43 @@ File: `lightgate-relay/internal/relay/state/noop.go`
 
 ---
 
-## 8) Blend adapter control flow: `github.com/lightgatehq/lidapters/*`
+## 8) Blend adapter control flow: `internal/lidapters/*`
 
-The Blend adapter is a standalone module (`github.com/lightgatehq/lidapters/go.mod`) and is imported by the relay registry.
+The Blend adapter lives in `internal/lidapters` and is imported by the relay registry.
 
 ### 8.1 Adapter entry points
 
-- Constructor: `github.com/lightgatehq/lidapters/adapter.go:New(cfg)`
-- Transform: `github.com/lightgatehq/lidapters/adapter.go:(*Adapter).Transform(input)`
+- Constructor: `internal/lidapters/adapter.go:New(cfg)`
+- Transform: `internal/lidapters/adapter.go:(*Adapter).Transform(input)`
 
 ### 8.2 Transform pipeline (high level)
 
-File: `github.com/lightgatehq/lidapters/adapter.go`
+File: `internal/lidapters/adapter.go`
 
 `Transform(input)`:
 
 1. Initializes an empty `TransformOutput` with pre-sized slices.
 2. For each `RawEventEnvelope` in `input.Events`:
-   - `decoded := decodeEvent(evt)` (`github.com/lightgatehq/lidapters/decode.go`)
+   - `decoded := decodeEvent(evt)` (`internal/lidapters/decode.go`)
    - If `decoded.isBlend` is false: skip
    - If it “looks like Blend” but cannot be classified:
      - Emit a `QuarantineEvent` (unknown shape) and continue
    - Else:
      - Emit an `Activity` with stable, deterministic ID
 3. If `input.State != nil`:
-   - Calls `a.computeState(input, out)` (`github.com/lightgatehq/lidapters/math.go`)
+   - Calls `a.computeState(input, out)` (`internal/lidapters/math.go`)
    - This enriches output with:
      - `Contracts`, `Reserves`, `Positions`, `Summaries`
    - If `input.State == nil`, this is a no-op.
 
 Note: the normalized output schema has evolved:
 
-- `Activity` now supports optional fields like `asset_symbol`, `share_type`, and `counterparty` (see `github.com/lightgatehq/lidapters/contracts/types.go`).
+- `Activity` now supports optional fields like `asset_symbol`, `share_type`, and `counterparty` (see `internal/lidapters/contracts/types.go`).
 - `Position` includes typed `Q4WEntries` for backstop queue entries (also in `types.go`).
 
 ### 8.3 Event decoding (`decodeEvent`)
 
-File: `github.com/lightgatehq/lidapters/decode.go`
+File: `internal/lidapters/decode.go`
 
 Decoding is layered, with progressive enrichment:
 
@@ -424,7 +424,7 @@ Decoding is layered, with progressive enrichment:
 
 ### 8.4 State math (`computeState`)
 
-File: `github.com/lightgatehq/lidapters/math.go`
+File: `internal/lidapters/math.go`
 
 `computeState` only runs when `input.State != nil`.
 
@@ -482,7 +482,7 @@ If an adapter fails before persistence (state read or transform), the relay call
 
 Positions and snapshots persist metadata as JSON. For backstop queue entries, the relay now prefers a **typed** representation:
 
-- Adapter emits typed `Position.Q4WEntries` (`github.com/lightgatehq/lidapters/contracts/types.go`)
+- Adapter emits typed `Position.Q4WEntries` (`internal/lidapters/contracts/types.go`)
 - Store writes a JSON array under metadata key `q4w_entries` (via `mapJSONAny`) in:
   - `positions.metadata`
   - `blend_position_snapshots.metadata`
@@ -792,6 +792,6 @@ If you want to manually review the relay with maximum leverage, a good order is:
 4. `lightgate-relay/internal/relay/router.go` — routing logic + quarantine
 5. `lightgate-relay/internal/relay/registry.go` — adapter registration and state source selection
 6. `lightgate-relay/internal/relay/state/*` — state reader and its failure behavior
-7. `github.com/lightgatehq/lidapters/adapter.go` + `decode.go` — what becomes activity vs quarantine
-8. `github.com/lightgatehq/lidapters/math.go` + `decimal.go` — when state math can error
+7. `internal/lidapters/adapter.go` + `decode.go` — what becomes activity vs quarantine
+8. `internal/lidapters/math.go` + `decimal.go` — when state math can error
 9. `lightgate-relay/internal/store/orion/store.go` — transactionality, upserts, cursor writes

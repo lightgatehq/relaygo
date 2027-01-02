@@ -23,8 +23,8 @@ Bug reports, fixes and improvements are welcome.
 Database migrations are append-only. Add a new file in `migrations/` numbered
 after the last one, and never edit, rename or renumber an existing file.
 
-Protocol decoding lives in
-[lidapters](https://github.com/lightgatehq/lidapters); propose decoder changes there.
+Protocol decoding lives in the adapter packages under `internal/lidapters`;
+decoder changes are pull requests against this repository like any other.
 
 ## What happens next
 
