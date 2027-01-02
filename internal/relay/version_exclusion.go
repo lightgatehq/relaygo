@@ -368,7 +368,7 @@ func (s *Service) excludeRefusedAtRestore(ctx context.Context, reg *AdapterRegis
 //
 // A run that binds no trust may not exclude (RULE.md A7): it stops at the
 // first such pool, before it records any exclusion.
-func (s *Service) excludeDiscoveryRoleConflicts(ctx context.Context, reg *AdapterRegistration, ids []string, ledger int64) ([]string, error) {
+func (s *Service) excludeDiscoveryRoleConflicts(ctx context.Context, reg *AdapterRegistration, found []DiscoveredContract, ids []string, ledger int64) ([]string, error) {
 	if reg.Versions == nil {
 		return ids, nil
 	}
@@ -388,10 +388,15 @@ func (s *Service) excludeDiscoveryRoleConflicts(ctx context.Context, reg *Adapte
 			continue
 		}
 		reason := fmt.Sprintf("discovered pool %s is already bound as %s: a pool listed it before it was deployed", id, role)
-		if err := s.noTrustStop(&versions.RefusedError{
-			Protocol: reg.Versions.Protocol(), Contract: id, Role: role, Ledger: ledger,
-			Reason: versions.Reason(fmt.Sprintf("already bound as %s, discovered as a pool: a pool listed it before it was deployed", role)),
-		}, "exclude"); err != nil {
+		d := DiscoveredContract{ContractID: id, Kind: string(versions.RolePool), LedgerSeq: ledger}
+		for _, f := range found {
+			if f.ContractID == id {
+				d = f
+				d.LedgerSeq = ledger
+				break
+			}
+		}
+		if err := s.noTrustRoleStop(reg, d, role); err != nil {
 			return nil, err
 		}
 		add[id] = reason
