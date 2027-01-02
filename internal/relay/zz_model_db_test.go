@@ -459,7 +459,13 @@ func (m *modelRun) checkExclusions(what string) {
 			if !had {
 				m.log("%s: observed exclusion of %s at %d", what, id[:8], excl)
 			}
-			m.excludedAt[id] = excl
+			// While a pool stays excluded, a re-fold that starts inside the
+			// exclusion records it again at its own start; the pool's rows
+			// still stop at the FIRST ledger, so that is the ledger a
+			// readmitting re-fold has to start from.
+			if !had || excl < seen {
+				m.excludedAt[id] = excl
+			}
 		case had && !m.readmitOK[id]:
 			m.fail("X3", "%s: exclusion of %s (ledger %d) lifted without an approval and a pinned re-fold from at or before it", what, id[:8], seen)
 			delete(m.excludedAt, id)
