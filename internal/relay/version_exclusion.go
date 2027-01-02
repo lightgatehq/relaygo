@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
@@ -456,6 +457,49 @@ func (s *Service) holdConfiguredExcluded(ctx context.Context, reg *AdapterRegist
 		return false, err
 	}
 	refused := &versions.RefusedError{Protocol: reg.ProtocolID, Contract: id, Ledger: holdAt, Reason: reasonConfiguredExcluded}
+	if err := s.holdRegistration(ctx, reg, refused, holdAt, time.Time{}, time.Time{}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// reasonRollbackRows: gold holds rows of an excluded contract at or past its
+// exclusion ledger, which only an image that ignores exclusions writes (a
+// rollback to generation 0).
+const reasonRollbackRows versions.Reason = "rollback_rows"
+
+// holdRollbackRows holds reg's protocol at start when gold holds rows of one
+// of its excluded contracts at or past the exclusion ledger (Rust item 5,
+// the same in Go). Only that protocol is held; the others fold on. The
+// refusal names every table, the contract, the ledger range and the count,
+// and the hold stays until the written repair procedure removes the rows.
+func (s *Service) holdRollbackRows(ctx context.Context, reg *AdapterRegistration, cursor int64) (bool, error) {
+	if s.Store == nil || reg.Versions == nil {
+		return false, nil
+	}
+	found, err := s.Store.RollbackRows(ctx, reg.Versions.Protocol())
+	if err != nil {
+		return false, fmt.Errorf("check rollback rows %s: %w", reg.AdapterID, err)
+	}
+	if len(found) == 0 {
+		return false, nil
+	}
+	names := make([]string, len(found))
+	for i, r := range found {
+		names[i] = r.String()
+	}
+	holdAt, err := s.restoreHoldLedger(ctx, reg, cursor)
+	if err != nil {
+		return false, err
+	}
+	refused := &versions.RefusedError{Protocol: reg.ProtocolID, Contract: found[0].Contract, Ledger: holdAt,
+		Reason: versions.Reason(fmt.Sprintf("%s: %d table(s) hold rows of excluded contracts past their exclusion ledger, "+
+			"written by an image that ignores exclusions (a rollback): %s; repair them with the written rollback-rows procedure",
+			reasonRollbackRows, len(found), strings.Join(names, "; ")))}
+	if s.Logger != nil {
+		s.Logger.Error("rollback rows of excluded contracts in gold: the protocol is held at start",
+			"adapter", reg.AdapterID, "rows", strings.Join(names, "; "))
+	}
 	if err := s.holdRegistration(ctx, reg, refused, holdAt, time.Time{}, time.Time{}); err != nil {
 		return false, err
 	}

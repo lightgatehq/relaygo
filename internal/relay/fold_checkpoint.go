@@ -216,6 +216,11 @@ func (s *Service) restoreFoldCheckpointNamed(ctx context.Context, cursorName str
 			} else if held {
 				continue
 			}
+			if held, err := s.holdRollbackRows(ctx, reg, ledger); err != nil {
+				return 0, false, err
+			} else if held {
+				continue
+			}
 		}
 		reg.priorState = state
 		// Seed the tombstone diff's prior-keys cache from the restored

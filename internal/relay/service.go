@@ -788,6 +788,11 @@ func (s *Service) seedConfigState(ctx context.Context, cursor int64) error {
 			} else if held {
 				continue
 			}
+			if held, err := s.holdRollbackRows(ctx, reg, cursor); err != nil {
+				return err
+			} else if held {
+				continue
+			}
 		}
 		// After a restart the builds come from gold, not from instance writes:
 		// they pass the same gate. A refusal holds the protocol at the ledger
@@ -1950,7 +1955,12 @@ func (s *Service) keepExclusionsForPinnedStart(ctx context.Context, startLedger 
 		}
 		reg.priorState.Excluded = ex
 		s.announceExclusions(reg, ex)
-		if _, err := s.holdConfiguredExcluded(ctx, reg, ex, startLedger-1); err != nil {
+		if held, err := s.holdConfiguredExcluded(ctx, reg, ex, startLedger-1); err != nil {
+			return err
+		} else if held {
+			continue
+		}
+		if _, err := s.holdRollbackRows(ctx, reg, startLedger-1); err != nil {
 			return err
 		}
 	}
