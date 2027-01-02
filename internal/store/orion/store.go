@@ -43,17 +43,98 @@ type Store struct {
 	// refuses unknown decimals rather than resolving them, which is the
 	// behaviour without a network client.
 	decimals TokenDecimalsResolver
-	// bindsNothing: this run writes no builds marker (RULE.md E6).
-	bindsNothing bool
+	// noTrust is set on a Store for a run that stores and binds no trust
+	// (RULE.md E6); trustGate reads it.
+	noTrust *TrustKinds
 }
 
-// BindingNothing returns a Store that writes gold as s does but never the
-// builds marker: a run that writes no gold, runs in chunks or skips ledgers
-// binds no trust (RULE.md E6). The marker it leaves is behind the cursor.
-func (s *Store) BindingNothing() *Store {
+// TrustKinds names the config kinds that are trust records.
+type TrustKinds struct {
+	// Dropped are kinds a run that binds no trust does not write, and need
+	// not: verified builds and their tombstones. The next writing start
+	// checks the builds again (its marker is unbound).
+	Dropped []string
+	// Refused are kinds such a run may not drop: an exclusion record says
+	// the pool's gold stops at its ledger. A run that would write one stops
+	// with ErrBindsNoTrust, before it commits anything past it.
+	Refused []string
+}
+
+// ErrBindsNoTrust is the error of a trust write a run that binds no trust
+// may not drop: a version hold (its frontier, freshness and binding), an
+// exclusion record, a write under a hold cursor, or a seed step's verified
+// builds. The run stops; nothing past the refusal is committed.
+var ErrBindsNoTrust = errors.New("this run stores and binds no trust (RULE.md E6); start a run that writes gold, in one range, from the cursor")
+
+// BindingNothing returns a Store that writes gold as s does but stores and
+// binds no trust (RULE.md E6): a run that writes no gold, runs in chunks,
+// back-fills below the cursor or starts past it. Every trust write of the
+// relay goes through trustGate.
+func (s *Store) BindingNothing(kinds TrustKinds) *Store {
 	c := *s
-	c.bindsNothing = true
+	c.noTrust = &kinds
 	return &c
+}
+
+// BindsTrust reports whether this Store stores and binds trust.
+func (s *Store) BindsTrust() bool { return s.noTrust == nil }
+
+// trustWrite is one kind of trust write.
+type trustWrite int
+
+const (
+	trustConfig     trustWrite = iota // a config record (kind given)
+	trustMarker                       // the builds marker with a cursor write
+	trustHold                         // a version hold's frontier, freshness and binding
+	trustHoldClear                    // deleting a resolved hold
+	trustHoldCursor                   // any write under a hold cursor (a catch-up)
+	trustSeedBuilds                   // the seed step's verified builds and marker
+)
+
+// trustGate is the one gate of every trust write (RULE.md E6). On a Store
+// that binds trust it allows everything. Otherwise it drops what the next
+// writing start verifies again (builds, tombstones, the marker) and keeps a
+// hold in place (a clear is skipped), and it refuses what may not be dropped:
+// the run stops before the cursor can pass a protocol or pool whose gold is
+// incomplete.
+func (s *Store) trustGate(w trustWrite, what string) (write bool, err error) {
+	if s.noTrust == nil {
+		return true, nil
+	}
+	switch w {
+	case trustConfig:
+		for _, k := range s.noTrust.Refused {
+			if k == what {
+				return false, fmt.Errorf("%s record: %w", what, ErrBindsNoTrust)
+			}
+		}
+		for _, k := range s.noTrust.Dropped {
+			if k == what {
+				return false, nil
+			}
+		}
+		return true, nil
+	case trustMarker, trustHoldClear:
+		return false, nil
+	default:
+		return false, fmt.Errorf("%s: %w", what, ErrBindsNoTrust)
+	}
+}
+
+// holdCursorInfix marks a version hold's cursor row: <cursor>:version_hold:<adapter>.
+const holdCursorInfix = ":version_hold:"
+
+// HoldCursorName is the cursor row of a protocol's version hold.
+func HoldCursorName(base, adapterID string) string { return base + holdCursorInfix + adapterID }
+
+// gateCursor refuses, on a Store that binds no trust, a write under a hold
+// cursor: a catch-up moves a hold's frontier.
+func (s *Store) gateCursor(cursorName string) error {
+	if !strings.Contains(cursorName, holdCursorInfix) {
+		return nil
+	}
+	_, err := s.trustGate(trustHoldCursor, "write under hold cursor "+cursorName)
+	return err
 }
 
 // WriterConfig is the composition-root input to NewWriter.
@@ -285,6 +366,9 @@ func (s *Store) persistLedgersBoundedFresh(
 	if len(batch) > 1000 {
 		return fmt.Errorf("gold transaction contains %d ledgers; maximum is 1000", len(batch))
 	}
+	if err := s.gateCursor(cursorName); err != nil {
+		return err
+	}
 	for i := range batch {
 		if batch[i].LedgerSeq <= 0 {
 			return fmt.Errorf("gold transaction ledger must be > 0")
@@ -355,7 +439,7 @@ func (s *Store) persistLedgersBoundedFresh(
 	if err := upsertCursor(ctx, tx, cursorName, cursorKind, cursorLedger); err != nil {
 		return err
 	}
-	if !s.bindsNothing {
+	if bind, _ := s.trustGate(trustMarker, "builds marker"); bind {
 		if err := upsertBuildsMarker(ctx, tx, cursorName, cursorKind, cursorLedger); err != nil {
 			return err
 		}
@@ -383,6 +467,9 @@ func (s *Store) AdvanceCursor(ctx context.Context, cursorName, cursorKind string
 	}
 	if closeTime.IsZero() {
 		return fmt.Errorf("gold cursor ledger %d requires its committed close time", ledgerSeq)
+	}
+	if err := s.gateCursor(cursorName); err != nil {
+		return err
 	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -469,6 +556,9 @@ func upsertBuildsMarker(ctx context.Context, tx pgx.Tx, cursorName, cursorKind s
 // builds verified at ledger (records at that ledger) and the builds marker
 // at ledger, in one transaction. It does not move the cursor.
 func (s *Store) WriteVerifiedBuilds(ctx context.Context, cursorName, cursorKind string, ledger int64, records []bindings.ConfigRecord) error {
+	if _, err := s.trustGate(trustSeedBuilds, "seed step builds"); err != nil {
+		return err
+	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return err
@@ -946,6 +1036,9 @@ func (s *Store) RecordVersionHold(ctx context.Context, hold VersionHold) error {
 	if hold.CloseTime.IsZero() {
 		return fmt.Errorf("version hold frontier %d requires its committed close time", hold.Frontier)
 	}
+	if _, err := s.trustGate(trustHold, "version hold "+hold.CursorName); err != nil {
+		return err
+	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return err
@@ -1076,6 +1169,10 @@ func restoreHoldBinding(ctx context.Context, tx pgx.Tx, protocol, cursorName str
 // replaced, or is deleted when it replaced none; its freshness row and its
 // cursor row are deleted.
 func (s *Store) ClearVersionHold(ctx context.Context, protocol, cursorName string) error {
+	if clear, _ := s.trustGate(trustHoldClear, "clear version hold"); !clear {
+		// The hold stays; the next writing start resolves it.
+		return nil
+	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return err

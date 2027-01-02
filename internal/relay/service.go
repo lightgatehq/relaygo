@@ -20,6 +20,7 @@ import (
 	"github.com/orion/lightgate-relay/internal/lidapters/versions"
 	"github.com/orion/lightgate-relay/internal/observability"
 	"github.com/orion/lightgate-relay/internal/outbox"
+	"github.com/orion/lightgate-relay/internal/relay/state"
 	"github.com/orion/lightgate-relay/internal/store/orion"
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
@@ -346,7 +347,7 @@ func (s *Service) runReplay(ctx context.Context) error {
 	if why, err := s.bindsNoTrust(ctx, startLedger); err != nil {
 		return err
 	} else if why != "" && s.Store != nil {
-		s.Store = s.Store.BindingNothing()
+		s.Store = s.Store.BindingNothing(trustKinds)
 		s.Logger.Warn("this run binds no contract-build trust (RULE.md E6): the next start checks the builds again", "why", why)
 	}
 	if startLedger > 0 {
@@ -1990,9 +1991,16 @@ func (s *Service) sayNextStartNeedsSeed() {
 		"protocols", s.needSeed)
 }
 
-// bindsNoTrust says why a run must not bind the builds marker (RULE.md E6),
-// or "" when it may: a run that writes no gold, runs in chunks, or starts
-// past the ledger after the cursor binds nothing.
+// trustKinds are the relay's trust records in the config engine
+// (Registry.ConfigSchemas): a run that binds no trust drops the builds and
+// refuses an exclusion (orion.TrustKinds).
+var trustKinds = orion.TrustKinds{Dropped: []string{state.BuildKind}, Refused: []string{state.ExclusionKind}}
+
+// bindsNoTrust says why a run must store and bind no trust (RULE.md E6), or
+// "" when it may: a run that writes no gold, runs in chunks, back-fills a
+// range that ends before the cursor, or starts past the ledger after the
+// cursor. Such a run gets a Store that binds nothing (orion.BindingNothing):
+// the one gate of its trust writes.
 func (s *Service) bindsNoTrust(ctx context.Context, startLedger int64) (string, error) {
 	switch {
 	case !s.Config.Replay.GoldWritesEnabled():
@@ -2006,8 +2014,11 @@ func (s *Service) bindsNoTrust(ctx context.Context, startLedger int64) (string, 
 	if err != nil {
 		return "", err
 	}
-	if found && startLedger > cursor+1 {
+	switch end := s.Config.Replay.EndLedger; {
+	case found && startLedger > cursor+1:
 		return fmt.Sprintf("starts at %d, past the ledger after the cursor %d", startLedger, cursor), nil
+	case found && end > 0 && end < cursor:
+		return fmt.Sprintf("back-fills [%d, %d], which ends before the cursor %d", startLedger, end, cursor), nil
 	}
 	return "", nil
 }

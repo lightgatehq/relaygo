@@ -58,7 +58,7 @@ type versionHold struct {
 var errCatchUpHeld = errors.New("catch-up protocol refused")
 
 func holdCursorName(base, adapterID string) string {
-	return base + ":version_hold:" + adapterID
+	return orion.HoldCursorName(base, adapterID)
 }
 
 // holdBaseName is the main cursor name hold frontiers are keyed by; catch-up
