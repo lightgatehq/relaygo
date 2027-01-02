@@ -355,9 +355,12 @@ func TestE2EFirstStartOnExistingGoldRunsTheSeedStep(t *testing.T) {
 	e.exec(`TRUNCATE relay_contract_builds`)
 	e.exec(`DELETE FROM cursors WHERE name = $1`, orion.BuildsMarkerName("main"))
 
-	if _, err := e.run(e2eOpt{end: 16}); err == nil || !strings.Contains(err.Error(), "-seed-contract-builds") {
-		t.Fatalf("start without builds = %v, want a refusal naming -seed-contract-builds", err)
+	// RULE.md A6: the start holds what it cannot verify (it does not stop
+	// the relay) and names the seed step at its end.
+	if s0, err := e.run(e2eOpt{end: 16}); err != nil || len(s0.needSeed) == 0 {
+		t.Fatalf("start without builds = %v, want a start that holds and names the seed step", err)
 	}
+
 	seeder := entriesSeeder{aquariusRouter: {Executable: aquariusRouterBuild, Ledger: 5}}
 	for _, c := range realCases {
 		seeder[c.contract] = bindings.ContractBuild{Executable: c.build, Ledger: 10}

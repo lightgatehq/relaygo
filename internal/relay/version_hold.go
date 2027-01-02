@@ -279,6 +279,10 @@ const (
 	// next normal start), or a pinned re-fold from at or before frontier+1,
 	// folds it.
 	reasonPinnedAfterFrontier versions.Reason = "pinned_start_after_frontier"
+	// reasonCheckpointAfterFrontier: a resume from a fold checkpoint past a
+	// held protocol's frontier. The checkpoint's state for the protocol
+	// covers (frontier, checkpoint] unverified; it stays held (RULE.md A2).
+	reasonCheckpointAfterFrontier versions.Reason = "checkpoint_after_frontier"
 )
 
 // relayHold holds a protocol for a reason the relay itself found, without
@@ -332,9 +336,6 @@ func (s *Service) clearHold(ctx context.Context, reg *AdapterRegistration) error
 func (s *Service) adoptHoldsForPinnedRefold(ctx context.Context, startLedger int64) error {
 	if s.Registry == nil || s.catchUpFor != "" || s.holdBase != "" || s.ActivityManifestMode {
 		return nil
-	}
-	if err := s.liftExclusionsForRefold(ctx, startLedger); err != nil {
-		return err
 	}
 	if s.holdFrontierReader == nil && s.Store == nil {
 		return nil
@@ -481,6 +482,36 @@ func (s *Service) resumeHeldProtocols(ctx context.Context, cursor int64) error {
 			return err
 		}
 		s.Logger.Info("protocol caught up; rejoining the shared fold", "adapter", reg.AdapterID, "ledger", cursor)
+	}
+	return nil
+}
+
+// clearHoldsCoveringNothing runs on a resume from the fold checkpoint at
+// ledger. It ends the holds whose frontier is at or past ledger (they hold no
+// ledger after it) and keeps every other hold in force at its frontier for
+// the run: the checkpoint's state past a frontier was never verified, so the
+// protocol does not fold on from it (RULE.md A2). A pinned re-fold from at or
+// before frontier+1 folds it.
+func (s *Service) clearHoldsCoveringNothing(ctx context.Context, ledger int64) error {
+	if s.Registry == nil || s.catchUpFor != "" || (s.holdFrontierReader == nil && s.Store == nil) {
+		return nil
+	}
+	for _, reg := range s.Registry.All() {
+		frontier, found, err := s.holdFrontier(ctx, reg)
+		if err != nil {
+			return fmt.Errorf("read version hold frontier %s: %w", reg.AdapterID, err)
+		}
+		if found && reg.hold == nil && frontier >= ledger {
+			if err := s.clearHold(ctx, reg); err != nil {
+				return err
+			}
+		} else if found && reg.hold == nil {
+			// The checkpoint is past the frontier: folding on from it would
+			// fold the protocol over a range it held over, and read healthy.
+			// It stays held at its frontier for the whole run.
+			s.relayHold(ctx, reg, reasonCheckpointAfterFrontier, frontier,
+				fmt.Errorf("fold checkpoint %d is after the hold frontier %d", ledger, frontier))
+		}
 	}
 	return nil
 }

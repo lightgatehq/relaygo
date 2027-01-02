@@ -35,10 +35,15 @@ func TestBuildsMarkerIsBoundToTheCursorWrite(t *testing.T) {
 			t.Fatalf("%s: marker bound = %v (ledger %d), want %v", step, ok, ledger, want)
 		}
 	}
+	// The chunked reconcile's advance binds nothing (RULE.md E6).
 	if err := store.AdvanceCursor(ctx, cursor, "event_backfill", 100, chunkCloseTime(100)); err != nil {
 		t.Fatal(err)
 	}
-	bound(true, "enforcing advance")
+	bound(false, "chunked reconcile advance")
+	if err := store.WriteVerifiedBuilds(ctx, cursor, "event_backfill", 100, nil); err != nil {
+		t.Fatal(err)
+	}
+	bound(true, "enforcing write at the cursor")
 
 	// An image before enforcement writes the cursor to the same ledger.
 	if _, err := pool.Exec(ctx, `UPDATE cursors SET ledger = 100, updated_at = now() WHERE name = $1`, cursor); err != nil {
@@ -79,7 +84,11 @@ func TestBuildsMarkerIsBoundToTheCursorWrite(t *testing.T) {
 	if err := store.AdvanceCursor(ctx, cursor, "event_backfill", 121, chunkCloseTime(121)); err != nil {
 		t.Fatal(err)
 	}
-	bound(true, "enforcing advance")
+	bound(false, "chunked reconcile advance")
+	if err := store.WriteVerifiedBuilds(ctx, cursor, "event_backfill", 121, nil); err != nil {
+		t.Fatal(err)
+	}
+	bound(true, "enforcing write")
 	if _, err := pool.Exec(ctx, `UPDATE cursors SET bound_generation = NULL WHERE name = $1`, BuildsMarkerName(cursor)); err != nil {
 		t.Fatal(err)
 	}

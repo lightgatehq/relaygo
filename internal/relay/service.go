@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -177,6 +178,9 @@ type Service struct {
 	// buildsMarkerReader overrides the gold read of the builds marker
 	// (tests): it gets the main cursor name.
 	buildsMarkerReader func(ctx context.Context, cursorName string) (int64, bool, error)
+	// needSeed are the protocols that started with builds no one could read
+	// (RULE.md A6); the run names them at its end.
+	needSeed []string
 	// adapterHealthReader overrides the gold read of an adapter's health row
 	// (tests).
 	adapterHealthReader func(ctx context.Context, adapterID string) (orion.AdapterHealthRow, bool, error)
@@ -223,6 +227,7 @@ func (s *Service) Run(ctx context.Context) error {
 		return err
 	}
 	s.warnIfFlooredAboveDeployPins()
+	defer s.sayNextStartNeedsSeed()
 	switch s.Config.Mode {
 	case "live":
 		return s.runLive(ctx)
@@ -338,6 +343,12 @@ func (s *Service) runReplay(ctx context.Context) error {
 		return s.runReplayCDP(ctx)
 	}
 	startLedger := s.Config.Replay.StartLedger
+	if why, err := s.bindsNoTrust(ctx, startLedger); err != nil {
+		return err
+	} else if why != "" && s.Store != nil {
+		s.Store = s.Store.BindingNothing()
+		s.Logger.Warn("this run binds no contract-build trust (RULE.md E6): the next start checks the builds again", "why", why)
+	}
 	if startLedger > 0 {
 		// A pinned re-fold rebuilds a held protocol's range from the start
 		// ledger; its hold row is deleted once the run commits past it.
@@ -345,6 +356,9 @@ func (s *Service) runReplay(ctx context.Context) error {
 			return err
 		}
 		if err := s.dropStoredBuildsForPinnedStart(ctx, startLedger); err != nil {
+			return err
+		}
+		if err := s.keepExclusionsForPinnedStart(ctx, startLedger); err != nil {
 			return err
 		}
 	}
@@ -359,6 +373,12 @@ func (s *Service) runReplay(ctx context.Context) error {
 			} else if ok {
 				startLedger = checkpointLedger + 1
 				s.Logger.Info("restored relay fold checkpoint", "checkpoint_ledger", checkpointLedger, "cursor_ledger", cursor)
+				// A hold whose frontier is at or past the checkpoint covers
+				// no ledger this run folds: it ends, as on a gold resume
+				// (an A6 hold after a seed step, for one).
+				if err := s.clearHoldsCoveringNothing(ctx, checkpointLedger); err != nil {
+					return err
+				}
 			} else {
 				startLedger = cursor + 1
 				// Resuming a prior pass mid-window: this fresh instance's in-memory fold
@@ -735,6 +755,13 @@ func (s *Service) seedConfigState(ctx context.Context, cursor int64) error {
 			builds = b
 			reg.startBuildRecords = recs
 			s.logBuildReport(report)
+			// A3: rows past the last verified ledger were written without
+			// enforcement, whatever this start then finds about the builds.
+			lastVerified := report.Marker
+			if !found || marker < lastVerified {
+				lastVerified = marker
+			}
+			s.reportUnverifiedRows(reg, mine, lastVerified, cursor, found && lastVerified >= cursor)
 		}
 		if seed == nil && len(builds) == 0 && !s.hasStoredExclusions(reg, records) {
 			continue
@@ -1031,13 +1058,10 @@ func (s *Service) applyDiscoveries(ctx context.Context, ledgerSeq int64, foundBy
 		// later ratification would need a replay from first_seen_ledger to
 		// recover the history. Owned is not served: routing still only sees
 		// ratified (live=true) contracts.
-		// Unratified until ratified: a refusal of its build, or of a reserve
-		// asset only it lists, excludes the pool, never the protocol. A
-		// discovered contract that config already names is not.
-		// A discovered pool address the gate already binds to another role
-		// (a pool listed it as a reserve before it was deployed) cannot be
-		// bound as a pool. That is the listing pools' doing, so it excludes
-		// them, and the new pool, instead of failing the fold.
+		// Unratified until ratified: a refusal of its build excludes the
+		// pool, never the protocol. A discovered contract config already
+		// names is not. A discovered pool address the gate already binds to
+		// another checked role is excluded instead of failing the fold.
 		ids = s.excludeDiscoveryRoleConflicts(ctx, reg, ids, ledgerSeq)
 		if len(ids) == 0 {
 			continue
@@ -1321,11 +1345,6 @@ func (s *Service) processBundlePre(ctx context.Context, bundle *db.RawLedgerBund
 				// ledger folded after it.
 				records = append(reg.startBuildRecords, records...)
 				reg.startBuildRecords = nil
-			}
-			if projErr == nil && len(reg.liftedExclusions) > 0 {
-				var tombstones []bindings.ConfigRecord
-				next, tombstones, projErr = s.decideReadmissions(reg, next, records, bundle.LedgerSeq)
-				records = append(records, tombstones...)
 			}
 		}
 		if projErr != nil {
@@ -1898,6 +1917,99 @@ func (s *Service) refreshCoverage(ctx context.Context, startLedger int64) {
 		}
 	}
 	s.Metrics.RawGapLedgers.Set(float64(coverage.RawGapLedgers))
+}
+
+// keepExclusionsForPinnedStart is RULE.md E5 at a pinned start: every
+// exclusion on record stays in force for the whole re-fold, wherever it
+// starts. Only a load ends one. A configured contract among them holds its
+// protocol (E2).
+func (s *Service) keepExclusionsForPinnedStart(ctx context.Context, startLedger int64) error {
+	if s.Registry == nil || s.catchUpFor != "" || (s.Store == nil && s.loadConfigFn == nil) {
+		return nil
+	}
+	for _, reg := range s.Registry.All() {
+		if reg.Versions == nil {
+			continue
+		}
+		ex, err := s.storedExclusionsAsOf(ctx, reg.Versions.Protocol(), nil, math.MaxInt64)
+		if err != nil {
+			return fmt.Errorf("exclusions on record %s: %w", reg.AdapterID, err)
+		}
+		if len(ex) == 0 {
+			continue
+		}
+		if reg.priorState == nil {
+			reg.priorState = &bindings.LedgerState{}
+		}
+		reg.priorState.Excluded = ex
+		s.announceExclusions(reg, ex)
+		if _, err := s.holdConfiguredExcluded(ctx, reg, ex, startLedger-1); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// reportUnverifiedRows is RULE.md A3: the gold rows of reg's protocol after
+// the last verified ledger (written by a run that bound no trust, or by a
+// non-enforcing image) are named, counted and reported unverified. They are
+// never deleted.
+func (s *Service) reportUnverifiedRows(reg *AdapterRegistration, records []bindings.ConfigRecord, marker, cursor int64, trusted bool) {
+	if trusted || s.Logger == nil {
+		return
+	}
+	n := 0
+	kinds := map[string]int{}
+	var entities []string
+	for _, r := range records {
+		if l := int64(r.Ledger); l > marker && l <= cursor {
+			n++
+			kinds[r.Kind]++
+			if len(entities) < 20 {
+				entities = append(entities, r.EntityKey)
+			}
+		}
+	}
+	if n == 0 {
+		return
+	}
+	// The entity keys (a pool contract, or a composite naming it) name the
+	// contracts; the first 20 are listed.
+	s.Logger.Warn(fmt.Sprintf("gold rows after the last verified ledger are unverified: protocol=%s rows=%d ledgers=%d..%d", reg.ProtocolID, n, marker+1, cursor),
+		"adapter", reg.AdapterID, "kinds", kinds, "entities", entities)
+}
+
+// sayNextStartNeedsSeed is RULE.md A6: a protocol that started on an
+// unbound builds marker with no endpoint to read its builds held, and the
+// run says at its end that the next start needs a seed.
+func (s *Service) sayNextStartNeedsSeed() {
+	if len(s.needSeed) == 0 || s.Logger == nil {
+		return
+	}
+	s.Logger.Error("the next start needs a seed: run the contract-build migration step (lightgate-relay -seed-contract-builds) or configure a working LIGHTGATE_RPC_URL",
+		"protocols", s.needSeed)
+}
+
+// bindsNoTrust says why a run must not bind the builds marker (RULE.md E6),
+// or "" when it may: a run that writes no gold, runs in chunks, or starts
+// past the ledger after the cursor binds nothing.
+func (s *Service) bindsNoTrust(ctx context.Context, startLedger int64) (string, error) {
+	switch {
+	case !s.Config.Replay.GoldWritesEnabled():
+		return "no gold writes", nil
+	case s.Config.Replay.ParallelChunks > 1:
+		return "chunked", nil
+	case startLedger <= 0 || s.Store == nil || s.catchUpFor != "":
+		return "", nil
+	}
+	cursor, found, err := s.cursorStart(ctx)
+	if err != nil {
+		return "", err
+	}
+	if found && startLedger > cursor+1 {
+		return fmt.Sprintf("starts at %d, past the ledger after the cursor %d", startLedger, cursor), nil
+	}
+	return "", nil
 }
 
 func (s *Service) cursorStart(ctx context.Context) (int64, bool, error) {

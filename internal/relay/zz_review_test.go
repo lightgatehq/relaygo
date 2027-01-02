@@ -119,10 +119,10 @@ func TestZZFirstStartUnverified(t *testing.T) {
 	if _, err := e.service(e2eOpt{end: 18, seeder: downSeeder{}}).SeedContractBuilds(context.Background()); err == nil {
 		t.Error("seed step passed with rpc down")
 	}
-	if _, err := e.run(e2eOpt{end: 18}); err == nil {
-		t.Error("start without rpc passed")
-	} else {
-		t.Logf("no rpc start: %v", err)
+	// RULE.md A6 (v3): no rpc holds the protocol and names the seed step;
+	// it no longer refuses the whole start.
+	if s0, err := e.run(e2eOpt{end: 18}); err != nil || len(s0.needSeed) == 0 {
+		t.Errorf("start without rpc: err=%v, want a start that holds and names the seed step", err)
 	}
 	if _, err := e.service(e2eOpt{end: 18, seeder: tipSeeder(40)}).SeedContractBuilds(context.Background()); err != nil {
 		t.Fatal(err)

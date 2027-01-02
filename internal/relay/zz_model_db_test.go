@@ -49,6 +49,7 @@ package relay
 // MODEL_SEED (default 1).
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -97,6 +98,9 @@ type modelChain struct {
 	tip    int64
 	writes map[string][]bindings.ContractBuild // contract -> instance writes, by ledger
 	pools  []*modelPool
+	// quiet: ledgers at which a configured contract has no storage write (an
+	// instance write, an upgrade, can still land there)
+	quiet map[string]map[int64]bool
 }
 
 func (c *modelChain) at(contract string, l int64) (bindings.ContractBuild, bool) {
@@ -165,16 +169,45 @@ type modelRun struct {
 	trace    []string
 	fails    []modelFailure
 	started  bool
+	// logs: the relay log of the last run (A3, A6)
+	logs *bytes.Buffer
+	// gapRows: rows the last non-enforcing image wrote past the last verified ledger (A3)
+	gapRows int
+	// gapNamed: a seed step since the gap named those rows (A3)
+	gapNamed bool
 
 	// what the model knows the relay read (RULE: verified since the last gap)
 	verified map[string]bool
 	// exclusions the model has seen active, and the readmissions allowed
 	excludedAt map[string]int64
 	readmitOK  map[string]bool
+
+	// qrng draws the v3 extensions (quiet spans, replay modes, starts inside
+	// an exclusion) so the v2 op and endpoint streams stay as they were
+	qrng *rand.Rand
+	// srng draws the share token's upgrades (nil: none)
+	srng *rand.Rand
+	// runMode of the next enforcing run: "" (serial), "chunked", "nowrite"
+	runMode string
+	// ahead: the next pinned start skips ledgers past the cursor
+	ahead bool
 }
 
+// modelShare: the configured aquarius pool's LP share token (cfg
+// share_tokens), on an approved share_token build. It is "reads from" (A1:
+// its Balance feeds LP positions), so a refusal holds aquarius alone (E2, A2).
+var modelShare = func() realCase {
+	var h xdr.Hash
+	h[0], h[1] = 0xB5, 0x01
+	id, err := strkey.Encode(strkey.VersionByteContract, h[:])
+	if err != nil {
+		panic(err)
+	}
+	return realCase{protocol: "aquarius", contract: id, build: "07bab30eb93f9d194b079a3f02ba86821ae82b9d4770a38c6b7b8524df9e284f"}
+}()
+
 func (m *modelRun) contracts() []realCase {
-	out := append([]realCase{}, realCases...)
+	out := append(append([]realCase{}, realCases...), modelShare)
 	for _, p := range m.chain.pools {
 		if p.deployed <= m.chain.tip {
 			out = append(out, p.c)
@@ -214,6 +247,7 @@ func (m *modelRun) allow() *contractversions.Allowlist {
 	for _, b := range extra {
 		add("blend", b)
 		add("aquarius", b)
+		protocols["aquarius"] = append(protocols["aquarius"].([]any), map[string]any{"role": "share_token", "hash": b, "evidence": "model approval"})
 	}
 	out, _ := yaml.Marshal(doc)
 	allow, err := contractversions.Parse(out)
@@ -253,6 +287,7 @@ func (m *modelRun) registryConfig() config.RelayRegistryConfig {
 		}
 	}
 	cfg.Aquarius.ContractIDs = config.ContractRefs(ids...)
+	cfg.Aquarius.ShareTokens = map[string]string{modelShare.contract: realCases[1].contract}
 	return cfg
 }
 
@@ -317,13 +352,20 @@ func (m *modelRun) service(start, end int64, seeder BuildSeeder) *Service {
 		Store:                store,
 		Metrics:              observability.NewRelayMetrics(prometheus.NewRegistry()),
 		Health:               &observability.HealthState{},
-		Logger:               modelLogger(),
+		Logger:               m.logger(),
 		CoverageRefreshEvery: 1 << 40,
 		RegistryFactory:      factory,
 		BuildSeeder:          seeder,
 	}
 	if m.prod {
 		svc.Repo = prodRepo{&fakeBronzeRepo{bundles: m.e.bundles}}
+	}
+	switch m.runMode {
+	case "chunked":
+		svc.Config.Replay.ParallelChunks = 2
+	case "nowrite":
+		no := false
+		svc.Config.Replay.GoldWrites = &no
 	}
 	return svc
 }
@@ -393,20 +435,52 @@ func (m *modelRun) checkFolded(before map[string]int64, from int64, pinned bool,
 		if lo == 0 || (pinned && from-1 < lo) {
 			lo = from - 1
 		}
-		if pinned && from-1 > lo && after > lo {
+		if pinned && from-1 > lo && after > lo && m.ahead {
+			// v3: the operator chose to skip (lo, from-1]; E6 judges the
+			// trust such a run may bind (checkNoTrust)
+			lo = from - 1
+		} else if pinned && from-1 > lo && after > lo {
 			top := min(from-1, after)
 			m.fail("R1s", "%s: %s progress moved from %d to %d, over (%d, %d] that no enforcing run folded", what, c.protocol, lo, after, lo, top)
 			lo = from - 1
 		}
 		for l := lo + 1; l <= after; l++ {
+			// A4: with two instance writes in one ledger, every one must be
+			// approved (not only the last)
+			for _, w := range m.chain.writes[c.contract] {
+				if w.Ledger == l && !m.isApproved(c, w.Executable) {
+					if last, _ := m.chain.at(c.contract, l); m.isApproved(c, last.Executable) {
+						m.fail("A4", "%s: %s folded ledger %d, where an instance write put unapproved build %s before the approved %s", what, c.protocol, l, short(w.Executable), short(last.Executable))
+					}
+				}
+			}
+			if m.chain.quiet[c.contract][l] {
+				continue // no dependent write: RULE binds the check to the first one
+			}
 			b, ok := m.chain.at(c.contract, l)
 			if !ok || !m.isApproved(c, b.Executable) {
 				m.fail("R1", "%s: %s folded ledger %d under build %s (written at %d), which the list does not approve", what, c.protocol, l, short(b.Executable), b.Ledger)
 				break
 			}
 		}
-		if c.protocol != "aquarius" {
-			continue
+		if c.protocol == "aquarius" {
+			// R1t (E2, A1): the configured share token is "reads from"; aquarius
+			// never folds a ledger with it on an unapproved build (it holds)
+			for l := lo + 1; l <= after; l++ {
+				if b, _ := m.chain.at(modelShare.contract, l); !m.isApproved(modelShare, b.Executable) {
+					m.fail("R1t", "%s: aquarius folded ledger %d with its configured share token %s on build %s (written at %d)", what, l, modelShare.contract[:8], short(b.Executable), b.Ledger)
+					break
+				}
+			}
+			if excl := m.exclusion("aquarius", modelShare.contract); excl > 0 {
+				m.fail("R1t", "%s: the configured share token %s is excluded at %d (E2: it holds)", what, modelShare.contract[:8], excl)
+			}
+		} else if strings.Contains(m.healthError(c.protocol), modelShare.contract) {
+			// A2: the share token's hold stops aquarius only
+			m.fail("A2", "%s: %s is held by the aquarius share token: %s", what, c.protocol, firstLine(m.healthError(c.protocol)))
+		}
+		if c.protocol != "aquarius" || m.runMode == "nowrite" {
+			continue // (a no-write run records no exclusion and writes no row: X1, X2 judge gold)
 		}
 		// discovered pools of aquarius over the same range
 		for _, p := range m.chain.pools {
@@ -470,10 +544,17 @@ func (m *modelRun) checkExclusions(what string) {
 			m.fail("X3", "%s: exclusion of %s (ledger %d) lifted without an approval and a pinned re-fold from at or before it", what, id[:8], seen)
 			delete(m.excludedAt, id)
 		case had && m.readmitOK[id]:
+			// A5 (E5): only a load ends an exclusion; a live readmission
+			// (approval plus a pinned re-fold) does not
+			m.fail("A5", "%s: exclusion of %s (ledger %d) lifted by a live readmission (v3: only a load ends it)", what, id[:8], seen)
 			// X4 (T11): readmitted, so its rows are back from the exclusion ledger on
+			// (v3: observer fix 4 undone, as the review asked: a readmitting
+			// re-fold folds the pool from its exclusion ledger, so its rows are
+			// in [seen, after]; "any row through after" hid starts inside an
+			// exclusion)
 			if after, _ := m.progress("aquarius"); after >= seen {
-				if rows := m.poolRows(id, 0, after); len(rows) == 0 {
-					m.fail("X4", "%s: %s readmitted, but gold has no row of it through %d (excluded at %d)", what, id[:8], after, seen)
+				if rows := m.poolRows(id, seen, after); len(rows) == 0 {
+					m.fail("X4", "%s: %s readmitted, but gold has no row of it in [%d, %d] (excluded at %d)", what, id[:8], seen, after, seen)
 				}
 			}
 			m.log("%s: %s readmitted (excluded at %d)", what, id[:8], seen)
@@ -654,10 +735,20 @@ func (m *modelRun) enforce(what string, start int64, ep *modelEndpoint, afterGap
 		o, from = 10, 10
 	}
 	svc := m.service(o, m.chain.tip, ep)
+	rowsBefore := m.poolRowsAll()
 	ctx, cancel := context.WithCancel(context.Background())
 	err := svc.Run(ctx)
 	cancel()
 	m.log("%s (start=%d end=%d rpc=%s) cursor %d -> %v  err=%v", what, o, m.chain.tip, ep.mode, cur, m.snapshot(), err)
+	if err != nil && m.runMode == "chunked" && strings.Contains(err.Error(), "main cursor not reconciled") {
+		// a chunked re-fold that holds or excludes is refused by design (it
+		// asks for a serial re-fold); the main cursor must not move
+		if now, _ := m.e.cursor("main"); now != cur {
+			m.fail("R4c", "%s: a chunked re-fold refused (%s) but moved the main cursor %d -> %d", what, firstLine(err.Error()), cur, now)
+		}
+		m.checkTrust(what)
+		return
+	}
 	if err != nil {
 		m.fail("R4", "%s: the enforcing start failed as a whole (rpc=%s prod=%v): %s", what, ep.mode, m.prod, firstLine(err.Error()))
 		return
@@ -675,12 +766,127 @@ func (m *modelRun) enforce(what string, start int64, ep *modelEndpoint, afterGap
 			}
 		}
 	}
+	// A2: a held protocol's age stays visible to the API: its health row is
+	// not healthy and its last synced ledger is where it holds
+	for _, c := range realCases {
+		hc, held := m.e.cursor("main:version_hold:" + c.protocol)
+		if !held {
+			continue
+		}
+		var status string
+		var synced int64
+		if err := m.e.pool.QueryRow(context.Background(), `SELECT status, coalesce(last_sync_ledger, 0) FROM adapter_health WHERE adapter_id = $1`, c.protocol).Scan(&status, &synced); err != nil {
+			m.fail("A2", "%s: %s holds at %d with no health row", what, c.protocol, hc)
+		} else if status == "healthy" || (synced != hc && synced != hc+1) {
+			// (the health row names the refused ledger, frontier+1, by design:
+			// version_hold.go overran)
+			m.fail("A2", "%s: %s holds at %d but its health reads %s at %d", what, c.protocol, hc, status, synced)
+		}
+	}
+	// A6: an unbound marker with the RPC down holds (no fold of unverified
+	// trust) and the run ends by saying the next start needs a seed
+	if start == 0 && unbound && ep.mode == "down" && m.runMode == "" {
+		seedHint := false
+		for _, l := range m.logTail(3) {
+			if strings.Contains(l, "seed") {
+				seedHint = true
+			}
+		}
+		if !seedHint {
+			m.fail("A6", "%s: unbound marker at %d, rpc down: the run does not end by naming the seed step (last: %s)", what, cur, strings.Join(m.logTail(1), ""))
+		}
+	}
+	// A3: rows a non-enforcing image wrote between the last verified ledger
+	// and the cursor are kept (never deleted) and named as unverified
+	if afterGap && m.gapRows > 0 {
+		var n int
+		_ = m.e.pool.QueryRow(context.Background(), `SELECT count(*) FROM aquarius_pool_config WHERE entity_key LIKE 'gap:%'`).Scan(&n)
+		if n < m.gapRows {
+			m.fail("A3", "%s: %d row(s) the old image wrote were deleted (%d left)", what, m.gapRows, n)
+		}
+		// named and counted, by this start or by a seed step since the gap
+		if !m.gapNamed && !m.namesGapRows() {
+			m.fail("A3", "%s: %d row(s) written by a non-enforcing image after the last verified ledger are not reported unverified (rows=%d)", what, m.gapRows, m.gapRows)
+		}
+		m.gapRows, m.gapNamed = 0, false
+	}
 	m.noteFolded(before, from)
 	m.noteSeededInRun(ep, before, from)
 	m.started = true
 	m.checkFolded(before, from, start > 0 && o == start && cur > 0, what)
 	m.checkTrust(what)
+	m.checkNoTrust(what, cur)
+	m.checkStanding(svc, rowsBefore, what)
 	m.checkExclusions(what)
+}
+
+// checkStanding: X5. While a pool's exclusion stands on record (no
+// readmission), the running fold excludes it and gold has no row of it after
+// the FIRST exclusion ledger: an approval alone, or a pinned start inside the
+// exclusion, does not bring it back (T11).
+// checkNoTrust: E6. A run that writes no gold, runs in chunks, or skips
+// ledgers past the cursor binds no trust: the builds marker it leaves is not
+// bound to the cursor it wrote.
+func (m *modelRun) checkNoTrust(what string, cur int64) {
+	if m.runMode == "" && !m.ahead {
+		return
+	}
+	now, ok := m.e.cursor("main")
+	if !ok || now == cur {
+		return
+	}
+	if marker, mok := m.e.cursor("main:contract_builds"); mok && m.markerBound("main", marker, now) {
+		m.fail("E6", "%s: a %s run moved the cursor %d -> %d and bound the builds marker there", what, map[bool]string{true: "skipping", false: m.runMode}[m.ahead], cur, now)
+	}
+}
+
+func has64(list []int64, v int64) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *modelRun) poolRowsAll() map[string][]int64 {
+	out := map[string][]int64{}
+	for _, p := range m.chain.pools {
+		out[p.c.contract] = m.poolRows(p.c.contract, 0, 1<<40)
+	}
+	return out
+}
+
+func (m *modelRun) checkStanding(svc *Service, rowsBefore map[string][]int64, what string) {
+	a, _ := svc.Registry.Get("aquarius")
+	after, held := m.progress("aquarius")
+	for _, p := range m.chain.pools {
+		id := p.c.contract
+		excl := m.exclusion("aquarius", id)
+		if excl == 0 {
+			continue
+		}
+		first := excl
+		if seen, had := m.excludedAt[id]; had && seen < first {
+			first = seen
+		}
+		// only rows this run wrote: a re-fold does not delete the rows an
+		// earlier run wrote past a ledger it now excludes the pool from
+		var fresh []int64
+		for _, l := range m.poolRows(id, first+1, after) {
+			if !has64(rowsBefore[id], l) {
+				fresh = append(fresh, l)
+			}
+		}
+		if len(fresh) > 0 {
+			m.fail("X5", "%s: pool %s excluded since %d (on record at %d) got gold rows %v after it in this run", what, id[:8], first, excl, fresh)
+		}
+		if a != nil && a.priorState != nil && !held && a.hold == nil {
+			if _, out := a.priorState.Excluded[id]; !out {
+				m.fail("X5", "%s: pool %s's exclusion stands on record (ledger %d) but the running fold does not exclude it", what, id[:8], excl)
+			}
+		}
+	}
 }
 
 // gap: a non-enforcing image folds to `to`: the cursor moves, the builds
@@ -696,7 +902,13 @@ func (m *modelRun) gap(what string, to int64) {
 	m.e.exec(`UPDATE adapter_health SET status = 'healthy', error = NULL, last_sync_ledger = $1`, to)
 	m.oldImageDiscovers(cur, to)
 	m.unverifyAll()
-	m.log("%s: non-enforcing image %d -> %d", what, cur, to)
+	// A3: the old image writes gold rows for the configured aquarius pool
+	for l := cur + 1; l <= to; l++ {
+		m.e.exec(`INSERT INTO aquarius_pool_config (entity_key, ledger, payload) VALUES ($1, $2, '{}')`,
+			fmt.Sprintf("gap:%s:%d", realCases[1].contract, l), l)
+		m.gapRows++
+	}
+	m.log("%s: non-enforcing image %d -> %d (%d gold rows)", what, cur, to, to-cur)
 }
 
 // rewind: the cursor is rewound (a dump restore or an operator rewind for a
@@ -749,8 +961,31 @@ func (m *modelRun) seed(what string, ep *modelEndpoint) {
 	if pass && len(unverified) > 0 {
 		m.fail("R3", "%s: seed step passed (exit 0) at %d with unverified contracts %v (rpc=%s)", what, cur, unverified, ep.mode)
 	}
+	// A3: a seed that binds the marker over the old image's rows names them
+	if m.gapRows > 0 && m.namesGapRows() {
+		m.gapNamed = true
+	}
 	m.noteRead(ep, cur)
 	m.checkTrust(what)
+}
+
+// namesGapRows: the last run's log names at least the rows the old image
+// wrote as unverified (the aquarius report also counts any other row past
+// the last verified ledger).
+func (m *modelRun) namesGapRows() bool {
+	if m.logs == nil {
+		return false
+	}
+	const tag = "unverified: protocol=aquarius rows="
+	for _, l := range strings.Split(m.logs.String(), "\n") {
+		var rows int
+		if i := strings.Index(l, tag); i >= 0 {
+			if _, err := fmt.Sscanf(l[i+len(tag):], "%d", &rows); err == nil && rows >= m.gapRows {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // --- the chain ------------------------------------------------------------
@@ -783,7 +1018,24 @@ func (m *modelRun) advance(n int) {
 			m.chain.writes[p.c.contract] = []bindings.ContractBuild{{Executable: build, Ledger: l}}
 			m.log("chain %d: aquarius pool %s deployed on %s (listed as a token from %d)", l, p.c.contract[:8], short(build), p.listedAt)
 		}
+		// the share token draws from its own stream (older seeds keep their chain)
+		if m.srng != nil && m.srng.Intn(100) < 3 {
+			m.chain.writes[modelShare.contract] = append(m.chain.writes[modelShare.contract], bindings.ContractBuild{Executable: buildUnknown, Ledger: l})
+			m.log("chain %d: aquarius share token %s unapproved upgrade", l, modelShare.contract[:6])
+		}
+		// A4: two instance writes of one configured contract in one ledger, an
+		// unapproved build then the build back (the ledger ends approved)
+		if m.srng != nil && m.srng.Intn(100) < 2 {
+			c := realCases[m.srng.Intn(len(realCases))]
+			prev, _ := m.chain.at(c.contract, l)
+			m.chain.writes[c.contract] = append(m.chain.writes[c.contract],
+				bindings.ContractBuild{Executable: buildUnknown, Ledger: l}, bindings.ContractBuild{Executable: prev.Executable, Ledger: l})
+			m.log("chain %d: %s %s two instance writes in one ledger: %s then %s", l, c.protocol, c.contract[:6], short(buildUnknown), short(prev.Executable))
+		}
 		for _, c := range m.contracts() {
+			if c.contract == modelShare.contract {
+				continue
+			}
 			if m.pool(c.contract) != nil && m.pool(c.contract).deployed == l {
 				continue
 			}
@@ -805,7 +1057,7 @@ func (m *modelRun) advance(n int) {
 
 func (m *modelRun) script(max int64) ledgerScript {
 	s := ledgerScript{}
-	all := append([]realCase{}, realCases...)
+	all := append(append([]realCase{}, realCases...), modelShare)
 	for _, p := range m.chain.pools {
 		all = append(all, p.c)
 	}
@@ -822,6 +1074,9 @@ func (m *modelRun) script(max int64) ledgerScript {
 					w = append(w, ledgerChange{entry: instanceEntry(m.t, c.hash(m.t), iw.Executable), created: created})
 				}
 			}
+			if m.chain.quiet[c.contract][seq] {
+				continue
+			}
 			w = append(w, c.write(m.t))
 		}
 		s[seq] = map[string][]ledgerChange{"all": w}
@@ -834,7 +1089,7 @@ func (m *modelRun) script(max int64) ledgerScript {
 func runModelSequence(t *testing.T, seed int64, steps int) []modelFailure {
 	rng := rand.New(rand.NewSource(seed))
 	chain := &modelChain{tip: 10, writes: map[string][]bindings.ContractBuild{}}
-	for _, c := range realCases {
+	for _, c := range append(append([]realCase{}, realCases...), modelShare) {
 		chain.writes[c.contract] = []bindings.ContractBuild{{Executable: c.build, Ledger: 10}}
 	}
 	m := &modelRun{t: t, rng: rng, chain: chain, approved: map[string]bool{}, pinned: map[string]bool{},
@@ -847,15 +1102,36 @@ func runModelSequence(t *testing.T, seed int64, steps int) []modelFailure {
 		total += adv[i]
 	}
 	full := &modelRun{t: t, rng: rand.New(rand.NewSource(seed ^ 0x5eed)), chain: chain}
+	if os.Getenv("MODEL_NOSHARE") == "" {
+		full.srng = rand.New(rand.NewSource(seed ^ 0x5a7e))
+	}
 	full.advance(total + 2*steps + 2)
 	m.trace = append(m.trace, fmt.Sprintf("prod schema (no raw_ledgers) = %v", m.prod))
 	m.trace = append(m.trace, full.trace...)
 	maxL := chain.tip
+	// v3: quiet spans of the configured contracts (no storage writes for 3-7
+	// ledgers; upgrades still land), drawn from their own stream
+	m.qrng = rand.New(rand.NewSource(seed ^ 0x9017))
+	chain.quiet = map[string]map[int64]bool{}
+	for _, c := range realCases {
+		chain.quiet[c.contract] = map[int64]bool{}
+		for l := int64(12); l <= maxL; l++ {
+			if m.qrng.Intn(100) < 6 {
+				n := int64(3 + m.qrng.Intn(5))
+				for q := l; q < l+n && q <= maxL; q++ {
+					chain.quiet[c.contract][q] = true
+				}
+				m.trace = append(m.trace, fmt.Sprintf("chain %d..%d: %s %s quiet (no storage writes)", l, min(l+n-1, maxL), c.protocol, c.contract[:6]))
+				l += n
+			}
+		}
+	}
 	chain.tip = 10
 	m.e = &e2e{t: t, pool: newE2EPool(t), bundles: bundlesFor(t, 10, maxL, m.script(maxL))}
 	for _, c := range realCases {
 		m.verified[c.contract] = true
 	}
+	m.verified[modelShare.contract] = true
 
 	chain.tip += int64(adv[0])
 	m.enforce("first start", 0, &modelEndpoint{chain: chain, mode: "good"}, false)
@@ -886,7 +1162,45 @@ func runModelSequence(t *testing.T, seed int64, steps int) []modelFailure {
 		case "pinned":
 			cur, _ := m.e.cursor("main")
 			s := max(11, cur+1-int64(rng.Intn(3)))
+			// v3: a third of the pinned starts land inside a standing
+			// exclusion (after its first ledger), half of those after an
+			// approval of the excluded build
+			var inside []string
+			for id, l := range m.excludedAt {
+				if l+1 <= cur+1 {
+					inside = append(inside, id)
+				}
+			}
+			sort.Strings(inside)
+			if len(inside) > 0 && m.qrng.Intn(3) == 0 {
+				id := inside[m.qrng.Intn(len(inside))]
+				l := m.excludedAt[id]
+				s = l + 1 + int64(m.qrng.Intn(int(cur+1-l)))
+				if m.qrng.Intn(2) == 0 {
+					m.approved[buildUnknown] = true
+					m.log("%s: release approves %s", what, short(buildUnknown))
+				}
+				what += fmt.Sprintf(" inside the exclusion of %s (since %d)", id[:8], l)
+			} else if m.qrng.Intn(4) == 0 && cur+3 < chain.tip {
+				// v3: an operator re-fold from a later ledger: the start skips
+				// (cur, s), so an upgrade there is never folded (the reviewer's
+				// skipped-upgrade case)
+				s = cur + 2 + int64(m.qrng.Intn(2))
+				what += " (ahead)"
+				m.ahead = true
+			}
+			// v3: replay modes: serial, chunked (2 workers), or no gold writes
+			switch r := m.qrng.Intn(3); {
+			case r == 1 && chain.tip-s >= 3:
+				m.runMode = "chunked"
+			case r == 2:
+				m.runMode = "nowrite"
+			}
+			if m.runMode != "" {
+				what += " (" + m.runMode + ")"
+			}
 			m.enforce(fmt.Sprintf("%s from %d", what, s), s, m.endpoint(), false)
+			m.runMode, m.ahead = "", false
 		case "seed":
 			m.seed(what, m.endpoint())
 		case "reseed":
@@ -919,34 +1233,9 @@ func runModelSequence(t *testing.T, seed int64, steps int) []modelFailure {
 			}
 			rep := m.endpoint()
 			m.enforce(fmt.Sprintf("%s pinned from %d", what, lo), lo, rep, false)
-			// X4l (T11 liveness): a pool the re-fold verified, on a build the
-			// list now approves throughout, is readmitted.
-			after, held := m.progress("aquarius")
-			for id := range pending {
-				p := m.pool(id)
-				if p == nil || held || m.exclusion("aquarius", id) == 0 {
-					continue
-				}
-				// verified AT the re-fold start (or deployed inside the re-fold)
-				readAtStart := rep.verified(id, max(lo, p.deployed)) || p.deployed >= lo
-				for _, w := range m.chain.writes[id] {
-					if w.Ledger == lo {
-						readAtStart = true
-					}
-				}
-				if !readAtStart || len(m.poolRows(id, 0, after)) == 0 {
-					continue
-				}
-				ok := true
-				for l := max(lo, p.deployed); l <= after; l++ {
-					if b, _ := m.chain.at(id, l); !m.isApproved(p.c, b.Executable) {
-						ok = false
-					}
-				}
-				if ok {
-					m.fail("X4l", "%s: %s verified by the re-fold from %d and approved throughout, but still excluded (ledger %d)", what, id[:8], lo, m.exclusion("aquarius", id))
-				}
-			}
+			// X4l (the pre-v3 readmission liveness check) is retired: v3 A5
+			// says only a load ends an exclusion, which A5 above checks.
+			_ = pending
 		case "pin", "unpin":
 			var cand []*modelPool
 			for _, p := range chain.pools {
@@ -1016,4 +1305,40 @@ func modelLogger() *slog.Logger {
 		return slog.New(slog.DiscardHandler)
 	}
 	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+}
+
+// logger: the relay log of this run, kept for the A3 and A6 observers (and
+// printed too with MODEL_LOG=1).
+func (m *modelRun) logger() *slog.Logger {
+	m.logs = &bytes.Buffer{}
+	h := slog.NewTextHandler(m.logs, &slog.HandlerOptions{Level: slog.LevelInfo})
+	if os.Getenv("MODEL_LOG") != "" {
+		return slog.New(teeHandler{h, slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})})
+	}
+	return slog.New(h)
+}
+
+type teeHandler struct{ a, b slog.Handler }
+
+func (t teeHandler) Enabled(ctx context.Context, l slog.Level) bool {
+	return t.a.Enabled(ctx, l) || t.b.Enabled(ctx, l)
+}
+func (t teeHandler) Handle(ctx context.Context, r slog.Record) error {
+	_ = t.b.Handle(ctx, r.Clone())
+	return t.a.Handle(ctx, r)
+}
+func (t teeHandler) WithAttrs(as []slog.Attr) slog.Handler {
+	return teeHandler{t.a.WithAttrs(as), t.b.WithAttrs(as)}
+}
+func (t teeHandler) WithGroup(n string) slog.Handler {
+	return teeHandler{t.a.WithGroup(n), t.b.WithGroup(n)}
+}
+
+// logTail: the last n lines of the last run's relay log.
+func (m *modelRun) logTail(n int) []string {
+	if m.logs == nil {
+		return nil
+	}
+	lines := strings.Split(strings.TrimSpace(m.logs.String()), "\n")
+	return lines[max(0, len(lines)-n):]
 }

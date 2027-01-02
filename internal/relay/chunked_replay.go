@@ -228,14 +228,11 @@ func (s *Service) runReplayChunked(ctx context.Context, startLedger, endLedger i
 	// Reconciliation: every chunk committed its full range under its own chunk
 	// cursor, so gold now holds the complete [start, end] projection and the
 	// main cursor and its chain-derived close time advance atomically.
-	endBundle, err := s.Repo.GetRawLedgerBundle(ctx, endLedger)
+	endClose, err := s.chunkedEndCloseTime(ctx, plans[len(plans)-1].CursorName, endLedger)
 	if err != nil {
-		return fmt.Errorf("load chunked replay end ledger %d close time: %w", endLedger, err)
+		return err
 	}
-	if endBundle == nil || endBundle.CloseTime.IsZero() {
-		return fmt.Errorf("chunked replay end ledger %d has no committed close time", endLedger)
-	}
-	if err := s.cursorAdvancer()(ctx, s.Config.Cursor.Name, s.Config.Cursor.Kind, endLedger, endBundle.CloseTime); err != nil {
+	if err := s.cursorAdvancer()(ctx, s.Config.Cursor.Name, s.Config.Cursor.Kind, endLedger, endClose); err != nil {
 		return fmt.Errorf("reconcile main cursor after chunked replay: %w", err)
 	}
 	s.Logger.Info("chunked replay complete: cursor reconciled", "cursor", s.Config.Cursor.Name, "ledger", endLedger)
@@ -331,4 +328,27 @@ func (s *Service) boundaryRepairer() func(ctx context.Context, bounds []orion.Ch
 		return s.repairBoundaries
 	}
 	return s.Store.RepairChunkBoundaries
+}
+
+// chunkedEndCloseTime is the close time of the chunked replay's end ledger:
+// the last chunk committed it with its own cursor's freshness row, which is
+// read first (production gold has no raw_ledgers table); the bronze raw
+// ledger is the fallback.
+func (s *Service) chunkedEndCloseTime(ctx context.Context, lastChunkCursor string, endLedger int64) (time.Time, error) {
+	if s.Store != nil {
+		if at, ok, err := s.Store.IndexedCloseTime(ctx, lastChunkCursor, endLedger); err == nil && ok && !at.IsZero() {
+			return at, nil
+		}
+	}
+	if s.Repo == nil {
+		return time.Time{}, fmt.Errorf("chunked replay end ledger %d has no committed close time", endLedger)
+	}
+	endBundle, err := s.Repo.GetRawLedgerBundle(ctx, endLedger)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("load chunked replay end ledger %d close time: %w", endLedger, err)
+	}
+	if endBundle == nil || endBundle.CloseTime.IsZero() {
+		return time.Time{}, fmt.Errorf("chunked replay end ledger %d has no committed close time", endLedger)
+	}
+	return endBundle.CloseTime, nil
 }

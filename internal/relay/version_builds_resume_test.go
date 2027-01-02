@@ -2,7 +2,6 @@ package relay
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
@@ -64,8 +63,11 @@ func TestRealAdaptersStoredBuildsNotTrustedAfterAGap(t *testing.T) {
 			}
 			err := r.svc.seedConfigState(context.Background(), 20)
 			if !withEndpoint {
-				if err == nil || !strings.Contains(err.Error(), "-seed-contract-builds") {
-					t.Fatalf("start without an endpoint after a gap: err = %v, want the migration step named", err)
+				// RULE.md A6: no endpoint is an endpoint that is down. The
+				// start holds the protocol (not the relay), and the run
+				// names the seed step at its end.
+				if err != nil || len(r.svc.needSeed) == 0 {
+					t.Fatalf("start without an endpoint after a gap: err = %v need seed = %v, want a start that holds and names the seed step", err, r.svc.needSeed)
 				}
 				return
 			}
@@ -129,8 +131,9 @@ func TestRealAdaptersFirstStartOnExistingGold(t *testing.T) {
 			}
 			err := r.svc.seedConfigState(context.Background(), 20)
 			if !withEndpoint {
-				if err == nil || !strings.Contains(err.Error(), "-seed-contract-builds") {
-					t.Fatalf("first start without an endpoint: err = %v, want the migration step named", err)
+				// RULE.md A6, as above.
+				if err != nil || len(r.svc.needSeed) == 0 {
+					t.Fatalf("first start without an endpoint: err = %v need seed = %v, want a start that holds and names the seed step", err, r.svc.needSeed)
 				}
 				return
 			}

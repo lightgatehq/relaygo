@@ -8,36 +8,31 @@ import (
 	"github.com/orion/lightgate-relay/internal/relay/state"
 )
 
-// RULE.md T11: only a pinned re-fold from AT OR BEFORE the exclusion ledger
-// may decide a readmission. The pool's rows stop at that ledger, so a re-fold
-// that starts later would leave the gap unfilled. A re-fold from 15 over an
-// exclusion recorded at 12 lifts nothing, even when the same exclusion was
-// recorded again at 15 by an earlier re-fold. A re-fold from 12 lifts it.
-func TestPinnedRefoldAfterTheExclusionLedgerLiftsNothing(t *testing.T) {
+// RULE.md E5, A5: only a load ends an exclusion. A pinned re-fold, whether it
+// starts after the exclusion ledger, at it or before it, lifts nothing. The
+// exclusion stays in force at the re-fold's start and after it.
+func TestPinnedRefoldNeverLiftsAnExclusion(t *testing.T) {
 	t.Parallel()
-	e := newExclusionRun(t, func(*exclusionRun) map[int64][]ledgerChange { return map[int64][]ledgerChange{} }, 10, 10)
-	reg, ok := e.svc.Registry.Get("blend")
-	if !ok || reg.Versions == nil {
-		t.Fatal("no gated blend registration")
-	}
-	key := reg.Versions.Protocol() + "|" + e.found
-	stored := []bindings.ConfigRecord{
-		{Kind: state.ExclusionKind, EntityKey: key, Ledger: 12, Payload: []byte(`{"reason":"unknown_version"}`)},
-		{Kind: state.ExclusionKind, EntityKey: key, Ledger: 15, Payload: []byte(`{"reason":"unknown_version"}`)},
-	}
-	e.svc.loadConfigFn = func(context.Context) ([]bindings.ConfigRecord, error) { return stored, nil }
-
-	if err := e.svc.liftExclusionsForRefold(context.Background(), 15); err != nil {
-		t.Fatal(err)
-	}
-	if len(reg.liftedExclusions) != 0 {
-		t.Fatalf("a re-fold from 15 lifted %v, though the exclusion has stood since 12", reg.liftedExclusions)
-	}
-
-	if err := e.svc.liftExclusionsForRefold(context.Background(), 12); err != nil {
-		t.Fatal(err)
-	}
-	if len(reg.liftedExclusions) == 0 {
-		t.Fatalf("a re-fold from 12 lifted nothing: it starts at the exclusion ledger")
+	for _, start := range []int64{15, 12, 11} {
+		e := newExclusionRun(t, func(*exclusionRun) map[int64][]ledgerChange { return map[int64][]ledgerChange{} }, 10, 10)
+		reg, ok := e.svc.Registry.Get("blend")
+		if !ok || reg.Versions == nil {
+			t.Fatal("no gated blend registration")
+		}
+		var stored []bindings.ConfigRecord
+		stored = append(stored, state.ExclusionRecords(reg.Versions.Protocol(), nil, map[string]string{e.found: "unknown_version"}, 12)...)
+		e.svc.loadConfigFn = func(context.Context) ([]bindings.ConfigRecord, error) { return stored, nil }
+		if err := e.svc.adoptHoldsForPinnedRefold(context.Background(), start); err != nil {
+			t.Fatal(err)
+		}
+		for _, at := range []int64{12, 15, 20} {
+			ex, err := e.svc.storedExclusionsAsOf(context.Background(), reg.Versions.Protocol(), nil, at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, still := ex[e.found]; !still {
+				t.Fatalf("a pinned re-fold from %d: the exclusion recorded at 12 is not in force at %d (%v)", start, at, ex)
+			}
+		}
 	}
 }

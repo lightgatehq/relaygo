@@ -388,7 +388,6 @@ func TestRealAdaptersRoleBindings(t *testing.T) {
 		{blendReg, blendBackstop, versions.RoleBackstop},
 		{blendReg, blendComet, versions.RoleComet},
 		{blendReg, blendFactory, versions.RoleFactory},
-		{blendReg, reserveSAC, versions.RoleAsset},
 		{blendReg, blendFound, versions.RolePool},
 		{aqua, realCases[1].contract, versions.RolePool},
 		{aqua, aquaRouter, versions.RoleRouter},
@@ -396,7 +395,6 @@ func TestRealAdaptersRoleBindings(t *testing.T) {
 		{aqua, learnt, versions.RoleShareToken},
 		{ss, realCases[2].contract, versions.RolePool},
 		{ss, ssFactory, versions.RoleFactory},
-		{ss, ssRouter, versions.RoleRouter},
 		{ss, ssDiscovered, versions.RolePool},
 		{fx, realCases[3].contract, versions.RoleVault},
 	}
@@ -410,9 +408,15 @@ func TestRealAdaptersRoleBindings(t *testing.T) {
 			t.Errorf("%s: an unconfigured contract is bound as %q", reg.ProtocolID, got)
 		}
 	}
-	// The reserve SAC passes only under its named allowance.
-	if err := blendReg.Versions.Check(reserveSAC, versions.StellarAsset, 66_000_000); err != nil {
-		t.Errorf("reserve SAC refused: %v", err)
+	// RULE.md A1: WATCHED contracts are not bound; the relay does not check
+	// them (the incident job does).
+	for _, w := range []struct {
+		reg *AdapterRegistration
+		id  string
+	}{{blendReg, reserveSAC}, {ss, ssRouter}} {
+		if got, ok := w.reg.Versions.RoleOf(w.id); ok {
+			t.Errorf("%s: watched %s is bound as %q", w.reg.ProtocolID, w.id, got)
+		}
 	}
 	if err := blendReg.Versions.Check(blendFeed, versions.Executable(realCases[0].build), 66_000_000); err == nil {
 		t.Error("a pool build on the price feed was accepted")

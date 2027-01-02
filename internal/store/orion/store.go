@@ -43,6 +43,17 @@ type Store struct {
 	// refuses unknown decimals rather than resolving them, which is the
 	// behaviour without a network client.
 	decimals TokenDecimalsResolver
+	// bindsNothing: this run writes no builds marker (RULE.md E6).
+	bindsNothing bool
+}
+
+// BindingNothing returns a Store that writes gold as s does but never the
+// builds marker: a run that writes no gold, runs in chunks or skips ledgers
+// binds no trust (RULE.md E6). The marker it leaves is behind the cursor.
+func (s *Store) BindingNothing() *Store {
+	c := *s
+	c.bindsNothing = true
+	return &c
 }
 
 // WriterConfig is the composition-root input to NewWriter.
@@ -344,8 +355,10 @@ func (s *Store) persistLedgersBoundedFresh(
 	if err := upsertCursor(ctx, tx, cursorName, cursorKind, cursorLedger); err != nil {
 		return err
 	}
-	if err := upsertBuildsMarker(ctx, tx, cursorName, cursorKind, cursorLedger); err != nil {
-		return err
+	if !s.bindsNothing {
+		if err := upsertBuildsMarker(ctx, tx, cursorName, cursorKind, cursorLedger); err != nil {
+			return err
+		}
 	}
 	return tx.Commit(ctx)
 }
@@ -380,9 +393,6 @@ func (s *Store) AdvanceCursor(ctx context.Context, cursorName, cursorKind string
 		return err
 	}
 	if err := upsertCursor(ctx, tx, cursorName, cursorKind, ledgerSeq); err != nil {
-		return err
-	}
-	if err := upsertBuildsMarker(ctx, tx, cursorName, cursorKind, ledgerSeq); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -944,7 +954,19 @@ func (s *Store) RecordVersionHold(ctx context.Context, hold VersionHold) error {
 	if err := s.putConfig(ctx, tx, hold.Records); err != nil {
 		return err
 	}
+	// A hold's frontier is where the protocol stands, not a high-water mark:
+	// a pinned re-fold that holds again below an older hold moves it down, so
+	// the held protocol's age stays true (RULE.md A2).
+	if !hold.CloseTime.IsZero() {
+		if _, err := tx.Exec(ctx, `UPDATE relay_fold_freshness SET last_indexed_ledger = $2, last_indexed_at = $3, updated_at = now()
+			WHERE cursor_name = $1 AND last_indexed_ledger > $2`, hold.CursorName, hold.Frontier, hold.CloseTime.UTC()); err != nil {
+			return err
+		}
+	}
 	if err := upsertFoldFreshnessIndexedAt(ctx, tx, hold.CursorName, hold.Frontier, hold.CloseTime); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE cursors SET ledger = $2, updated_at = now() WHERE name = $1 AND ledger > $2`, hold.CursorName, hold.Frontier); err != nil {
 		return err
 	}
 	if err := upsertCursor(ctx, tx, hold.CursorName, hold.CursorKind, hold.Frontier); err != nil {

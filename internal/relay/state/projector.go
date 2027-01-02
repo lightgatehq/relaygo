@@ -29,6 +29,23 @@ type Projector struct {
 	adapter           bindings.ProtocolAdapter
 	gate              *versions.Gate
 	networkPassphrase string
+	// watched are the contracts in a WATCHED role (RULE.md A1): the adapter
+	// decodes them, but the relay does not check their build. The incident
+	// job does.
+	watched map[string]struct{}
+}
+
+// Watch marks contracts as WATCHED: their changes reach the adapter but never
+// the version gate. A contract bound to a gate role stays checked.
+func (p *Projector) Watch(ids ...string) {
+	if p.watched == nil {
+		p.watched = map[string]struct{}{}
+	}
+	for _, id := range ids {
+		if id != "" {
+			p.watched[id] = struct{}{}
+		}
+	}
 }
 
 // NewProjector builds a projector around an injected adapter and the
@@ -179,7 +196,9 @@ func (p *Projector) split(prior *bindings.LedgerState, changes []bindings.Contra
 		}
 		if p.adapter.OwnsContract(change.ContractID) {
 			owned = append(owned, change)
-			gated = append(gated, change)
+			if !p.isWatched(change.ContractID) {
+				gated = append(gated, change)
+			}
 			continue
 		}
 		if _, bound := p.gate.RoleOf(change.ContractID); bound {
@@ -187,6 +206,22 @@ func (p *Projector) split(prior *bindings.LedgerState, changes []bindings.Contra
 		}
 	}
 	return owned, gated
+}
+
+// Watched reports whether id was marked WATCHED. A gate resolver asks it, so
+// it never consults the gate.
+func (p *Projector) Watched(id string) bool {
+	_, w := p.watched[id]
+	return w
+}
+
+// isWatched reports a WATCHED contract no gate role checks.
+func (p *Projector) isWatched(id string) bool {
+	if !p.Watched(id) {
+		return false
+	}
+	_, bound := p.gate.RoleOf(id)
+	return !bound
 }
 
 // UnverifiedContracts lists, in first-write order, the contracts this
