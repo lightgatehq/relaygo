@@ -365,9 +365,12 @@ func (s *Service) excludeRefusedAtRestore(ctx context.Context, reg *AdapterRegis
 // bound as pools. One the gate already binds to another checked role is
 // excluded, and the exclusion persists with this ledger. A WATCHED asset is
 // not bound (RULE.md A1), so a pool at its address binds as a pool.
-func (s *Service) excludeDiscoveryRoleConflicts(ctx context.Context, reg *AdapterRegistration, ids []string, ledger int64) []string {
+//
+// A run that binds no trust may not exclude (RULE.md A7): it stops at the
+// first such pool, before it records any exclusion.
+func (s *Service) excludeDiscoveryRoleConflicts(ctx context.Context, reg *AdapterRegistration, ids []string, ledger int64) ([]string, error) {
 	if reg.Versions == nil {
-		return ids
+		return ids, nil
 	}
 	var already map[string]string
 	if reg.priorState != nil {
@@ -385,12 +388,18 @@ func (s *Service) excludeDiscoveryRoleConflicts(ctx context.Context, reg *Adapte
 			continue
 		}
 		reason := fmt.Sprintf("discovered pool %s is already bound as %s: a pool listed it before it was deployed", id, role)
+		if err := s.noTrustStop(&versions.RefusedError{
+			Protocol: reg.Versions.Protocol(), Contract: id, Role: role, Ledger: ledger,
+			Reason: versions.Reason(fmt.Sprintf("already bound as %s, discovered as a pool: a pool listed it before it was deployed", role)),
+		}, "exclude"); err != nil {
+			return nil, err
+		}
 		add[id] = reason
 	}
 	if len(add) > 0 {
 		reg.startBuildRecords = append(reg.startBuildRecords, s.excludeContracts(ctx, reg, add, ledger)...)
 	}
-	return keep
+	return keep, nil
 }
 
 // configuredExcluded returns the excluded contracts the configuration names.

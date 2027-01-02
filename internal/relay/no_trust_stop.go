@@ -30,11 +30,17 @@ type NoTrustStopError struct {
 
 func (e *NoTrustStopError) Error() string {
 	r := e.Refused
-	return fmt.Sprintf("stopped (RULE.md A7): %s contract %s (role %s) runs build %s at ledger %d, refused (%s); "+
+	build := "runs build " + string(r.Executable)
+	if r.Executable == "" {
+		// A discovered pool at an address bound to another role: the refusal
+		// is its role, read before its build.
+		build = "(build not read: the refusal is its role)"
+	}
+	return fmt.Sprintf("stopped (RULE.md A7): %s contract %s (role %s) %s at ledger %d, refused (%s); "+
 		"this run %s and binds no trust, so it may not %s it, and nothing from ledger %d on is committed. "+
 		"Run instead: lightgate-relay run -config <relay.yaml> -seed-contract-builds (relay stopped), "+
 		"then one normal start that writes gold, from the cursor, in one range",
-		r.Protocol, r.Contract, r.Role, r.Executable, r.Ledger, r.Reason, e.Why, e.Would, r.Ledger)
+		r.Protocol, r.Contract, r.Role, build, r.Ledger, r.Reason, e.Why, e.Would, r.Ledger)
 }
 
 func (e *NoTrustStopError) Unwrap() []error { return []error{orion.ErrBindsNoTrust, e.Refused} }

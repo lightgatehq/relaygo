@@ -1066,7 +1066,10 @@ func (s *Service) applyDiscoveries(ctx context.Context, ledgerSeq int64, foundBy
 		// pool, never the protocol. A discovered contract config already
 		// names is not. A discovered pool address the gate already binds to
 		// another checked role is excluded instead of failing the fold.
-		ids = s.excludeDiscoveryRoleConflicts(ctx, reg, ids, ledgerSeq)
+		ids, err := s.excludeDiscoveryRoleConflicts(ctx, reg, ids, ledgerSeq)
+		if err != nil {
+			return err
+		}
 		if len(ids) == 0 {
 			continue
 		}
