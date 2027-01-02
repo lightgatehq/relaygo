@@ -3,7 +3,6 @@ package orion
 import (
 	"context"
 	"testing"
-	"time"
 )
 
 // RULE.md amendment (a): the builds marker is bound to the cursor write it
@@ -36,7 +35,7 @@ func TestBuildsMarkerIsBoundToTheCursorWrite(t *testing.T) {
 			t.Fatalf("%s: marker bound = %v (ledger %d), want %v", step, ok, ledger, want)
 		}
 	}
-	if err := store.AdvanceCursor(ctx, cursor, "event_backfill", 100, time.Time{}); err != nil {
+	if err := store.AdvanceCursor(ctx, cursor, "event_backfill", 100, chunkCloseTime(100)); err != nil {
 		t.Fatal(err)
 	}
 	bound(true, "enforcing advance")
@@ -70,14 +69,14 @@ func TestBuildsMarkerIsBoundToTheCursorWrite(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE cursors SET ledger = 120 WHERE name = $1`, cursor); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.AdvanceCursor(ctx, cursor, "event_backfill", 110, time.Time{}); err != nil {
+	if err := store.AdvanceCursor(ctx, cursor, "event_backfill", 110, chunkCloseTime(110)); err != nil {
 		t.Fatal(err)
 	}
 	bound(false, "advance behind the cursor")
 
 	// A marker from an enforcing image before the generation column reads
 	// as a gap.
-	if err := store.AdvanceCursor(ctx, cursor, "event_backfill", 121, time.Time{}); err != nil {
+	if err := store.AdvanceCursor(ctx, cursor, "event_backfill", 121, chunkCloseTime(121)); err != nil {
 		t.Fatal(err)
 	}
 	bound(true, "enforcing advance")
