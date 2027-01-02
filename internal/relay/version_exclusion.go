@@ -7,8 +7,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/lightgatehq/lidapters/bindings"
-	"github.com/lightgatehq/lidapters/versions"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/versions"
 
 	"github.com/orion/lightgate-relay/internal/observability"
 	"github.com/orion/lightgate-relay/internal/relay/state"

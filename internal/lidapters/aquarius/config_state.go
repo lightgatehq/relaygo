@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/lightgatehq/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 )
 
 var _ bindings.ConfigStateful = (*Adapter)(nil)

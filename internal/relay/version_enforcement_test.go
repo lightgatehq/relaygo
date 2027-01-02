@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lightgatehq/lidapters/bindings"
-	"github.com/lightgatehq/lidapters/blend/contracts"
-	"github.com/lightgatehq/lidapters/versions"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/blend/contracts"
+	"github.com/orion/lightgate-relay/internal/lidapters/versions"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stellar/go-stellar-sdk/network"

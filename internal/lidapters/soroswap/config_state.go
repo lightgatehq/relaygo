@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/lightgatehq/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 )
 
 // kindPair is the config kind for one Soroswap pair's carried AMMPoolState

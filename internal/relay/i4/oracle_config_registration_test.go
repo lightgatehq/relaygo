@@ -4,7 +4,7 @@ import (
 	"github.com/orion/lightgate-relay/internal/contractversions/cvtest"
 	"testing"
 
-	"github.com/lightgatehq/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 	"github.com/shopspring/decimal"
 
 	"github.com/orion/lightgate-relay/internal/config"

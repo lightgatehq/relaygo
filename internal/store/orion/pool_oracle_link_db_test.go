@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/lightgatehq/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 )
 
 // yieldBloxAggregator is the mainnet oracle-aggregator a Blend V2 pool's

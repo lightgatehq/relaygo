@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lightgatehq/lidapters/versions"
+	"github.com/orion/lightgate-relay/internal/lidapters/versions"
 )
 
 // The checked-in list is the reviewed set from the 2026-12-23 contract-version

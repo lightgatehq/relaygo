@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lightgatehq/lidapters/bindings"
-	"github.com/lightgatehq/lidapters/blend/contracts"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/blend/contracts"
 )
 
 // The neutral Comet valuation vectors (testdata/v1_09_comet_vectors.json,

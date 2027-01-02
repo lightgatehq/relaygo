@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/lightgatehq/lidapters/bindings"
 	"github.com/jackc/pgx/v5"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 )
 
 // The relay's generic config-storage engine. It persists and reloads opaque

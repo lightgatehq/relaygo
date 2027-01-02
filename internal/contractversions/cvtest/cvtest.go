@@ -12,9 +12,9 @@ package cvtest
 import (
 	"context"
 
-	"github.com/lightgatehq/lidapters/bindings"
-	"github.com/lightgatehq/lidapters/versions"
 	"github.com/orion/lightgate-relay/internal/contractversions"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/versions"
 )
 
 // Protocols the relay registers.

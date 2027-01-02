@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/lightgatehq/lidapters/bindings"
-	"github.com/lightgatehq/lidapters/blend/contracts"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/blend/contracts"
 )
 
 // The affected-backstop dirty seam (V1-09 D-10, relay#60, lidapters#31):

@@ -28,7 +28,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/lightgatehq/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 )
 
 type Config struct {

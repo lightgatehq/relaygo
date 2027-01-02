@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lightgatehq/lidapters/bindings"
-	"github.com/lightgatehq/lidapters/fxdao"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/fxdao"
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
 

@@ -6,16 +6,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"runtime/debug"
 	"sort"
 
-	"github.com/lightgatehq/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/buildinfo"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 )
 
 // silverSnapshotSchema names what the dump's states payload is, so a consumer
 // can refuse a snapshot whose shape it does not understand. The shape of
-// bindings.LedgerState follows the pinned lidapters module version in the
-// header — a version bump that changes the struct invalidates old snapshots.
+// bindings.LedgerState follows the adapter revision in the header — a change
+// that alters the struct invalidates old snapshots.
 const silverSnapshotSchema = "bindings.LedgerState per adapter ID; shape follows the lidapters module version in this header"
 
 type silverSnapshotHeader struct {
@@ -118,20 +118,9 @@ func marshalSnapshotStates(states map[string]*bindings.LedgerState) ([]byte, err
 	return append(buf, '}'), nil
 }
 
-// lidaptersModuleVersion reports the pinned lidapters module version from the
-// binary's build info — the schema authority for the LedgerState shape.
+// lidaptersModuleVersion reports the revision of the adapter code compiled into
+// this binary — the schema authority for the LedgerState shape. The adapters
+// live in this module, so that is the relay's own build revision.
 func lidaptersModuleVersion() string {
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		return "unknown"
-	}
-	for _, dep := range info.Deps {
-		if dep.Path == "github.com/lightgatehq/lidapters" {
-			if dep.Replace != nil {
-				return dep.Replace.Version + " (replace: " + dep.Replace.Path + ")"
-			}
-			return dep.Version
-		}
-	}
-	return "unknown"
+	return buildinfo.Summary()
 }

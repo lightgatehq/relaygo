@@ -21,7 +21,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/lightgatehq/lidapters/versions"
+	"github.com/orion/lightgate-relay/internal/lidapters/versions"
 	"gopkg.in/yaml.v3"
 )
 

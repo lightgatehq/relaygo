@@ -5,8 +5,8 @@ import (
 	"sort"
 	"time"
 
-	"github.com/lightgatehq/lidapters/bindings"
-	"github.com/lightgatehq/lidapters/blend/contracts"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/blend/contracts"
 	"github.com/stellar/go-stellar-sdk/strkey"
 )
 

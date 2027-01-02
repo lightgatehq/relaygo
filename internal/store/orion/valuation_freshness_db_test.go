@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lightgatehq/lidapters/bindings"
 	"github.com/jackc/pgx/v5"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 )
 
 // V1-09 valuation persistence gates (relay#60; packet D-05/D-09/D-13/D-16):

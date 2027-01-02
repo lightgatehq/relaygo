@@ -6,8 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/lightgatehq/lidapters/bindings"
-	"github.com/lightgatehq/lidapters/versions"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/versions"
 )
 
 // Verified contract builds persist as host-owned config records, through the

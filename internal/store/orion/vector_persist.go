@@ -46,8 +46,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lightgatehq/lidapters/bindings"
 	"github.com/jackc/pgx/v5"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 )
 
 // withChangeOnlyFloor splices the change-only lookback floor into an insert

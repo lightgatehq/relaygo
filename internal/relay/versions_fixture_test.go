@@ -1,8 +1,8 @@
 package relay
 
 import (
-	"github.com/lightgatehq/lidapters/bindings"
 	"github.com/orion/lightgate-relay/internal/contractversions/cvtest"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 	"github.com/orion/lightgate-relay/internal/relay/state"
 )
 

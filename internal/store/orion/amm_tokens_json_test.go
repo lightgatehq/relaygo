@@ -3,7 +3,7 @@ package orion
 import (
 	"testing"
 
-	"github.com/lightgatehq/lidapters/bindings"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 )
 
 // A concentrated pool at creation (aquarius CAO42BYI… at ledger 65,241,093)

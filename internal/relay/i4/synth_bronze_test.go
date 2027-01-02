@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lightgatehq/lidapters/blend"
+	"github.com/orion/lightgate-relay/internal/lidapters/blend"
 	"github.com/shopspring/decimal"
 	"github.com/stellar/go-stellar-sdk/xdr"
 

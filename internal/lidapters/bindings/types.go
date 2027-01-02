@@ -17,7 +17,7 @@ package bindings
 import (
 	"time"
 
-	"github.com/lightgatehq/lidapters/blend/contracts"
+	"github.com/orion/lightgate-relay/internal/lidapters/blend/contracts"
 )
 
 type RawEventEnvelope struct {

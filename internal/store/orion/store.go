@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lightgatehq/lidapters/bindings"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/orion/lightgate-relay/internal/lidapters/bindings"
 )
 
 // WriteMode selects how the gold writer reconciles the per-ledger snapshot
