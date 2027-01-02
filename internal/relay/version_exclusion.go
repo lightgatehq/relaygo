@@ -87,7 +87,36 @@ func exclusionFor(reg *AdapterRegistration, prior *bindings.LedgerState, refused
 	default:
 		return nil
 	}
+	// RULE.md: an exclusion never covers a contract another pool also uses
+	// (lists as a reserve); the refusal holds the protocol instead.
+	for id := range out {
+		if listedByAnotherPool(prior, id, out) {
+			return nil
+		}
+	}
 	return out
+}
+
+// listedByAnotherPool reports whether a pool of prior that is not excluded,
+// and is not one of the contracts being excluded, lists id as a reserve.
+func listedByAnotherPool(prior *bindings.LedgerState, id string, excluding map[string]string) bool {
+	if prior == nil {
+		return false
+	}
+	for _, pool := range prior.Pools {
+		if _, self := excluding[pool.ContractID]; self {
+			continue
+		}
+		if _, gone := prior.Excluded[pool.ContractID]; gone {
+			continue
+		}
+		for _, r := range pool.Reserves {
+			if r.AssetID == id {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // withExclusions returns a copy of prior that also excludes add.
