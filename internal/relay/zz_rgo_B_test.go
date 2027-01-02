@@ -142,6 +142,11 @@ func TestRgoSeedStepNamesDiscoveredPool(t *testing.T) {
 		if SeedExitCode(out) == 0 {
 			t.Errorf("mode=%s: exit 0 with discovered pool on %s build unlisted", mode, map[string]string{"good": "a REFUSED", "partial": "an UNVERIFIED"}[mode])
 		}
+		// The exit alone is not enough: another contract can give it. The
+		// pool itself must be named in the report.
+		if !named {
+			t.Errorf("mode=%s: discovered pool %s not named in the seed report", mode, p.c.contract[:8])
+		}
 	}
 }
 
