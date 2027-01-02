@@ -48,8 +48,8 @@ func (s *Service) maybeDumpSilverSnapshot(ledgerSeq int64) error {
 	return nil
 }
 
-// dumpSilverSnapshot writes the snapshot file: a header {ledger, lidapters
-// module version, sha256 of the states payload, schema note} plus the states
+// dumpSilverSnapshot writes the snapshot file: a header {ledger, adapter
+// revision, sha256 of the states payload, schema note} plus the states
 // themselves. The hash is computed over the exact JSON bytes embedded in the
 // file, so `sha256(marshal(states)) == header.state_sha256` is independently
 // checkable. Written via temp file + rename so a crash mid-write never leaves

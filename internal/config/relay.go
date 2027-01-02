@@ -54,8 +54,8 @@ func (cfg *RelayConfig) EmissionModeDirty() bool {
 // LedgerState — the silver layer) to a file when the fold reaches a pinned
 // ledger. Dump only: no object-store client and no resume path live in the
 // relay; ops syncs the file wherever it needs to go. The file carries a header
-// {ledger, lidapters module version, sha256 of the state payload} so a
-// snapshot is verifiable and version-checkable before anything consumes it.
+// {ledger, adapter revision, sha256 of the state payload} so a snapshot is
+// verifiable and version-checkable before anything consumes it.
 // Zero DumpAtLedger or an empty Path disables the hook.
 type RelaySnapshotConfig struct {
 	DumpAtLedger int64  `yaml:"dump_at_ledger"`
